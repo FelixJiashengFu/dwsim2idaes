@@ -29,15 +29,22 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      - name: Install system linear-algebra runtime for IDAES IPOPT
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq liblapack3 libblas3 libgfortran5
+
       - name: Install dwsim2idaes, scientific dependencies & IPOPT extensions
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]" scipy
           idaes get-extensions --distro ubuntu2204
+          "$HOME/.idaes/bin/ipopt" --version
           python -c "import pyomo.environ as pyo; from idaes.models.properties.modular_properties.eos.ceos_common import cubic_roots_available; assert pyo.SolverFactory('ipopt').available(), 'ipopt missing'; assert cubic_roots_available(), 'cubic_roots.so missing'; print('IDAES extensions + IPOPT verified OK')"
 
       - name: Run full pytest suite (including IPOPT solve tests)
         run: |
+          set -o pipefail
           pytest -v -rs | tee pytest.log
           if grep -q "skipped" pytest.log; then
             echo "ERROR: Expected zero skipped IPOPT tests in CI!"
@@ -46,6 +53,7 @@ jobs:
 
       - name: Run 23 first-principles math & physics checks
         run: |
+          set -o pipefail
           python scripts/verify_math.py | tee verify.log
           grep -q "ALL PASS" verify.log
 
