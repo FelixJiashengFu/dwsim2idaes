@@ -20,8 +20,8 @@ import math
 from pathlib import Path
 from typing import List, Tuple
 
+import mpmath as mp
 import numpy as np
-from scipy.integrate import quad
 from scipy.optimize import brentq
 
 from dwsim2idaes import correlations as corr, thermo as th
@@ -104,25 +104,47 @@ def compute_ethanol_water_txy(P: float = 101325.0) -> dict:
 
 
 def compute_gl_convergence() -> dict:
-    """Compute exact n-point Gauss-Legendre error for ChemSep Eq. 16 CH4 enthalpy & entropy."""
-    spec = corr.cp_ig_spec("ChemSep", "16", CH4_CP)
-    T0, T1 = 298.15, 1000.0
-    h_ref, _ = quad(lambda T: corr.cp_ig_value(spec, T), T0, T1, epsabs=1e-12, epsrel=1e-13)
-    s_ref, _ = quad(lambda T: corr.cp_ig_value(spec, T) / T, T0, T1, epsabs=1e-12, epsrel=1e-13)
-    ns = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12]
-    eh, es_log, es_lin = [], [], []
-    lr = math.log(T1 / T0)
-    dT = T1 - T0
-    for n in ns:
-        gx, gw = np.polynomial.legendre.leggauss(n)
-        ux = 0.5 * (gx + 1.0)
-        uw = 0.5 * gw
-        h_n = dT * sum(float(w) * corr.cp_ig_value(spec, T0 + float(x) * dT) for x, w in zip(ux, uw))
-        s_log_n = lr * sum(float(w) * corr.cp_ig_value(spec, T0 * math.exp(float(x) * lr)) for x, w in zip(ux, uw))
-        s_lin_n = dT * sum(float(w) * corr.cp_ig_value(spec, T0 + float(x) * dT) / (T0 + float(x) * dT) for x, w in zip(ux, uw))
-        eh.append(max(abs(h_n - h_ref) / abs(h_ref), 1e-16))
-        es_log.append(max(abs(s_log_n - s_ref) / abs(s_ref), 1e-16))
-        es_lin.append(max(abs(s_lin_n - s_ref) / abs(s_ref), 1e-16))
+    """Compute exact n-point Gauss-Legendre truncation error for ChemSep Eq. 16 CH4.
+
+    Evaluated in 40-digit arbitrary precision (mpmath) so the plotted convergence
+    reflects true mathematical quadrature error rather than IEEE-754 float64
+    roundoff noise (and is bit-for-bit identical across ARM64 and x86-64).
+    """
+    with mp.workdps(40):
+        c = [mp.mpf(str(v)) for v in CH4_CP]
+
+        def cp_mp(T: mp.mpf) -> mp.mpf:
+            return (c[0] + mp.exp(c[1] / T + c[2] + c[3] * T + c[4] * T * T)) / mp.mpf(1000)
+
+        T0, T1 = mp.mpf("298.15"), mp.mpf("1000.0")
+        h_ref = mp.quad(cp_mp, [T0, T1])
+        s_ref = mp.quad(lambda T: cp_mp(T) / T, [T0, T1])
+        dT = T1 - T0
+        lr = mp.log(T1 / T0)
+
+        ns = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12]
+        eh, es_log, es_lin = [], [], []
+        for n in ns:
+            # High-precision Gauss-Legendre nodes & weights on [0, 1] via Newton on P_n(x)
+            nodes_weights = []
+            for k in range(1, n + 1):
+                x = mp.cos(mp.pi * (k - mp.mpf("0.25")) / (n + mp.mpf("0.5")))
+                for _ in range(25):
+                    p0, p1 = mp.mpf(1), x
+                    for j in range(2, n + 1):
+                        p0, p1 = p1, ((2 * j - 1) * x * p1 - (j - 1) * p0) / j
+                    dp = n * (x * p1 - p0) / (x * x - 1)
+                    x -= p1 / dp
+                w = mp.mpf(2) / ((1 - x * x) * dp * dp)
+                nodes_weights.append(((x + 1) / 2, w / 2))
+
+            h_n = dT * sum(w * cp_mp(T0 + u * dT) for u, w in nodes_weights)
+            s_log_n = lr * sum(w * cp_mp(T0 * mp.exp(u * lr)) for u, w in nodes_weights)
+            s_lin_n = dT * sum(w * cp_mp(T0 + u * dT) / (T0 + u * dT) for u, w in nodes_weights)
+
+            eh.append(max(float(abs(h_n - h_ref) / abs(h_ref)), 1e-16))
+            es_log.append(max(float(abs(s_log_n - s_ref) / abs(s_ref)), 1e-16))
+            es_lin.append(max(float(abs(s_lin_n - s_ref) / abs(s_ref)), 1e-16))
     return {"n": ns, "err_h": eh, "err_s_log": es_log, "err_s_lin": es_lin}
 
 

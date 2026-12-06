@@ -16,7 +16,7 @@ concurrency:
 jobs:
   tests-and-math:
     name: Python ${{ matrix.python }} + IDAES/IPOPT + Math Checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -33,10 +33,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]" scipy
-          idaes get-extensions
+          idaes get-extensions --distro ubuntu2204
+          python -c "import pyomo.environ as pyo; from idaes.models.properties.modular_properties.eos.ceos_common import cubic_roots_available; assert pyo.SolverFactory('ipopt').available(), 'ipopt missing'; assert cubic_roots_available(), 'cubic_roots.so missing'; print('IDAES extensions + IPOPT verified OK')"
 
       - name: Run full pytest suite (including IPOPT solve tests)
-        run: pytest -v
+        run: |
+          pytest -v -rs | tee pytest.log
+          if grep -q "skipped" pytest.log; then
+            echo "ERROR: Expected zero skipped IPOPT tests in CI!"
+            exit 1
+          fi
 
       - name: Run 23 first-principles math & physics checks
         run: |
@@ -45,7 +51,7 @@ jobs:
 
   docs-and-visuals:
     name: Deterministic SVGs & MathJax Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -70,7 +76,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install MathJax checker
         working-directory: scripts
