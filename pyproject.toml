@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dwsim2idaes"
-version = "0.1.0"
-description = "Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo models"
+version = "0.2.0"
+description = "Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo models with cubic & activity-coefficient thermodynamics, EO sensitivity & optimization"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "BSD-3-Clause" }
 authors = [{ name = "dwsim2idaes contributors" }]
-keywords = ["DWSIM", "IDAES", "Pyomo", "process simulation", "equation-oriented", "flowsheet"]
+keywords = [
+  "DWSIM", "IDAES", "Pyomo", "IPOPT", "process simulation",
+  "equation-oriented", "flowsheet", "NRTL", "UNIQUAC", "Peng-Robinson", "SRK",
+]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Topic :: Scientific/Engineering :: Chemistry",

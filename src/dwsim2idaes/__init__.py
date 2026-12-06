@@ -1,11 +1,40 @@
 """Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo models."""
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .reader import DwsimReadError, read_flowsheet  # noqa: E402
+from .thermo import SUPPORTED_PACKAGES  # noqa: E402
 from .codegen import Conversion, ConversionError, convert, SUPPORTED_UNITS  # noqa: E402
 from .api import convert_file, load_module, validate, Validation  # noqa: E402
+from .analysis import (  # noqa: E402
+    OptimizationResult,
+    SensitivityResult,
+    SweepResult,
+    optimize_flowsheet,
+    parametric_sweep,
+    sensitivity_analysis,
+)
+from .graph import to_dot, to_html_report, to_mermaid  # noqa: E402
 
 __all__ = [
-    "__version__", "read_flowsheet", "DwsimReadError", "convert", "convert_file", "Conversion",
-    "ConversionError", "SUPPORTED_UNITS", "load_module", "validate", "Validation",
+    "__version__",
+    "read_flowsheet",
+    "DwsimReadError",
+    "SUPPORTED_PACKAGES",
+    "SUPPORTED_UNITS",
+    "convert",
+    "convert_file",
+    "Conversion",
+    "ConversionError",
+    "load_module",
+    "validate",
+    "Validation",
+    "parametric_sweep",
+    "SweepResult",
+    "sensitivity_analysis",
+    "SensitivityResult",
+    "optimize_flowsheet",
+    "OptimizationResult",
+    "to_mermaid",
+    "to_dot",
+    "to_html_report",
 ]

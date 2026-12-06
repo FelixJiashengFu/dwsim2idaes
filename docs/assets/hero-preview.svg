@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" role="img" aria-label="Flagship Benchmark Parity vs. DWSIM">
+  <title>Flagship Benchmark Parity vs. DWSIM</title>
+  <defs>
+    <linearGradient id="bg-hero" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="56%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <radialGradient id="glow-eo" cx="0.82" cy="0.18" r="0.58">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-sm" cx="0.16" cy="0.84" r="0.55">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="1160" height="660" rx="18" fill="url(#bg-hero)"/>
+  <rect x="0" y="0" width="1160" height="660" rx="18" fill="url(#glow-eo)"/>
+  <rect x="0" y="0" width="1160" height="660" rx="18" fill="url(#glow-sm)"/>
+  <rect x="1" y="1" width="1158" height="658" rx="17" fill="none" stroke="#334155" stroke-width="1.5"/>
+  <rect x="22" y="18" width="212" height="64" rx="11" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="22" y="18" width="4" height="64" rx="2" fill="#38bdf8"/>
+  <text x="40" y="50" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="24" font-weight="700" fill="#f8fafc">15</text>
+  <text x="40" y="70" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12" fill="#94a3b8">Unit Operations</text>
+  <rect x="248" y="18" width="212" height="64" rx="11" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="248" y="18" width="4" height="64" rx="2" fill="#f97316"/>
+  <text x="266" y="50" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="24" font-weight="700" fill="#f8fafc">7</text>
+  <text x="266" y="70" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12" fill="#94a3b8">Thermo Models</text>
+  <rect x="474" y="18" width="212" height="64" rx="11" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="474" y="18" width="4" height="64" rx="2" fill="#22d3ee"/>
+  <text x="492" y="50" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="24" font-weight="700" fill="#f8fafc">175</text>
+  <text x="492" y="70" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12" fill="#94a3b8">DWSIM Samples</text>
+  <rect x="700" y="18" width="212" height="64" rx="11" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="700" y="18" width="4" height="64" rx="2" fill="#34d399"/>
+  <text x="718" y="50" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="24" font-weight="700" fill="#f8fafc">42</text>
+  <text x="718" y="70" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12" fill="#94a3b8">Pytest+IPOPT</text>
+  <rect x="926" y="18" width="212" height="64" rx="11" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="926" y="18" width="4" height="64" rx="2" fill="#a78bfa"/>
+  <text x="944" y="50" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="24" font-weight="700" fill="#f8fafc">23/23</text>
+  <text x="944" y="70" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12" fill="#94a3b8">Math Checks</text>
+  <rect x="22" y="98" width="566" height="540" rx="14" fill="#0f172a" fill-opacity="0.84" stroke="#1e293b" stroke-width="1.2"/>
+  <text x="42" y="128" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="16" font-weight="700" fill="#f8fafc">Flagship Benchmark Parity vs. DWSIM</text>
+  <text x="42" y="147" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">From docs/validation.jsonl (175 DWSIM samples) &amp; v0.2.0 live IPOPT solves</text>
+  <text x="42" y="182" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Cavett&#x27;s Problem (Nested Recycles)</text>
+  <rect x="328" y="169" width="54" height="17" rx="4" fill="#38bdf8" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="181" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#38bdf8">PR</text>
+  <text x="568" y="182" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">ΔF 0.01% · W 0.04%</text>
+  <rect x="42" y="191" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="191" width="420" height="10" rx="5" fill="#38bdf8" fill-opacity="0.88"/>
+  <text x="568" y="200" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">12 u · 15 c</text>
+  <text x="42" y="232" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Humid Air to Dew Point</text>
+  <rect x="328" y="219" width="54" height="17" rx="4" fill="#22d3ee" fill-opacity="0.16" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="231" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#22d3ee">PR</text>
+  <text x="568" y="232" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">ΔT 2.7 µK · Q 0.10%</text>
+  <rect x="42" y="241" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="241" width="433" height="10" rx="5" fill="#22d3ee" fill-opacity="0.88"/>
+  <text x="568" y="250" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">1 u · 3 c</text>
+  <text x="42" y="282" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Compression &amp; Expansion Train</text>
+  <rect x="328" y="269" width="54" height="17" rx="4" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="281" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#34d399">PR</text>
+  <text x="568" y="282" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">ΔT 0.15 K · W 0.20%</text>
+  <rect x="42" y="291" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="291" width="411" height="10" rx="5" fill="#34d399" fill-opacity="0.88"/>
+  <text x="568" y="300" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">6 u · cut</text>
+  <text x="42" y="332" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Benzene–Cyclohexane Units</text>
+  <rect x="328" y="319" width="54" height="17" rx="4" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="331" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#2dd4bf">PR</text>
+  <text x="568" y="332" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">ΔT 66 nK · ΔF 0.00%</text>
+  <rect x="42" y="341" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="341" width="433" height="10" rx="5" fill="#2dd4bf" fill-opacity="0.88"/>
+  <text x="568" y="350" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">2 u · cut</text>
+  <text x="42" y="382" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Ethylene Glycol Process</text>
+  <rect x="328" y="369" width="54" height="17" rx="4" fill="#60a5fa" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="381" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#60a5fa">Ideal</text>
+  <text x="568" y="382" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">ΔT 4.2 µK · Q 0.00%</text>
+  <rect x="42" y="391" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="391" width="433" height="10" rx="5" fill="#60a5fa" fill-opacity="0.88"/>
+  <text x="568" y="400" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">2 u · cut</text>
+  <text x="42" y="432" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Collins Helium Liquefier</text>
+  <rect x="328" y="419" width="54" height="17" rx="4" fill="#a78bfa" fill-opacity="0.16" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="431" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#a78bfa">Ideal</text>
+  <text x="568" y="432" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">ΔT 1.77 K · ΔF 2.87%</text>
+  <rect x="42" y="441" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="441" width="372" height="10" rx="5" fill="#a78bfa" fill-opacity="0.88"/>
+  <text x="568" y="450" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">20 u · cut</text>
+  <text x="42" y="482" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Ethanol–Water Non-Ideal Flash (v0.2)</text>
+  <rect x="328" y="469" width="54" height="17" rx="4" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="481" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#f97316">NRTL</text>
+  <text x="568" y="482" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">ΔT 0.00 K · Δx 4.2e-8</text>
+  <rect x="42" y="491" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="491" width="433" height="10" rx="5" fill="#f97316" fill-opacity="0.88"/>
+  <text x="568" y="500" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">2 u · azeo</text>
+  <text x="42" y="532" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">SRK Complementarity Flash (Fixed)</text>
+  <rect x="328" y="519" width="54" height="17" rx="4" fill="#fbbf24" fill-opacity="0.16" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="531" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#fbbf24">SRK</text>
+  <text x="568" y="532" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">0 SIGSEGV · optimal</text>
+  <rect x="42" y="541" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="541" width="429" height="10" rx="5" fill="#fbbf24" fill-opacity="0.88"/>
+  <text x="568" y="550" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">2 u · 0.77s</text>
+  <text x="42" y="582" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Propane PDH Conversion Reactor (v0.2)</text>
+  <rect x="328" y="569" width="54" height="17" rx="4" fill="#c084fc" fill-opacity="0.16" stroke="#c084fc" stroke-opacity="0.55" stroke-width="0.9"/>
+  <text x="355" y="581" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#c084fc">PR+Rxn</text>
+  <text x="568" y="582" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" fill="#cbd5e1">ΔF 0.00% · ΔH_rxn exact</text>
+  <rect x="42" y="591" width="438" height="10" rx="5" fill="#1e293b"/>
+  <rect x="42" y="591" width="429" height="10" rx="5" fill="#c084fc" fill-opacity="0.88"/>
+  <text x="568" y="600" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">1 u · 60%</text>
+  <rect x="604" y="98" width="534" height="244" rx="14" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b" stroke-width="1.2"/>
+  <circle cx="626" cy="120" r="5" fill="#ef4444"/>
+  <circle cx="642" cy="120" r="5" fill="#eab308"/>
+  <circle cx="658" cy="120" r="5" fill="#22c55e"/>
+  <text x="678" y="124" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="13.5" font-weight="700" fill="#f8fafc">Convert · Validate · Simultaneous EO Optimization</text>
+  <rect x="620" y="138" width="502" height="148" rx="9" fill="#070d19" stroke="#1e293b" stroke-width="1"/>
+  <text x="630" y="162" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="9.6"><tspan fill="#94a3b8">$ </tspan><tspan fill="#e2e8f0">dwsim2idaes validate plant.dwxmz --html report.html</tspan></text>
+  <text x="630" y="183" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="9.6"><tspan fill="#f472b6">from </tspan><tspan fill="#e2e8f0">dwsim2idaes </tspan><tspan fill="#f472b6">import </tspan><tspan fill="#e2e8f0">convert_file, optimize_flowsheet</tspan></text>
+  <text x="630" y="204" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="9.6"><tspan fill="#e2e8f0">m = validate(convert_file(</tspan><tspan fill="#a5f3fc">&#x27;cooler_flash.dwxmz&#x27;</tspan><tspan fill="#e2e8f0">), keep_model=True).model</tspan></text>
+  <text x="630" y="225" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="9.6"><tspan fill="#e2e8f0">y_ch4 = m.fs.u_FLASH.vap_outlet.mole_frac_comp[0, </tspan><tspan fill="#a5f3fc">&#x27;Methane&#x27;</tspan><tspan fill="#e2e8f0">]</tspan></text>
+  <text x="630" y="246" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="9.6"><tspan fill="#e2e8f0">opt = optimize_flowsheet(m, </tspan><tspan fill="#fde047">lambda m: -m.fs.u_COOLER.heat_duty[0]</tspan><tspan fill="#e2e8f0">,</tspan></text>
+  <text x="630" y="267" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="9.6"><tspan fill="#e2e8f0">    {</tspan><tspan fill="#a5f3fc">&#x27;T&#x27;</tspan><tspan fill="#e2e8f0">: (</tspan><tspan fill="#a5f3fc">&#x27;u_COOLER.outlet.temperature&#x27;</tspan><tspan fill="#e2e8f0">, 195, 260)}, </tspan><tspan fill="#34d399">constraints={&#x27;p&#x27;: y_ch4&gt;=0.95}</tspan><tspan fill="#e2e8f0">)</tspan></text>
+  <rect x="620" y="300" width="158" height="28" rx="7" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="699.0" y="318" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#38bdf8">Tear-Free Warm-Start</text>
+  <rect x="792" y="300" width="158" height="28" rx="7" fill="#fbbf24" fill-opacity="0.14" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="871.0" y="318" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#fbbf24">SRK ASL Bug Fixed</text>
+  <rect x="964" y="300" width="158" height="28" rx="7" fill="#34d399" fill-opacity="0.14" stroke="#34d399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1043.0" y="318" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#34d399">Multi-Package EO</text>
+  <rect x="604" y="356" width="534" height="282" rx="14" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b" stroke-width="1.2"/>
+  <text x="624" y="386" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="15.5" font-weight="700" fill="#f8fafc">First-Principles Math &amp; Upstream Hardening</text>
+  <rect x="620" y="400" width="502" height="48" rx="9" fill="#111c33" stroke="#1e293b" stroke-width="1"/>
+  <rect x="620" y="400" width="4" height="48" rx="2" fill="#fbbf24"/>
+  <text x="634" y="418" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#fbbf24">Upstream IDAES/ASL SRK Fix · thermo.py</text>
+  <text x="634" y="438" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#e2e8f0">c₂ = -(1 + B - 1·B) → -1.0  ⇒  0 SIGSEGV + CompVLE</text>
+  <rect x="620" y="456" width="502" height="48" rx="9" fill="#111c33" stroke="#1e293b" stroke-width="1"/>
+  <rect x="620" y="456" width="4" height="48" rx="2" fill="#f97316"/>
+  <text x="634" y="474" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#f97316">NRTL / UNIQUAC / Wilson · thermo.py</text>
+  <text x="634" y="494" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#e2e8f0">hᴱ = -RT² ∂(gᴱ/RT)/∂T  (Gibbs–Duhem ~ 3e-11)</text>
+  <rect x="620" y="512" width="502" height="48" rx="9" fill="#111c33" stroke="#1e293b" stroke-width="1"/>
+  <rect x="620" y="512" width="4" height="48" rx="2" fill="#38bdf8"/>
+  <text x="634" y="530" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#38bdf8">10-pt Gauss–Legendre Log Entropy · correlations.py</text>
+  <text x="634" y="550" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#e2e8f0">u = ln(T/Tref) ⇒ sⁱᵍ rel err 1.15×10⁻¹⁶ vs quad</text>
+  <rect x="620" y="568" width="502" height="48" rx="9" fill="#111c33" stroke="#1e293b" stroke-width="1"/>
+  <rect x="620" y="568" width="4" height="48" rx="2" fill="#34d399"/>
+  <text x="634" y="586" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#34d399">EO Sensitivity &amp; IPOPT NLP · analysis.py</text>
+  <text x="634" y="606" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#e2e8f0">S = ∂y/∂u - (∂y/∂x) Fₓ⁻¹ Fᵤ  (0.05 s optimal)</text>
+</svg>

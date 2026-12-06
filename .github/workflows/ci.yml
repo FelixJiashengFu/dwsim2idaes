@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests-and-math:
+    name: Python ${{ matrix.python }} + IDAES/IPOPT + Math Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install dwsim2idaes, scientific dependencies & IPOPT extensions
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" scipy
+          idaes get-extensions
+
+      - name: Run full pytest suite (including IPOPT solve tests)
+        run: pytest -v
+
+      - name: Run 23 first-principles math & physics checks
+        run: |
+          python scripts/verify_math.py | tee verify.log
+          grep -q "ALL PASS" verify.log
+
+  docs-and-visuals:
+    name: Deterministic SVGs & MathJax Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install minimal generator dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . scipy
+
+      - name: Verify deterministic SVG generation and valid XML
+        run: |
+          python scripts/gen_charts.py
+          sha256sum docs/assets/*.svg > /tmp/svg_hashes_1.txt
+          python scripts/gen_charts.py
+          sha256sum docs/assets/*.svg > /tmp/svg_hashes_2.txt
+          diff -u /tmp/svg_hashes_1.txt /tmp/svg_hashes_2.txt
+          python -c "import glob, xml.etree.ElementTree as ET; [ET.parse(p) for p in sorted(glob.glob('docs/assets/*.svg'))]"
+          git diff --exit-code docs/assets/*.svg
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install MathJax checker
+        working-directory: scripts
+        run: npm install --no-audit --no-fund
+
+      - name: Validate TeX formulas, widths & relative links across all docs
+        run: node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md

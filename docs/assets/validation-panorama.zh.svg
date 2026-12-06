@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 510" role="img" aria-label="175 组 DWSIM 官方样例全量核查全景与 v0.2.0 突破点">
+  <title>175 组 DWSIM 官方样例全量核查全景与 v0.2.0 突破点</title>
+  <defs>
+    <linearGradient id="bg-val" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1160" height="510" rx="16" fill="url(#bg-val)" stroke="#334155" stroke-width="1.5"/>
+  <text x="26" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="17.5" font-weight="700" fill="#f8fafc">175 组 DWSIM 官方样例全量核查全景与 v0.2.0 突破点</text>
+  <text x="26" y="56" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">左图：175 组官方样例基线分类与 v0.2.0 新攻克障碍（51 个文件）；右图：41 组最优收敛算例的温差 |ΔT| 与流量偏差 |ΔF| 分布</text>
+  <rect x="24" y="74" width="548" height="412" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.2"/>
+  <text x="270" y="113" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#cbd5e1">已最优解出 · 严苛一致 (≤1K, ≤1%)</text>
+  <rect x="280" y="100" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="100" width="149" height="18" rx="4" fill="#34d399"/>
+  <text x="514" y="113" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">22</text>
+  <text x="270" y="150" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#cbd5e1">已最优解出 · 局部偏差较大</text>
+  <rect x="280" y="137" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="137" width="128" height="18" rx="4" fill="#38bdf8"/>
+  <text x="514" y="150" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">19</text>
+  <text x="270" y="187" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#cbd5e1">IPOPT 迭代上限 / 无可行解</text>
+  <rect x="280" y="174" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="174" width="108" height="18" rx="4" fill="#64748b"/>
+  <text x="514" y="187" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">16</text>
+  <text x="270" y="224" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#fde68a">SRK 段错误 → v0.2.0 已根治</text>
+  <rect x="280" y="211" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="211" width="20" height="18" rx="4" fill="#fbbf24"/>
+  <text x="514" y="224" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">3</text>
+  <text x="270" y="261" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#fde68a">多物性包流程 → v0.2.0 已支持</text>
+  <rect x="280" y="248" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="248" width="135" height="18" rx="4" fill="#f97316"/>
+  <text x="514" y="261" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">20</text>
+  <text x="270" y="298" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#fde68a">NRTL 活度包 → v0.2.0 已支持</text>
+  <rect x="280" y="285" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="285" width="115" height="18" rx="4" fill="#f97316"/>
+  <text x="514" y="298" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">17</text>
+  <text x="270" y="335" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#fde68a">UNIQUAC 活度包 → v0.2.0 已支持</text>
+  <rect x="280" y="322" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="322" width="74" height="18" rx="4" fill="#fb923c"/>
+  <text x="514" y="335" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">11</text>
+  <text x="270" y="372" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#cbd5e1">无支持单元（多为精馏塔/自定义）</text>
+  <rect x="280" y="359" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="359" width="224" height="18" rx="4" fill="#475569"/>
+  <text x="514" y="372" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">33</text>
+  <text x="270" y="409" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#cbd5e1">UNIFAC / MODFAC 基团贡献</text>
+  <rect x="280" y="396" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="396" width="74" height="18" rx="4" fill="#475569"/>
+  <text x="514" y="409" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">11</text>
+  <text x="270" y="446" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#cbd5e1">其余物性包（水蒸气表/LKP/CoolProp）</text>
+  <rect x="280" y="433" width="224" height="18" rx="4" fill="#1e293b"/>
+  <rect x="280" y="433" width="156" height="18" rx="4" fill="#334155"/>
+  <text x="514" y="446" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">23</text>
+  <text x="40" y="474" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.8" fill="#fbbf24">合计 175 组官方样例全部无错读取 · 橙/金色为 v0.2.0 新增覆盖与修复（共 51 个）</text>
+  <rect x="588" y="74" width="548" height="412" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="656" y="178.2" width="355.3" height="245.8" fill="#15803d" fill-opacity="0.16" stroke="#34d399" stroke-opacity="0.45" stroke-dasharray="5 4"/>
+  <text x="664" y="194.2" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.8" font-weight="600" fill="#34d399">工程一致区: |ΔT| ≤ 1 K 且 |ΔF| ≤ 1%</text>
+  <line x1="695.5" y1="108" x2="695.5" y2="424" stroke="#1e293b" stroke-width="1"/>
+  <text x="695.5" y="441" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^-8</text>
+  <line x1="774.4" y1="108" x2="774.4" y2="424" stroke="#1e293b" stroke-width="1"/>
+  <text x="774.4" y="441" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^-6</text>
+  <line x1="853.4" y1="108" x2="853.4" y2="424" stroke="#1e293b" stroke-width="1"/>
+  <text x="853.4" y="441" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^-4</text>
+  <line x1="932.3" y1="108" x2="932.3" y2="424" stroke="#1e293b" stroke-width="1"/>
+  <text x="932.3" y="441" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^-2</text>
+  <line x1="1011.3" y1="108" x2="1011.3" y2="424" stroke="#1e293b" stroke-width="1"/>
+  <text x="1011.3" y="441" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^0</text>
+  <line x1="1090.3" y1="108" x2="1090.3" y2="424" stroke="#1e293b" stroke-width="1"/>
+  <text x="1090.3" y="441" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^2</text>
+  <line x1="656" y1="388.9" x2="1110" y2="388.9" stroke="#1e293b" stroke-width="1"/>
+  <text x="648" y="392.9" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^-8</text>
+  <line x1="656" y1="318.7" x2="1110" y2="318.7" stroke="#1e293b" stroke-width="1"/>
+  <text x="648" y="322.7" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^-6</text>
+  <line x1="656" y1="248.4" x2="1110" y2="248.4" stroke="#1e293b" stroke-width="1"/>
+  <text x="648" y="252.4" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^-4</text>
+  <line x1="656" y1="178.2" x2="1110" y2="178.2" stroke="#1e293b" stroke-width="1"/>
+  <text x="648" y="182.2" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^-2</text>
+  <line x1="656" y1="108.0" x2="1110" y2="108.0" stroke="#1e293b" stroke-width="1"/>
+  <text x="648" y="112.0" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">10^0</text>
+  <rect x="656" y="108" width="454" height="316" fill="none" stroke="#475569" stroke-width="1.2"/>
+  <text x="883.0" y="462" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">最大物流温差 |ΔT| (K, 对数刻度)</text>
+  <text x="606" y="266.0" text-anchor="middle" transform="rotate(-90 606 266.0)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">最大相对流量偏差 |ΔF|</text>
+  <circle cx="1010.7" cy="251.2" r="5.5" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <text x="906.7" y="241.2" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.2" font-weight="600" fill="#f8fafc">Cavett (12u, PR)</text>
+  <circle cx="1091.9" cy="188.0" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="792.2" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="656.0" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="791.3" cy="371.9" r="5.5" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <text x="799.3" y="362.9" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.2" font-weight="600" fill="#f8fafc">Humid Air</text>
+  <circle cx="1014.6" cy="201.2" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="745.6" cy="254.4" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="927.7" cy="352.7" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="856.8" cy="226.9" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="915.0" cy="352.7" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="727.8" cy="323.1" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1067.4" cy="314.4" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="967.8" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="854.0" cy="178.7" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="656.0" cy="178.7" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="798.9" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="656.0" cy="424.0" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="656.0" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="656.0" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="929.3" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="878.3" cy="178.4" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1051.8" cy="164.5" r="5.5" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <text x="955.8" y="153.5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.2" font-weight="600" fill="#f8fafc">Gas Plant (27u)</text>
+  <circle cx="904.1" cy="424.0" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="656.0" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1060.1" cy="292.2" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="956.2" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="979.1" cy="424.0" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="656.0" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1034.9" cy="260.9" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1025.2" cy="422.8" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1082.9" cy="229.9" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1057.4" cy="183.1" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="978.4" cy="424.0" r="5.5" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <text x="902.4" y="414.0" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.2" font-weight="600" fill="#f8fafc">Comp &amp; Exp</text>
+  <circle cx="952.2" cy="424.0" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1016.1" cy="424.0" r="4.0" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1028.0" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1021.1" cy="162.1" r="5.5" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <text x="907.1" y="177.1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.2" font-weight="600" fill="#f8fafc">Collins He (20u)</text>
+  <circle cx="1008.0" cy="424.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="936.0" cy="216.7" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="931.4" cy="388.8" r="4.0" fill="#fbbf24" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="1062.7" cy="291.0" r="4.0" fill="#a78bfa" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <circle cx="672" cy="122" r="4.5" fill="#38bdf8"/>
+  <text x="682" y="126" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.8" fill="#cbd5e1">Peng-Robinson (PR)</text>
+  <circle cx="812" cy="122" r="4.5" fill="#a78bfa"/>
+  <text x="822" y="126" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.8" fill="#cbd5e1">Ideal / Raoult</text>
+  <circle cx="922" cy="122" r="4.5" fill="#fbbf24"/>
+  <text x="932" y="126" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="10.8" fill="#cbd5e1">SRK</text>
+</svg>

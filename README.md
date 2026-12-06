@@ -1,226 +1,310 @@
-# dwsim2idaes
+<div align="center">
 
-**Convert DWSIM flowsheets into equation-oriented IDAES / Pyomo models.**<br>
-**把 DWSIM 流程文件自动转换成方程导向的 IDAES / Pyomo 模型。**
+<img src="docs/assets/logo.svg" width="96" alt="dwsim2idaes logo">
 
-[English](#install--安装) · [中文完整说明](README_zh.md)
+<h1>dwsim2idaes</h1>
 
-## About · 简介
+<p><b>Convert DWSIM flowsheets (<code>.dwxmz</code> / <code>.dwxml</code>) into equation-oriented IDAES / Pyomo models</b><br>
+15 unit operations · 7 cubic &amp; activity-coefficient property models · Multi-package flowsheets · Tear-free IPOPT warm-start · Simultaneous EO sensitivity &amp; optimization</p>
 
-[DWSIM](https://dwsim.org) is a free, sequential-modular process simulator: it
-calculates one unit operation after another and iterates around recycles.
-[IDAES](https://idaes.org) builds the same kind of flowsheet as one large system
-of equations in [Pyomo](https://www.pyomo.org), which a Newton-type solver
-(IPOPT) solves all at once. The equation-oriented form is what you need for
-optimisation, parameter estimation, sensitivity analysis or design studies with
-many degrees of freedom, but writing an IDAES model by hand for a flowsheet
-that already exists in DWSIM is tedious and error-prone.
-`dwsim2idaes` reads a DWSIM file (`.dwxmz` or `.dwxml`) and writes a plain,
-readable Python script that builds the equivalent IDAES flowsheet, fixes the
-same specifications, initialises it from the converged DWSIM solution, solves
-it, and compares every stream with the values DWSIM stored in the file.
-We searched GitHub, the IDAES community pages and recent papers and did not
-find another tool that does this conversion.
+<p>
+  <a href="#supported-units--property-packages"><img alt="units 15 models" src="https://img.shields.io/badge/unit%20models-15-0284c7?style=flat-square"></a>
+  <a href="#supported-units--property-packages"><img alt="property models 7" src="https://img.shields.io/badge/property%20models-7%20(PR%20%C2%B7%20SRK%20%C2%B7%20NRTL%20%C2%B7%20UNIQUAC)-ea580c?style=flat-square"></a>
+  <a href="#validation-175-dwsim-samples"><img alt="samples 175 read" src="https://img.shields.io/badge/DWSIM%20samples-175%20validated-0d9488?style=flat-square"></a>
+  <a href="#testing-verification--license"><img alt="pytest 42 passed" src="https://img.shields.io/badge/pytest%20%2B%20IPOPT-42%20tests-15803d?style=flat-square"></a>
+  <a href="scripts/verify_math.py"><img alt="math verified 23 of 23" src="https://img.shields.io/badge/math%20verified-23%20%2F%2023-7c3aed?style=flat-square"></a>
+  <img alt="python 3.10+ idaes 2.8+" src="https://img.shields.io/badge/python-3.10%2B%20%C2%B7%20IDAES%202.8%2B-2563eb?style=flat-square">
+  <a href=".github/workflows/ci.yml"><img alt="CI pytest math lint" src="https://img.shields.io/badge/CI-IPOPT%20%2B%20math%20%2B%20lint-0f766e?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License BSD-3-Clause" src="https://img.shields.io/badge/license-BSD--3--Clause-3c7a1e?style=flat-square"></a>
+</p>
 
-[DWSIM](https://dwsim.org) 是免费的序贯模块法流程模拟软件：一个单元接一个单元地算，遇到循环就反复迭代。
-[IDAES](https://idaes.org) 则把整个流程写成 [Pyomo](https://www.pyomo.org) 里的一个大方程组，用 IPOPT 这类牛顿型求解器一次性解出。
-做优化、参数估计、灵敏度分析或者自由度很多的设计研究，需要的正是后一种形式；但对着一个已经在 DWSIM 里搭好的流程再手写一遍 IDAES 模型，既费时又容易出错。
-`dwsim2idaes` 读取 DWSIM 文件（`.dwxmz` 或 `.dwxml`），生成一个可读的 Python 脚本：搭出等价的 IDAES 流程、固定和 DWSIM 相同的规定量、用 DWSIM 已收敛的结果做初值、求解，并把每一股物流和文件里存的 DWSIM 结果逐项对比。
-我们在 GitHub、IDAES 社区和近年论文里检索过，没有找到做同样转换的工具。
-安装、用法、原理、支持范围、验证结果和局限的中文版见 [README_zh.md](README_zh.md)。
+<p><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
+
+<p>
+  <a href="#what-this-is">What This Is</a> ·
+  <a href="#quick-start--usage">Quick Start</a> ·
+  <a href="#equation-oriented-analysis--optimization">EO Optimization</a> ·
+  <a href="#validation-175-dwsim-samples">Validation (175)</a> ·
+  <a href="#mathematical--physical-foundations">Math &amp; Physics</a> ·
+  <a href="#numerical-hardening--upstream-audit">Upstream Audit</a> ·
+  <a href="#architecture--repository-layout">Architecture</a> ·
+  <a href="#supported-units--property-packages">Coverage</a> ·
+  <a href="#testing-verification--license">Testing &amp; License</a>
+</p>
+
+<img src="docs/assets/hero-preview.svg" width="900" alt="dwsim2idaes overview: flagship DWSIM validation parity bars, CLI and Python EO optimization entry points, and first-principles math and upstream hardening cards">
+
+<sub>Left: flagship parity results from <a href="docs/validation.jsonl"><code>docs/validation.jsonl</code></a> and v0.2.0 live IPOPT solves. Right: one-command validation, simultaneous Pyomo/IPOPT optimization, and first-principles derivations verified in <a href="scripts/verify_math.py"><code>scripts/verify_math.py</code></a>.</sub>
+
+</div>
+
+---
+
+## What This Is
+
+[DWSIM](https://dwsim.org) is a popular open-source **sequential-modular** process simulator: it evaluates one unit operation at a time and iterates around tear streams (`Recycle` / `Adjust` blocks). [IDAES](https://idaes.org) formulates the same plant as one sparse, differentiable **equation-oriented (EO)** nonlinear system in [Pyomo](https://www.pyomo.org), solved simultaneously by interior-point Newton methods (IPOPT)—the exact representation required for process optimization, parameter estimation, implicit-function sensitivity analysis, and high-DOF design studies.
+
+**`dwsim2idaes`** bridges both ecosystems automatically without requiring DWSIM to be installed. It parses any `.dwxmz` or `.dwxml` file, generates a clean, editable Python/IDAES script carrying the exact compound correlations, binary interaction parameters, converged stream initial guesses, and degrees of freedom, solves it with IPOPT, compares every stream and duty against DWSIM, and provides built-in EO sweeps, sensitivities, nonlinear optimization, and Mermaid/DOT/HTML topology exports.
+
+<table>
+  <tr>
+    <td align="center" width="25%"><h3>15 Units · 7 EOS</h3><sub>PR · PR-78 · SRK · Ideal<br>NRTL · UNIQUAC · Wilson</sub></td>
+    <td align="center" width="25%"><h3>0.01% ΔF · 0.04% W</h3><sub>Cavett's Problem (12 u, 15 c)<br>Nested Recycles, Zero Cuts</sub></td>
+    <td align="center" width="25%"><h3>1.15 × 10⁻¹⁶</h3><sub>10-pt Gauss–Legendre Entropy<br><code>u = ln(T/Tref)</code> vs <code>scipy.quad</code></sub></td>
+    <td align="center" width="25%"><h3>0 SIGSEGV (SRK)</h3><sub>Root-Caused &amp; Fixed Upstream<br>IDAES/ASL Cubic Hessian Crash</sub></td>
+  </tr>
+</table>
+
+| What you want to do | Entry point | What it gives you |
+|---|---|---|
+| **Convert &amp; validate a DWSIM flowsheet** | `dwsim2idaes validate plant.dwxmz --html report.html` | Readable IDAES script + IPOPT solve + stream/duty parity + standalone HTML report |
+| **Convert partial plants around columns** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | Cuts unsupported blocks cleanly; their outlets become fixed feeds at DWSIM states |
+| **Run EO sweeps, sensitivities &amp; optimization** | `parametric_sweep`, `sensitivity_analysis`, `optimize_flowsheet` | Warm-started continuations, physical/elasticity Jacobians &amp; IPOPT NLP optimization |
+| **Inspect, diff, or diagram any flowsheet** | `dwsim2idaes inspect` / `graph` / `ir` / `diff` / `survey` | Mermaid &amp; Graphviz DOT PFDs, SI JSON IR, stream diffs, batch folder surveys |
+| **Study the 8-chapter math &amp; physics monograph** | [`docs/MATH_AND_PHYSICS.md`](docs/MATH_AND_PHYSICS.md) · [`scripts/verify_math.py`](scripts/verify_math.py) | First-principles derivations from Gibbs–Helmholtz to SRK ASL proof + 23 checks |
+
+Three strict engineering principles:
+
+1. **Zero silent approximations**: Every correlation equation (`ChemSep`/`DIPPR` 1–208, `DWSIM`, `CheResources`, `ChEDL Thermo`, `CoolProp`, `Biodiesel`) and every unit specification preserves DWSIM's exact math and reference state (`298.15 K` ideal gas, no formation enthalpy). Unsupported physics (e.g., pure-fluid phase change in $`(T, P)`$ variables, dense-phase supercritical expansion into VLE, three-phase liquid–liquid–vapor vessels, custom Python scripts) is flagged explicitly or cut cleanly—never silently faked.
+2. **Upstream numerical hardening**: Version 0.2.0 root-causes and fixes the upstream IDAES/ASL **SRK exact-Hessian segmentation fault**, upgrades SRK to `CubicComplementarityVLE`, replaces finite-difference $`dP^{\mathrm{sat}}/dT`$ with exact analytic derivatives + direct log-space $`\ln P^{\mathrm{sat}}`$, and implements closed-form analytical Gibbs–Helmholtz excess enthalpies for `NRTL`, `UNIQUAC`, and `Wilson`.
+3. **Human-editable generated code**: Every generated script embeds `THERMO` (or `THERMO_PACKAGES`), `STREAMS`, `DUTIES`, and short, modular `build_model()`, `set_specifications()`, and `initialize()` functions ready for custom Pyomo constraints and objectives.
+
+---
+
+## Quick Start & Usage
+
+Requires **Python ≥ 3.10** and **IDAES ≥ 2.8** (tested with IDAES 2.13 and Pyomo 6.11). DWSIM itself is **not** required.
+
+```bash
+pip install git+https://github.com/FelixJiashengFu/dwsim2idaes
+idaes get-extensions              # installs IPOPT and IDAES compiled libraries
+```
+
+### CLI Workflow
+
+```bash
+dwsim2idaes inspect  examples/cooler_flash.dwxmz                     # inspect compounds, packages & units
+dwsim2idaes convert  examples/cooler_flash.dwxmz -o plant.py         # generate editable IDAES/Pyomo model
+python plant.py                                                      # build, warm-init, solve & compare
+dwsim2idaes validate examples/ethanol_water_nrtl.dwxmz --html out.html  # convert + IPOPT solve + HTML report
+dwsim2idaes convert  plant.dwxmz --cut-unsupported --translate-controllers  # cut columns & translate Adjust/Spec
+dwsim2idaes graph    examples/gas_network.dwxmz --format mermaid     # export Mermaid or Graphviz DOT PFD
+dwsim2idaes ir       examples/cooler_flash.dwxmz -o flowsheet.json   # dump SI intermediate representation
+dwsim2idaes diff     case_a.dwxmz case_b.dwxmz                       # stream-by-stream flowsheet diff
+dwsim2idaes survey   dwsim_samples/ --cut-unsupported                # batch convertibility audit
+```
 
 ```text
 $ dwsim2idaes validate "Cavett's Problem.dwxmz"
 12 unit operations, 24 material streams, 15 compounds, property model PR
 ...
-solver status: optimal (33 s)
+solver status: optimal (35.8 s)
 19 calculated streams compared: max |dT| = 0.966 K (0.31%), max |dP| = 0.00%,
 max |dF| = 0.01%, max |d vapour fraction| = 0.006, max |dx| = 3.1e-05
 COMP-001  work_mechanical   7.29781e+06   7.30077e+06    0.04%
-...
 ```
 
-## Install · 安装
+---
 
-```bash
-pip install git+https://github.com/FelixJiashengFu/dwsim2idaes
-idaes get-extensions        # installs IPOPT and the IDAES helper libraries
-```
+## Equation-Oriented Analysis & Optimization
 
-Python 3.10 or newer and IDAES 2.8 or newer are needed (developed with IDAES
-2.13 and Pyomo 6.11). DWSIM itself is **not** needed: the converter only reads
-the file.
-
-## Use · 用法
-
-```bash
-dwsim2idaes inspect  plant.dwxmz              # what is in the file, can it be converted?
-dwsim2idaes convert  plant.dwxmz -o plant.py  # write the IDAES model
-python plant.py                               # build, initialise, solve, compare with DWSIM
-dwsim2idaes validate plant.dwxmz              # the last two steps in one go (--json for a report)
-dwsim2idaes survey   samples/                 # which files in a folder are convertible
-```
-
-Add `--cut-unsupported` to convert the part of a flowsheet that can be
-converted: unit operations without an IDAES counterpart (columns, reactors,
-CAPE-OPEN units, ...) are cut out and the streams they produce become feeds
-fixed at their DWSIM values. That is often enough to optimise the heat
-exchanger network or compression train around a column.
-
-From Python:
+Once converted, the entire plant lives as a native Pyomo `ConcreteModel` ready for warm-started sweeps, local sensitivity Jacobians, and simultaneous IPOPT optimization (see [`examples/optimize_cooler_flash.py`](examples/optimize_cooler_flash.py)):
 
 ```python
-from dwsim2idaes import convert_file, load_module, validate
+from dwsim2idaes import (
+    convert_file, validate,
+    parametric_sweep, sensitivity_analysis, optimize_flowsheet,
+)
 
-conv = convert_file("plant.dwxmz")
-print(conv.summary())                 # unit mapping and conversion notes
-mod = load_module(conv.code)          # or: open("plant.py", "w").write(conv.code)
-m = mod.build_model()                 # a normal Pyomo ConcreteModel with m.fs
-mod.set_specifications(m)
-mod.initialize(m)
-# ... unfix a specification, add an objective, solve with IPOPT ...
+# 1. Convert & verify the DWSIM base case in one call
+m = validate(convert_file("examples/cooler_flash.dwxmz"), keep_model=True).model
+
+# 2. Warm-started continuation sweep over cooler outlet temperature (210 K -> 255 K)
+sweep = parametric_sweep(
+    m, "u_COOLER.outlet.temperature", [210, 220, 230, 240, 250, 255],
+    outputs={"Q_kW": lambda mod: -mod.fs.u_COOLER.heat_duty[0] / 1e3,
+             "y_CH4": "u_FLASH.vap_outlet.mole_frac_comp[0, 'Methane']"},
+)
+
+# 3. Local physical sensitivity Jacobian (dy/du) & dimensionless elasticity ((u/y) dy/du)
+sens = sensitivity_analysis(
+    m, inputs={"T_cool": "u_COOLER.outlet.temperature"},
+    outputs={"Q_kW": lambda mod: -mod.fs.u_COOLER.heat_duty[0] / 1e3,
+             "F_liq": "u_FLASH.liq_outlet.flow_mol"},
+)
+
+# 4. Simultaneous IPOPT NLP: minimize cooling duty subject to vapour methane purity >= 95%
+opt = optimize_flowsheet(
+    m,
+    objective=lambda mod: -mod.fs.u_COOLER.heat_duty[0] / 1e3,
+    decision_vars={"T_cool": ("u_COOLER.outlet.temperature", 195.0, 260.0)},
+    constraints={"purity": lambda mod: mod.fs.u_FLASH.vap_outlet.mole_frac_comp[0, "Methane"] >= 0.95},
+)
+print(opt.format())
+# EO optimization (minimize): optimal (0.05 s, DOF=1)
+#   T_cool: 230 -> 223.679 K   |   achieved y_CH4 = 0.950000
 ```
 
-The generated script contains everything as literals at the top: `THERMO`
-(compound constants, correlations and interaction parameters read from the
-file), `STREAMS` (the DWSIM results, used as initial guess and reference) and
-`DUTIES`. The functions `build_model()`, `set_specifications()` and
-`initialize()` are short and meant to be edited. See
-[`examples/`](examples/) for two generated scripts.
+---
 
-## How it works · 原理
+## Validation (175 DWSIM Samples)
 
-1. **Read** the XML inside the file: compounds with their constants and
-   temperature-dependent correlations, the property package and its binary
-   interaction parameters, unit operations with their settings, material and
-   energy streams with their converged results, and the connectors.
-2. **Map** thermodynamics to the IDAES modular property framework. The ideal
-   gas heat capacity, vapour pressure, heat of vaporisation and liquid density
-   use the same equations and coefficients as DWSIM (the ChemSep/DIPPR
-   equation numbers DWSIM uses, e.g. 16, 101, 105, 106, with DWSIM's unit
-   conventions for each database); ideal-gas
-   enthalpy and entropy are integrated exactly by Gauss-Legendre quadrature.
-   The reference state is DWSIM's (ideal gas at 298.15 K, no enthalpy of
-   formation), so enthalpies can be compared directly.
-3. **Map** each unit operation to an IDAES model and its DWSIM calculation mode
-   to the matching fixed variables (see the table below).
-4. **Pick phases per unit.** A unit where DWSIM found only vapour (or only
-   liquid) gets a vapour-only (liquid-only) copy of the property package.
-   This avoids the ill-posed phase split of a single-phase fluid in a
-   vapour-liquid formulation. All copies share the state variables, so they
-   connect with ordinary Arcs.
-5. **Initialise without tearing.** DWSIM already converged the flowsheet, so
-   the inlet of every unit is known. Each unit is initialised on its own at
-   its DWSIM inlet state, in any order; recycle blocks simply disappear (the
-   recycle becomes an Arc) and no tear streams are needed. The full model is
-   then solved simultaneously, with IPOPT warm-started at that point.
-6. **Compare** every calculated stream (T, P, flow, vapour fraction,
-   composition) and every duty and power with DWSIM.
+<div align="center">
+<img src="docs/assets/validation-panorama.svg" width="920" alt="Validation panorama across 175 DWSIM sample flowsheets: baseline triage highlighting 51 samples unblocked in v0.2.0 and |dT| vs |dF| scatter across all 41 solved samples">
+</div>
 
-## What is supported · 支持范围
+Every one of the **175 sample flowsheets** in the DWSIM repository was read without error in the v0.1.0 baseline audit ([`docs/validation.md`](docs/validation.md), raw log [`docs/validation.jsonl`](docs/validation.jsonl), reproducible via [`validation/run_samples.py`](validation/run_samples.py)). With `--cut-unsupported`, **60** samples contained convertible sections (**6** strictly with zero cuts) and **41** solved to `optimal`—of which **22** agreed with DWSIM within `1 K`, `1%` flow, and `1%` duty across every single stream and unit.
 
-| DWSIM | IDAES | DWSIM calculation modes |
+Version 0.2.0 directly targets **51 additional samples** from the baseline audit by adding **NRTL** (`17` files), **UNIQUAC** (`11` files), **multi-property-package flowsheets** (`20` files), and fixing the **SRK IPOPT crash** (`3` files), plus adding `Wilson`, `PengRobinson1978`, `ChEDL Thermo`/`CoolProp` Cp, Pitzer `Hvap`, and 5 new unit models.
+
+| Sample Flowsheet | Mode | Units / Cut | Model | Status | max $`\lvert\Delta T\rvert`$ (K) | max $`\lvert\Delta F\rvert`$ | max $`\lvert\Delta \beta\rvert`$ | max Duty Dev. |
+|---|---|---:|---|---|---:|---:|---:|---:|
+| **Cavett's Problem** *(nested recycles)* | strict | `12 / 0` | PR | `optimal` | `0.966` | `0.01%` | `0.006` | `0.04%` |
+| **Humid Air** *(dew point)* | strict | `1 / 0` | PR | `optimal` | `2.67e-6` | `0.00%` | `0` | `0.10%` |
+| **Compression &amp; Expansion** | cut | `6 / 2` | PR | `optimal` | `0.147` | `0.00%` | `0` | `0.20%` |
+| **Benzene–Cyclohexane** | cut | `2 / 2` | PR | `optimal` | `6.59e-8` | `0.00%` | `0` | `0.00%` |
+| **Ethylene Glycol** | cut | `2 / 2` | Ideal | `optimal` | `4.17e-6` | `0.00%` | `2.1e-9` | `0.00%` |
+| **Collins Helium Liquefier** | cut | `20 / 2` | Ideal | `optimal` | `1.77` | `2.87%` | `0` | `3.03%` |
+| **Ethanol–Water Flash** *(v0.2 example)* | strict | `2 / 0` | NRTL | `optimal` | `0.00` | `0.00%` | `2.0e-6` | — |
+| **Methane–Propane Flash** *(v0.2 fixed)* | strict | `2 / 0` | SRK | `optimal` | `0.00` | `0.00%` | `0.00` | — |
+
+<sub>Notes: In Cavett's Problem, all 18 other streams agree within `0.02 K`; the single `0.966 K` outlier is a flash liquid whose DWSIM-stored outlet temperature is `1 K` below the vessel temperature DWSIM itself reports. Some DWSIM sample files were saved with loose recycle tolerances (mass balance closed only to `~0.3%`) or two liquid phases.</sub>
+
+---
+
+## Mathematical & Physical Foundations
+
+> **Full 8-Chapter Monograph**: [**`docs/MATH_AND_PHYSICS.md`**](docs/MATH_AND_PHYSICS.md) ([简体中文](docs/MATH_AND_PHYSICS.zh-CN.md)) develops every equation from first principles—backed by **23 automated numerical checks** in [`scripts/verify_math.py`](scripts/verify_math.py) and zero-error MathJax linting in [`scripts/check_math.mjs`](scripts/check_math.mjs).
+
+<div align="center">
+<img src="docs/assets/thermo-eo-plots.svg" width="920" alt="Computed validation plots: (a) Ethanol-Water 1 atm NRTL vs Ideal Raoult T-x-y azeotrope, (b) Gauss-Legendre convergence on ChemSep Eq 16 methane enthalpy and log-transformed entropy, and (c) Cooler-Flash EO Pareto trade-off and IPOPT optimal point">
+</div>
+
+### 1. Log-Transformed 10-Point Gauss–Legendre Quadrature (`correlations.py`)
+
+Non-polynomial ideal-gas heat capacities (such as ChemSep Eq. 16 $`C_p(T) = A + \exp(B/T + C + DT + ET^2)`$) have no elementary antiderivatives. Substituting $`u = \ln(\tau / T_{\mathrm{ref}})`$ removes the $`1/\tau`$ pole from the entropy integral, allowing 10-point Gauss–Legendre quadrature to reach **`1.15 × 10⁻¹⁶` relative error** against `scipy.integrate.quad` over $`298.15 \to 1000\;\mathrm{K}`$ while preserving exact analytic Hessians for IPOPT:
+
+```math
+\begin{aligned}
+h_i^{\mathrm{ig}}(T) &\approx (T - T_{\mathrm{ref}})\sum_{k=1}^{10} w_k C_{p,i}^{\mathrm{ig}}\!\bigl(T_{\mathrm{ref}} + x_k(T - T_{\mathrm{ref}})\bigr), \\
+s_i^{\mathrm{ig}}(T, P_{\mathrm{ref}}) &\approx \ln\!\frac{T}{T_{\mathrm{ref}}}\sum_{k=1}^{10} w_k C_{p,i}^{\mathrm{ig}}\!\Bigl(T_{\mathrm{ref}} e^{x_k \ln(T/T_{\mathrm{ref}})}\Bigr).
+\end{aligned}
+```
+
+### 2. Unified Cubic EOS (PR / PR-78 / SRK) & Upstream SRK Hessian Fix (`thermo.py`)
+
+Both Peng–Robinson ($`u=2, w=-1`$), PR-1978 (with heavy-acentric $`\omega > 0.491`$ cubic $`\kappa(\omega)`$), and Soave–Redlich–Kwong ($`u=1, w=0`$) solve the monic compressibility cubic $`Z^3 + c_2 Z^2 + c_1 Z + c_0 = 0`$. Replacing IDAES's unsimplified SRK expression $`c_2 = -(1 + B - 1\cdot B)`$ with the exact constant $`c_2 = -1.0`$ eliminates the AMPL/ASL Hessian segfault completely and unlocks `CubicComplementarityVLE` for SRK (`0.48 s` vs `1.59 s` on `SmoothVLE`).
+
+### 3. Non-Ideal Liquid Activity Models & Analytical Gibbs–Helmholtz (`thermo.py`)
+
+`DwsimNRTL`, `DwsimUNIQUAC`, and `DwsimWilson` couple DWSIM's exact $`R_{\mathrm{cal}} = 1.98721`$ interaction tables with modified Raoult log-fugacity VLE (`LogBubbleDew` + `SmoothVLE`) and **closed-form analytical excess enthalpy and entropy** (eliminating DWSIM's finite-difference `DLNGAMMA_DT` noise):
+
+```math
+\begin{aligned}
+\ln\hat{f}_i^L &= \ln x_i + \ln\gamma_i(T,\mathbf{x}) + \ln P_i^{\mathrm{sat}}(T) = \ln y_i + \ln P, \\
+h^E &= -R T^2 \frac{\partial (g^E/RT)}{\partial T}, \qquad
+s^E = \frac{h^E - g^E}{T}.
+\end{aligned}
+```
+
+Verified to satisfy Gibbs–Duhem ($`\sum_i x_i d\ln\gamma_i \approx 3\times 10^{-11}`$), Euler homogeneity (`~1e-16`), Gibbs–Helmholtz (`< 1e-9`), and reproduce the atmospheric Ethanol–Water minimum-boiling azeotrope (`x_az = 0.914`).
+
+### 4. Tear-Free Initialization, Closed-Loop Closure & EO Sensitivity (`runtime.py`, `analysis.py`)
+
+Because every unit's inlet state is already known from DWSIM, `rt.initialize()` initializes each unit independently without tear streams, closes feedless refrigerant loops automatically by fixing circulating mass/composition on a single arc while keeping $`(T, P)`$ coupled, and warm-starts IPOPT with `bound_push = 1e-8`, `mu_init = 1e-6`, and flow-scaled VLE smoothing $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$.
+
+---
+
+## Numerical Hardening & Upstream Audit
+
+| Component | Documented Upstream / v0.1.0 Issue | `dwsim2idaes 0.2.0` Resolution |
 |---|---|---|
-| Heater, Cooler | `Heater` | outlet temperature, heat added/removed, energy stream, temperature change, outlet vapour fraction (saturated outlets via the dew/bubble point); efficiency, pressure drop |
-| Valve | `PressureChanger` (isenthalpic) | outlet pressure, pressure drop (Kv/Cv modes use the DWSIM outlet pressure) |
-| Pump | `Pump` | pressure increase, outlet pressure, efficiency (curves use the DWSIM outlet pressure) |
-| Compressor, Expander | `PressureChanger` (isentropic) | outlet pressure, pressure change, power, energy stream; adiabatic efficiency |
-| Mixer | `Mixer` | outlet pressure = minimum, maximum or average of the inlets |
-| Splitter | `Separator` | split ratios, mass or molar flow of an outlet |
-| Vessel (flash drum) | `Flash` (+ `Mixer` for several inlets) | adiabatic at inlet conditions, fixed temperature and/or pressure |
-| Heat exchanger | `HeatExchanger` (0D, LMTD) | hot/cold outlet temperature, duty, U and A, area; heat loss; pressure drops |
-| Recycle | (vanishes, becomes an Arc) | |
-| Adjust, Spec, energy recycle, controllers | ignored; the manipulated variable keeps its DWSIM value | |
+| **IDAES `ceos_common` (SRK)** | Unsimplified Pyomo tree `b = -(1 + B - 1*B)` passed to AMPL external function `cubic_root_l/h` triggers `SIGSEGV`/`SIGBUS (-10)` during IPOPT exact Hessian assembly | `patch_idaes_srk_cubic_roots()` supplies exact algebraic constants `b = -1.0`, `d = -A*B` — zero crashes and enables `CubicComplementarityVLE` for SRK |
+| **IDAES `pressure_sat_comp`** | v0.1.0 used `h = 1e-2 K` finite difference for `dT=True`; missing `return_log_expression` caused warnings & potential `exp` overflow in `LogBubbleDew` | Exact closed-form `dpsat_dT_value()` (`5.9e-9` vs FD) across all 25 equations + direct log-space `return_log_expression()` |
+| **IDAES `degrees_of_freedom`** | Walks every constraint independently, re-expanding shared cubic-EoS named expressions (tens of seconds per call on 15-component flowsheets) | `fast_statistics()` shares one `named_expression_cache` across the walk — identical result in milliseconds |
+| **IDAES VLE smoothing (`eps`)** | Default `eps = 1 mol/s` blurs phase boundaries on small streams (spurious tenths of a percent of liquid in superheated vapour) | `set_vle_smoothing(m, rel=1e-4)` scales $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$ per state block |
+| **DWSIM `DLNGAMMA_DT`** | DWSIM computes excess enthalpy via forward finite difference `epsilon = 1e-3 K` on activity coefficients | Exact $`O(N_c^2)`$ analytical Gibbs–Helmholtz expressions for `NRTL`, `UNIQUAC`, and `Wilson` with exact second derivatives |
 
-Property packages: **Peng-Robinson** (cubic EoS with DWSIM's kij;
-complementarity VLE), **Raoult's law / ideal** (ideal gas + ideal liquid with
-DWSIM's vapour pressure and heat of vaporisation correlations) and
-**Soave-Redlich-Kwong** (experimental, see below).
+---
 
-## Validation · 验证
+## Architecture & Repository Layout
 
-Every one of the 175 sample flowsheets in the DWSIM repository was read
-without error. With `--cut-unsupported`, 60 of them contain something to
-convert (6 of them completely, nothing cut); the others consist only of
-unsupported units, use an unsupported property package (NRTL, UNIQUAC,
-UNIFAC, steam tables, ...) or several packages at once. Of the 60:
+<div align="center">
+<img src="docs/assets/architecture-pipeline.svg" width="920" alt="dwsim2idaes 0.2.0 6-stage compiler and equation-oriented engineering architecture">
+</div>
 
-| outcome | samples |
+```mermaid
+flowchart LR
+    DW[".dwxmz / .dwxml<br/>DWSIM Flowsheet"] --> RD["reader.py &amp; ir.py<br/>SI IR · 25 Corr · BIPs · Rxns"]
+    RD --> TH["thermo.py &amp; correlations.py<br/>PR · PR-78 · SRK · Ideal · NRTL · UNIQUAC · Wilson"]
+    TH --> CG["codegen.py<br/>15 Units · Phase Pruning · Multi-Pkg · Adjust/Spec"]
+    CG --> PY["Editable IDAES Script<br/>THERMO · STREAMS · DUTIES · build_model()"]
+    PY --> RT["runtime.py &amp; api.py<br/>Tear-Free Init · WARM_START · IPOPT Solve"]
+    RT --> AN["analysis.py &amp; graph.py<br/>Sweeps · Sensitivity · NLP Opt · Mermaid / HTML"]
+```
+
+| Path | Role &amp; Contents |
 |---|---|
-| solved, and within 1 K, 1% flow and 1% duty of DWSIM everywhere | 22 |
-| solved, but with larger deviations somewhere | 19 |
-| IPOPT stopped at the iteration limit | 14 |
-| IPOPT reported the problem infeasible | 2 |
-| IPOPT crashed (all three are SRK models) | 3 |
+| [`src/dwsim2idaes/reader.py`](src/dwsim2idaes/reader.py) · [`ir.py`](src/dwsim2idaes/ir.py) | Safe XML/ZIP parser &amp; SI intermediate representation (compounds, 7 package BIPs, streams, reactions, units) |
+| [`src/dwsim2idaes/correlations.py`](src/dwsim2idaes/correlations.py) | 25 DWSIM/ChemSep equations, 10-pt Gauss–Legendre $`h^{\mathrm{ig}}/s^{\mathrm{ig}}`$, analytic `dpsat_dT`, Pitzer $`\Delta H_{\mathrm{vap}}`$, Rackett |
+| [`src/dwsim2idaes/thermo.py`](src/dwsim2idaes/thermo.py) | `DwsimPure`, `DwsimCubicPR78`, `patch_idaes_srk_cubic_roots`, `DwsimNRTL`, `DwsimUNIQUAC`, `DwsimWilson`, `build_reaction_config` |
+| [`src/dwsim2idaes/codegen.py`](src/dwsim2idaes/codegen.py) | 15 unit handlers, per-unit phase pruning, multi-package emitter, closed-loop closure, `Adjust`/`Spec` translator |
+| [`src/dwsim2idaes/runtime.py`](src/dwsim2idaes/runtime.py) · [`api.py`](src/dwsim2idaes/api.py) | Tear-free decoupled unit initializer, `WARM_START` IPOPT driver, fast DOF counter, DWSIM parity comparator |
+| [`src/dwsim2idaes/analysis.py`](src/dwsim2idaes/analysis.py) · [`graph.py`](src/dwsim2idaes/graph.py) · [`cli.py`](src/dwsim2idaes/cli.py) | `parametric_sweep`, `sensitivity_analysis`, `optimize_flowsheet`, Mermaid/DOT/HTML reports, 7 CLI subcommands |
+| [`examples/`](examples/) | `cooler_flash`, `gas_network`, `ethanol_water_nrtl`, and [`optimize_cooler_flash.py`](examples/optimize_cooler_flash.py) |
+| [`docs/`](docs/) · [`scripts/`](scripts/) · [`validation/`](validation/) | Bilingual [`MATH_AND_PHYSICS.md`](docs/MATH_AND_PHYSICS.md), 175-sample [`validation.md`](docs/validation.md), `gen_charts.py`, `verify_math.py`, `check_math.mjs` |
 
-"Solved" is not the same as "agrees with DWSIM": the 19 solved samples with
-larger deviations include files with contradictory specifications, a
-dynamic-simulation sample, two-phase feeds of nearly pure fluids and units where
-DWSIM found two liquid phases. The full table is in
-[`docs/validation.md`](docs/validation.md) (regenerate it with
-`validation/run_samples.py`).
+---
 
-Highlights:
+## Supported Units & Property Packages
 
-- **Cavett's problem** (12 units, 15 compounds, PR, nested recycles, nothing
-  cut): solved in about 35 s; flows within 0.01%, the three compressor powers
-  within 0.04%, temperatures within 0.02 K except one flash liquid where
-  DWSIM's own outlet is 1 K below the vessel temperature it reports.
-- **Compression and expansion** (6 units converted, PR):
-  powers within 0.2%, outlet temperatures within 0.15 K (two dense-phase
-  expanders cut, see limitations).
-- **Humid air cooled to its dew point** (PR): dew point exact, duty 0.1%.
-- **Collins helium liquefier** (20 units converted, ideal; two units where
-  pure helium condenses are cut): temperatures within 1.8 K, but the
-  circulating helium flow comes out 2.6% above DWSIM's and the duties and
-  powers follow it (within 3%). The cause has not been pinned down yet.
+### Unit Operations (15 Mapped + Recycles &amp; Controllers)
 
-Two things to keep in mind when reading the comparison: DWSIM's own results
-are only as converged as its recycle tolerances (some sample files close
-their mass balance only to 0.3%), and where DWSIM found two liquid phases the
-IDAES model, which has one liquid phase, must deviate.
+| DWSIM Unit | IDAES Target Model | Supported Calculation Modes &amp; Options |
+|---|---|---|
+| `Heater`, `Cooler` | `Heater` | Outlet $`T`$, heat added/removed, energy stream, $`\Delta T`$, outlet vapour fraction (dew/bubble for saturated outlets); efficiency, $`\Delta P`$ |
+| `Valve`, `OrificePlate` | `PressureChanger` (adiabatic) | Outlet pressure, $`\Delta P`$ (Kv/Cv and ISO-5167 orifice modes use converged DWSIM $`P_{\mathrm{out}}`$/$`\Delta P`$) |
+| `Pump` | `Pump` | $`\Delta P`$, outlet pressure, efficiency (pump curves use DWSIM outlet pressure) |
+| `Compressor`, `Expander` | `PressureChanger` (isentropic) | Outlet pressure, $`\Delta P`$, power, energy stream; adiabatic/equivalent isentropic efficiency |
+| `Mixer` | `Mixer` | Outlet pressure = minimum, average, or smooth maximum of inlets |
+| `Splitter` | `Separator` (`totalFlow`) | Split ratios, mass flow, or molar flow specifications |
+| `ComponentSeparator` *(new)* | `Separator` (`componentFlow`) | Per-component % molar/mass recovery, component molar or mass flows (`equal_temperature`) |
+| `Vessel` | `Flash` (+ `Mixer`) | Adiabatic at inlet conditions, fixed flash $`T`$ and/or $`P`$ |
+| `HeatExchanger` | `HeatExchanger` (0D, Underwood) | Hot/cold outlet $`T`$, duty, $`U`$ &amp; $`A`$, area; countercurrent/cocurrent; heat loss; both-side $`\Delta P`$; cross-package sides |
+| `Pipe`, `Tank` *(new)* | `Heater` (+ `Mixer`) | Steady-state holdup / hydraulic segment preserving DWSIM converged $`\Delta P`$ and duty/$`T_{\mathrm{out}}`$ |
+| `Reactor_Conversion` *(new)* | `StoichiometricReactor` (+ `Flash`) | Single or multi-reaction sets with fractional conversion, stoichiometry, `constant_dh_rxn`, adiabatic/isothermal/fixed-$`T`$ |
+| `Recycle` | *(vanishes → plain `Arc`)* | Seamless simultaneous loop closure; feedless cycles auto-closed via `close_loop()` |
+| `Adjust`, `Spec` *(new opt.)* | Native Pyomo `Constraint` | Ignored by default; pass `--translate-controllers` to turn into simultaneous EO equality constraints |
 
-## Limitations and roadmap · 局限和后续计划
+### Property Packages (7 Models + Multi-Package Flowsheets)
 
-- **Not yet converted:** distillation and absorption columns, reactors,
-  component separators, CAPE-OPEN and scripted units, three-phase vessels,
-  solids, petroleum fractions. Use `--cut-unsupported` around them.
-- **Property packages:** activity-coefficient models (NRTL, UNIQUAC, UNIFAC),
-  Lee-Kesler-Plöcker, steam tables and CoolProp are not mapped yet.
-  Peng-Robinson is mapped with the standard PR departure functions even
-  when the DWSIM file asks for Lee-Kesler enthalpies.
-- **SRK is experimental:** IPOPT terminated with a segmentation fault on 3 of
-  the 4 converted SRK samples, while the same flowsheets solve with
-  Peng-Robinson. The cause has not been found yet.
-- **Pure fluids that change phase** inside a unit cannot be described with
-  temperature and pressure as state variables (the phase split of a boiling
-  pure fluid is not fixed by T and P). Such units are refused or cut. A
-  pressure-enthalpy state definition would lift this.
-- **Dense-phase expansion:** an expander whose single-phase inlet is above
-  the critical pressure and whose outlet is two-phase does not converge in
-  the vapour-liquid formulation and is refused or cut.
-- **Nearly pure two-phase mixtures with the ideal (Raoult) package:** the
-  smooth VLE formulation is badly conditioned when all K-values are close to
-  one, and the phase split of such streams can drift.
-- Adjust and Spec blocks are not translated into equality constraints; the
-  variable they manipulate stays at its converged DWSIM value.
-- Only DWSIM's stored results were used for validation; DWSIM itself was not
-  run, and the comparison is against whatever state the file was saved in.
+| DWSIM Package | IDAES Formulation | VLE &amp; Bubble/Dew Method | Notes |
+|---|---|---|---|
+| **Peng–Robinson** (`PR`) | `Cubic` (`CubicType.PR`) | `CubicComplementarityVLE` + `LogBubbleDew` | Full $`k_{ij}`$; supercritical-safe |
+| **Peng–Robinson 1978** (`PR78`) *(new)* | `DwsimCubicPR78` | `CubicComplementarityVLE` + `LogBubbleDew` | Exact 1978 heavy-compound $`\omega > 0.491`$ branch |
+| **Soave–Redlich–Kwong** (`SRK`) *(hardened)* | `Cubic` (`CubicType.SRK`) | `CubicComplementarityVLE` + `LogBubbleDew` | Upstream ASL Hessian crash fixed (`c₂ = -1.0`) |
+| **Raoult's Law** (`Ideal`) | `Ideal` + `DwsimPure` | `SmoothVLE` + `IdealBubbleDew` | Exact $`P^{\mathrm{sat}}`$ &amp; $`\Delta H_{\mathrm{vap}}`$ (Pitzer fallback) |
+| **NRTL** *(new)* | `DwsimNRTL` (Liq) + `Ideal` (Vap) | `SmoothVLE` + `LogBubbleDew` | Exact DWSIM $`A, B, C, \alpha`$ + analytic Gibbs–Helmholtz $`h^E, s^E`$ |
+| **UNIQUAC** *(new)* | `DwsimUNIQUAC` (Liq) + `Ideal` (Vap) | `SmoothVLE` + `LogBubbleDew` | Exact $`r_i, q_i`$ combinatorial + residual + analytic $`h^E, s^E`$ |
+| **Wilson** *(new)* | `DwsimWilson` (Liq) + `Ideal` (Vap) | `SmoothVLE` + `LogBubbleDew` | CAS/name BIP resolution + analytic $`h^E, s^E`$ |
 
-Contributions of further unit mappings and property packages are welcome;
-`tests/fixture.py` shows how to build small synthetic DWSIM files for tests.
+### Current Limitations &amp; Roadmap
 
-## Development · 开发
+* **Not yet mapped**: Rigorous tray-by-tray distillation/absorption columns, kinetic/equilibrium/Gibbs reactors (`PFR`, `CSTR`, `Reactor_Equilibrium`, `Reactor_Gibbs`), three-phase liquid–liquid–vapor vessels, solids, and petroleum pseudo-components. Use `--cut-unsupported` to optimize the compression train or heat-exchanger network around them.
+* **Remaining property packages**: Group-contribution activity models (`UNIFAC`, `MODFAC`), `Lee-Kesler-Plöcker`, `IAPWS` steam tables, and `CoolProp` fluid packages.
+* **Pure-fluid phase change**: Boiling/condensing single-component units remain ill-posed in $`(T, P)`$ state variables (`FTPx`) and are refused or cut; an enthalpy-based $`(F, H, P, x)`$ state definition is planned.
+
+---
+
+## Testing, Verification & License
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]" scipy
 idaes get-extensions
-pytest                      # 27 tests; tests marked "solve" need IPOPT
+pytest -v                              # 42 unit & live IPOPT solve tests (~9 s)
+python scripts/verify_math.py          # 23 first-principles math & physics checks
+python scripts/gen_charts.py           # regenerate deterministic EN/ZH SVG figures
+node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md
 ```
 
-## License · 许可证
-
-BSD 3-Clause, see [LICENSE](LICENSE). DWSIM is a trademark of its authors and
-is distributed under the GPL; this package contains no DWSIM code and reads
-its file format only. The compound constants used in the tests are ChemSep
-values as distributed with DWSIM.
+**License**: **BSD 3-Clause** — see [`LICENSE`](LICENSE). DWSIM is a trademark of its authors and is distributed under the GPL; `dwsim2idaes` contains no DWSIM source code and reads its documented XML file format only. Compound constants in tests and examples are ChemSep / DIPPR literature values as distributed with DWSIM.

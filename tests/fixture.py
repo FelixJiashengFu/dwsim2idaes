@@ -56,6 +56,81 @@ COMPOUNDS = {
         "Liquid_Density_Const_A": "1.3186", "Liquid_Density_Const_B": "0.27005",
         "Liquid_Density_Const_C": "369.86", "Liquid_Density_Const_D": "0.27852",
         "Liquid_Density_Const_E": "0",
+        "UNIQUAC_R": "2.4766", "UNIQUAC_Q": "2.236",
+    },
+    "Ethanol": {
+        "CAS_Number": "64-17-5", "Formula": "C2H5OH", "OriginalDB": "ChemSep", "CurrentDB": "ChemSep",
+        "Molar_Weight": "46.06844", "Critical_Temperature": "513.92", "Critical_Pressure": "6148000",
+        "Acentric_Factor": "0.643558", "Z_Rackett": "0.2494", "Normal_Boiling_Point": "351.44",
+        "UNIQUAC_R": "2.5755", "UNIQUAC_Q": "2.588",
+        "IsPF": "0", "IsHYPO": "0",
+        "IdealgasCpEquation": "4", "VaporPressureEquation": "101",
+        "VaporizationEnthalpyEquation": "106", "LiquidDensityEquation": "0",
+        "Vapor_Pressure_TMIN": "159.05", "Vapor_Pressure_TMAX": "513.92",
+        "Ideal_Gas_Heat_Capacity_Const_A": "9014.0", "Ideal_Gas_Heat_Capacity_Const_B": "214.1",
+        "Ideal_Gas_Heat_Capacity_Const_C": "-0.0839", "Ideal_Gas_Heat_Capacity_Const_D": "1.373e-6",
+        "Ideal_Gas_Heat_Capacity_Const_E": "0",
+        "Vapor_Pressure_Constant_A": "73.304", "Vapor_Pressure_Constant_B": "-7122.3",
+        "Vapor_Pressure_Constant_C": "-7.1424", "Vapor_Pressure_Constant_D": "2.8853e-6",
+        "Vapor_Pressure_Constant_E": "2",
+        "HVap_A": "55789000", "HVap_B": "0.31245", "HVap_C": "0", "HVap_D": "0", "HVap_E": "0",
+        "Liquid_Density_Const_A": "0", "Liquid_Density_Const_B": "0",
+        "Liquid_Density_Const_C": "0", "Liquid_Density_Const_D": "0", "Liquid_Density_Const_E": "0",
+    },
+    "Water": {
+        "CAS_Number": "7732-18-5", "Formula": "H2O", "OriginalDB": "ChemSep", "CurrentDB": "ChemSep",
+        "Molar_Weight": "18.01528", "Critical_Temperature": "647.096", "Critical_Pressure": "22064000",
+        "Acentric_Factor": "0.344861", "Z_Rackett": "0.2338", "Normal_Boiling_Point": "373.15",
+        "UNIQUAC_R": "0.92", "UNIQUAC_Q": "1.40",
+        "IsPF": "0", "IsHYPO": "0",
+        "IdealgasCpEquation": "4", "VaporPressureEquation": "101",
+        "VaporizationEnthalpyEquation": "106", "LiquidDensityEquation": "0",
+        "Vapor_Pressure_TMIN": "273.16", "Vapor_Pressure_TMAX": "647.096",
+        "Ideal_Gas_Heat_Capacity_Const_A": "32240.0", "Ideal_Gas_Heat_Capacity_Const_B": "1.924",
+        "Ideal_Gas_Heat_Capacity_Const_C": "0.01055", "Ideal_Gas_Heat_Capacity_Const_D": "-3.596e-6",
+        "Ideal_Gas_Heat_Capacity_Const_E": "0",
+        "Vapor_Pressure_Constant_A": "73.649", "Vapor_Pressure_Constant_B": "-7258.2",
+        "Vapor_Pressure_Constant_C": "-7.3037", "Vapor_Pressure_Constant_D": "4.1653e-6",
+        "Vapor_Pressure_Constant_E": "2",
+        "HVap_A": "52053000", "HVap_B": "0.3199", "HVap_C": "-0.212", "HVap_D": "0.25795", "HVap_E": "0",
+        "Liquid_Density_Const_A": "0", "Liquid_Density_Const_B": "0",
+        "Liquid_Density_Const_C": "0", "Liquid_Density_Const_D": "0", "Liquid_Density_Const_E": "0",
+    },
+    "Hydrogen": {
+        "CAS_Number": "1333-74-0", "Formula": "H2", "OriginalDB": "ChemSep", "CurrentDB": "ChemSep",
+        "Molar_Weight": "2.01588", "Critical_Temperature": "33.19", "Critical_Pressure": "1313000",
+        "Acentric_Factor": "-0.216", "Z_Rackett": "0.306", "Normal_Boiling_Point": "20.39",
+        "UNIQUAC_R": "0.416", "UNIQUAC_Q": "0.571",
+        "IsPF": "0", "IsHYPO": "0",
+        "IdealgasCpEquation": "3", "VaporPressureEquation": "101",
+        "VaporizationEnthalpyEquation": "0", "LiquidDensityEquation": "0",
+        "Ideal_Gas_Heat_Capacity_Const_A": "27140.0", "Ideal_Gas_Heat_Capacity_Const_B": "9.274",
+        "Ideal_Gas_Heat_Capacity_Const_C": "-0.01381", "Ideal_Gas_Heat_Capacity_Const_D": "0",
+        "Ideal_Gas_Heat_Capacity_Const_E": "0",
+        "Vapor_Pressure_Constant_A": "12.69", "Vapor_Pressure_Constant_B": "-94.896",
+        "Vapor_Pressure_Constant_C": "1.1125", "Vapor_Pressure_Constant_D": "0.00032915",
+        "Vapor_Pressure_Constant_E": "2",
+        "HVap_A": "0", "HVap_B": "0", "HVap_C": "0", "HVap_D": "0", "HVap_E": "0",
+        "Liquid_Density_Const_A": "0", "Liquid_Density_Const_B": "0",
+        "Liquid_Density_Const_C": "0", "Liquid_Density_Const_D": "0", "Liquid_Density_Const_E": "0",
+    },
+    "Propylene": {
+        "CAS_Number": "115-07-1", "Formula": "C3H6", "OriginalDB": "ChemSep", "CurrentDB": "ChemSep",
+        "Molar_Weight": "42.07974", "Critical_Temperature": "364.85", "Critical_Pressure": "4600000",
+        "Acentric_Factor": "0.142", "Z_Rackett": "0.277", "Normal_Boiling_Point": "225.46",
+        "UNIQUAC_R": "2.247", "UNIQUAC_Q": "2.024",
+        "IsPF": "0", "IsHYPO": "0",
+        "IdealgasCpEquation": "4", "VaporPressureEquation": "101",
+        "VaporizationEnthalpyEquation": "0", "LiquidDensityEquation": "0",
+        "Ideal_Gas_Heat_Capacity_Const_A": "3710.0", "Ideal_Gas_Heat_Capacity_Const_B": "234.5",
+        "Ideal_Gas_Heat_Capacity_Const_C": "-0.116", "Ideal_Gas_Heat_Capacity_Const_D": "2.205e-5",
+        "Ideal_Gas_Heat_Capacity_Const_E": "0",
+        "Vapor_Pressure_Constant_A": "52.23", "Vapor_Pressure_Constant_B": "-3192.0",
+        "Vapor_Pressure_Constant_C": "-5.004", "Vapor_Pressure_Constant_D": "8.4e-6",
+        "Vapor_Pressure_Constant_E": "2",
+        "HVap_A": "0", "HVap_B": "0", "HVap_C": "0", "HVap_D": "0", "HVap_E": "0",
+        "Liquid_Density_Const_A": "0", "Liquid_Density_Const_B": "0",
+        "Liquid_Density_Const_C": "0", "Liquid_Density_Const_D": "0", "Liquid_Density_Const_E": "0",
     },
 }
 
@@ -82,30 +157,53 @@ def _phase(parent, pid, props, x):
         _sub(c, "MoleFraction", repr(float(v)))
 
 
-def stream(sid, tag, T, P, F, z, vf, h=0.0, y=None, x=None, spec="Temperature_and_Pressure"):
+def stream(sid, tag, T, P, F, z, vf, h=0.0, y=None, x=None, spec="Temperature_and_Pressure", pkg=PACKAGE_ID):
     """A material stream record (T in K, P in Pa, F in mol/s, h in kJ/kg)."""
-    return dict(id=sid, tag=tag, T=T, P=P, F=F, z=z, vf=vf, h=h, y=y or z, x=x or z, spec=spec)
+    return dict(id=sid, tag=tag, T=T, P=P, F=F, z=z, vf=vf, h=h, y=y or z, x=x or z, spec=spec, pkg=pkg)
 
 
-def unit(uid, tag, cls, inlets, outlets, **params):
+def unit(uid, tag, cls, inlets, outlets, pkg=PACKAGE_ID, **params):
     """A unit operation; ``cls`` is the DWSIM class name, e.g. 'Heater'."""
-    return dict(id=uid, tag=tag, cls=cls, inlets=inlets, outlets=outlets, params=params)
+    return dict(id=uid, tag=tag, cls=cls, inlets=inlets, outlets=outlets, pkg=pkg, params=params)
 
 
-def build_xml(streams, units, compounds=("Methane", "Propane"), kij=None, package="PengRobinson"):
+def build_xml(streams, units, compounds=("Methane", "Propane"), kij=None, package="PengRobinson",
+              nrtl=None, uniquac=None, wilson=None, extra_packages=None, reactions=None, reaction_sets=None):
     root = ET.Element("DWSIM_Simulation_Data")
     gi = _sub(root, "GeneralInfo")
     _sub(gi, "BuildVersion", "8.8.3.0")
     sim = _sub(root, "SimulationObjects")
     gfx = _sub(root, "GraphicObjects")
     pps = _sub(root, "PropertyPackages")
-    pp = _sub(pps, "PropertyPackage")
-    _sub(pp, "ID", PACKAGE_ID)
-    _sub(pp, "Type", f"DWSIM.Thermodynamics.PropertyPackages.{package}PropertyPackage")
-    _sub(pp, "Tag", package)
-    ips = _sub(pp, "InteractionParameters")
-    for (a, b), v in (kij or {}).items():
-        _sub(ips, "InteractionParameter", Compound1=a, Compound2=b, Value=v)
+
+    def _add_pkg(pid, pkg_kind, tag, kij_d=None, nrtl_d=None, uniq_d=None, wils_d=None):
+        pp = _sub(pps, "PropertyPackage")
+        _sub(pp, "ID", pid)
+        _sub(pp, "Type", f"DWSIM.Thermodynamics.PropertyPackages.{pkg_kind}PropertyPackage")
+        _sub(pp, "Tag", tag)
+        if kij_d:
+            ips = _sub(pp, "InteractionParameters")
+            for (a, b), v in kij_d.items():
+                _sub(ips, "InteractionParameter", Compound1=a, Compound2=b, Value=v)
+        if nrtl_d:
+            ips = _sub(pp, "InteractionParameters_NRTL")
+            for (a, b), rec in nrtl_d.items():
+                _sub(ips, "InteractionParameter", Compound1=a, Compound2=b, **rec)
+        if uniq_d:
+            ips = _sub(pp, "InteractionParameters_UNIQUAC")
+            for (a, b), rec in uniq_d.items():
+                _sub(ips, "InteractionParameter", Compound1=a, Compound2=b, **rec)
+        if wils_d:
+            ips = _sub(pp, "InteractionParameters_Wilson")
+            for (a, b), rec in wils_d.items():
+                _sub(ips, "InteractionParameter",
+                     CAS1=COMPOUNDS[a]["CAS_Number"], CAS2=COMPOUNDS[b]["CAS_Number"], **rec)
+
+    _add_pkg(PACKAGE_ID, package, package, kij_d=kij, nrtl_d=nrtl, uniq_d=uniquac, wils_d=wilson)
+    for ep in (extra_packages or []):
+        _add_pkg(ep["id"], ep["kind"], ep.get("tag", ep["kind"]),
+                 kij_d=ep.get("kij"), nrtl_d=ep.get("nrtl"), uniq_d=ep.get("uniquac"), wils_d=ep.get("wilson"))
+
     cs = _sub(root, "Compounds")
     for n in compounds:
         c = _sub(cs, "Compound")
@@ -113,13 +211,38 @@ def build_xml(streams, units, compounds=("Methane", "Propane"), kij=None, packag
         for k, v in COMPOUNDS[n].items():
             _sub(c, k, v)
 
+    if reactions:
+        rxns_el = _sub(root, "Reactions")
+        for rx in reactions:
+            r = _sub(rxns_el, "Reaction")
+            _sub(r, "ID", rx["id"])
+            _sub(r, "Name", rx["name"])
+            _sub(r, "ReactionType", rx.get("type", "Conversion"))
+            _sub(r, "BaseReactant", rx["base"])
+            _sub(r, "ReactionPhase", rx.get("phase", "Vapor"))
+            _sub(r, "Expression", rx.get("expression", "50"))
+            _sub(r, "ReactionHeatCO", rx.get("dh_rxn", 0.0))
+            rc = _sub(r, "Compounds")
+            for cname, nu in rx["stoich"].items():
+                _sub(rc, "Compound", Name=cname, StoichCoeff=nu,
+                     IsBaseReactant=("True" if cname == rx["base"] else "False"))
+    if reaction_sets:
+        rsets_el = _sub(root, "ReactionSets")
+        for rs in reaction_sets:
+            s_el = _sub(rsets_el, "ReactionSet")
+            _sub(s_el, "ID", rs["id"])
+            _sub(s_el, "Name", rs.get("name", rs["id"]))
+            rl = _sub(s_el, "Reactions")
+            for idx, rid in enumerate(rs["reactions"]):
+                _sub(rl, "Reaction", Key=rid, ReactionID=rid, Rank=idx, IsActive="True")
+
     mw = {n: float(COMPOUNDS[n]["Molar_Weight"]) for n in compounds}
     for s in streams:
         o = _sub(sim, "SimulationObject")
         _sub(o, "Type", "DWSIM.Thermodynamics.Streams.MaterialStream")
         _sub(o, "Name", s["id"])
         _sub(o, "SpecType", s["spec"])
-        _sub(o, "PropertyPackage", PACKAGE_ID)
+        _sub(o, "PropertyPackage", s.get("pkg", PACKAGE_ID))
         _sub(o, "Calculated", "true")
         phs = _sub(o, "Phases")
         mmw = sum(mw[n] * v for n, v in s["z"].items())
@@ -131,13 +254,18 @@ def build_xml(streams, units, compounds=("Methane", "Propane"), kij=None, packag
         o = _sub(sim, "SimulationObject")
         _sub(o, "Type", f"DWSIM.UnitOperations.UnitOperations.{u['cls']}")
         _sub(o, "Name", u["id"])
-        _sub(o, "PropertyPackage", PACKAGE_ID)
+        _sub(o, "PropertyPackage", u.get("pkg", PACKAGE_ID))
         _sub(o, "Calculated", "true")
         for k, v in u["params"].items():
-            if isinstance(v, (list, tuple)):
+            if isinstance(v, dict):
+                _sub(o, k, **v)
+            elif isinstance(v, (list, tuple)):
                 e = _sub(o, k)
                 for item in v:
-                    _sub(e, "double", item)
+                    if isinstance(item, dict):
+                        _sub(e, "Item", **item)
+                    else:
+                        _sub(e, "double", item)
             elif v is not None:
                 _sub(o, k, v)
 
@@ -267,3 +395,60 @@ def gas_network(path, heat_loss_kw=0.0):
              HeatLoss=heat_loss_kw),
     ]
     return write(path, streams, units, kij={("Methane", "Propane"): 0.0119})
+
+
+# ---------------------------------------------------------------------------
+# non-ideal Ethanol / Water flash (NRTL, UNIQUAC, or Wilson)
+# ---------------------------------------------------------------------------
+def ethanol_water_flash(path, package="NRTL", flash_T=355.5):
+    z = {"Ethanol": 0.35, "Water": 0.65}
+    streams = [
+        stream("MAT-in", "FEED", 330.0, 101325.0, 10.0, z, 0.0),
+        stream("MAT-heated", "HEATED", flash_T, 101325.0, 10.0, z, 0.35),
+        stream("MAT-vap", "DISTILLATE", flash_T, 101325.0, 3.5, {"Ethanol": 0.56, "Water": 0.44}, 1.0),
+        stream("MAT-liq", "BOTTOMS", flash_T, 101325.0, 6.5, {"Ethanol": 0.24, "Water": 0.76}, 0.0),
+    ]
+    units = [
+        unit("HT-1", "PREHEAT", "Heater", ["MAT-in"], ["MAT-heated"],
+             CalcMode="OutletTemperature", OutletTemperature=flash_T, DeltaP=0.0, Eficiencia=100),
+        unit("FL-1", "FLASH", "Vessel", ["MAT-heated"], ["MAT-vap", "MAT-liq"]),
+    ]
+    kw = {"compounds": ("Ethanol", "Water"), "package": package}
+    if package == "NRTL":
+        kw["nrtl"] = {("Ethanol", "Water"): dict(A12=-109.63, A21=1332.31, B12=0.0, B21=0.0, C12=0.0, C21=0.0, alpha12=0.3031)}
+    elif package == "UNIQUAC":
+        kw["uniquac"] = {("Ethanol", "Water"): dict(A12=44.3, A21=297.6, B12=0.0, B21=0.0, C12=0.0, C21=0.0)}
+    elif package == "Wilson":
+        kw["wilson"] = {("Ethanol", "Water"): dict(A12=382.3, A21=955.5)}
+    return write(path, streams, units, **kw)
+
+
+# ---------------------------------------------------------------------------
+# Propane dehydrogenation conversion reactor: C3H8 -> C3H6 + H2
+# ---------------------------------------------------------------------------
+def conversion_reactor_flowsheet(path, mode="Isothermic", conv_pct=60.0):
+    z_in = {"Propane": 0.90, "Propylene": 0.05, "Hydrogen": 0.05}
+    # At 60% conversion of 9.0 mol/s Propane: 5.4 mol/s reacts -> C3H8=3.6, C3H6=5.9, H2=5.9 (F=15.4)
+    z_out = {"Propane": 3.6 / 15.4, "Propylene": 5.9 / 15.4, "Hydrogen": 5.9 / 15.4}
+    streams = [
+        stream("MAT-feed", "FEED", 850.0, 2.0e5, 10.0, z_in, 1.0),
+        stream("MAT-prod", "PRODUCT", 850.0, 1.9e5, 15.4, z_out, 1.0),
+    ]
+    units = [
+        unit("RX-1", "PDH_REACTOR", "Reactor_Conversion", ["MAT-feed"], ["MAT-prod"],
+             ReactionSetID="RS-1", ReactorOperationMode=mode, OutletTemperature=850.0,
+             DeltaP=10000.0),
+    ]
+    reactions = [dict(
+        id="R-PDH", name="PDH", type="Conversion", base="Propane", phase="Vapor",
+        expression=str(conv_pct), dh_rxn=124300.0,
+        stoich={"Propane": -1.0, "Propylene": 1.0, "Hydrogen": 1.0},
+    )]
+    reaction_sets = [dict(id="RS-1", name="Default", reactions=["R-PDH"])]
+    return write(
+        path, streams, units,
+        compounds=("Propane", "Propylene", "Hydrogen"),
+        package="PengRobinson",
+        reactions=reactions,
+        reaction_sets=reaction_sets,
+    )

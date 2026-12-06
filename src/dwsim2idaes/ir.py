@@ -53,6 +53,9 @@ class Compound:
     omega: float = 0.0
     zra: float = 0.0              # Rackett compressibility
     nbp: float = 0.0              # K
+    uniquac_r: float = 0.0        # UNIQUAC structural volume parameter r_i
+    uniquac_q: float = 0.0        # UNIQUAC structural area parameter q_i
+    ig_hf: float = 0.0            # ideal-gas enthalpy of formation, J/mol (if stored)
     is_petroleum_fraction: bool = False
     cp_ig: Correlation = field(default_factory=Correlation)
     psat: Correlation = field(default_factory=Correlation)
@@ -63,10 +66,32 @@ class Compound:
 @dataclass
 class PropertyPackage:
     id: str
-    kind: str                     # e.g. "PengRobinson", "SRK", "Raoult", "NRTL"
+    kind: str                     # e.g. "PengRobinson", "PengRobinson1978", "SRK", "Raoult", "NRTL", "UNIQUAC", "Wilson"
     tag: str = ""
     kij: Dict[str, float] = field(default_factory=dict)   # "A|B" -> kij
+    nrtl: Dict[str, Dict[str, float]] = field(default_factory=dict)     # "A|B" -> {A12, A21, B12, B21, C12, C21, alpha12}
+    uniquac: Dict[str, Dict[str, float]] = field(default_factory=dict)  # "A|B" -> {A12, A21, B12, B21, C12, C21}
+    wilson: Dict[str, Dict[str, float]] = field(default_factory=dict)   # "A|B" -> {A12, A21}
     options: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Reaction:
+    id: str
+    name: str
+    reaction_type: str = "Conversion"            # Conversion, Equilibrium, Kinetic, ...
+    base_reactant: str = ""                      # DWSIM compound name
+    phase: str = "Vapor"                         # Vapor, Liquid, Mixture, Overall
+    stoichiometry: Dict[str, float] = field(default_factory=dict)  # compound name -> nu_i (<0 reactant, >0 product)
+    expression: str = ""                         # conversion % or rate expression
+    reaction_heat: float = 0.0                   # J/mol of base reactant (DWSIM ReactionHeat is kJ/kg or J/mol)
+
+
+@dataclass
+class ReactionSet:
+    id: str
+    name: str = ""
+    reactions: List[Dict[str, Any]] = field(default_factory=list)  # [{reaction_id, rank, active}]
 
 
 @dataclass
@@ -133,6 +158,8 @@ class Flowsheet:
     energy_streams: Dict[str, EnergyStream] = field(default_factory=dict)
     units: Dict[str, Unit] = field(default_factory=dict)
     reactions: int = 0
+    reaction_defs: Dict[str, Reaction] = field(default_factory=dict)
+    reaction_sets: Dict[str, ReactionSet] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:

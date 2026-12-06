@@ -8,3 +8,5 @@ dist/
 venv/
 *_idaes.py
 !examples/*_idaes.py
+scripts/node_modules/
+verify.log

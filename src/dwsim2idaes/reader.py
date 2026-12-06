@@ -15,6 +15,8 @@ from .ir import (
     Flowsheet,
     PhaseState,
     PropertyPackage,
+    Reaction,
+    ReactionSet,
     Stream,
     Unit,
     sanitize,
@@ -25,8 +27,13 @@ _PH_MIX, _PH_LIQ, _PH_VAP, _PH_LIQ1, _PH_LIQ2, _PH_SOLID = "0", "1", "2", "3", "
 
 _PACKAGE_KINDS = {
     "PengRobinsonPropertyPackage": "PengRobinson",
+    "PengRobinson1978PropertyPackage": "PengRobinson1978",
     "SRKPropertyPackage": "SRK",
+    "SoaveRedlichKwongPropertyPackage": "SRK",
     "RaoultPropertyPackage": "Raoult",
+    "NRTLPropertyPackage": "NRTL",
+    "UNIQUACPropertyPackage": "UNIQUAC",
+    "WilsonPropertyPackage": "Wilson",
 }
 
 _MAX_XML_BYTES = 400 * 1024 * 1024
@@ -117,18 +124,23 @@ def _read_compounds(root: ET.Element, fs: Flowsheet) -> None:
         name = (c.findtext("Name") or "").strip()
         if not name:
             continue
+        mw_val = _f(c.findtext("Molar_Weight"), 0.0)
+        hf_kj_kg = _f(c.findtext("IG_Enthalpy_of_Formation_25C"), 0.0)
         fs.compounds[name] = Compound(
             name=name,
             key=_unique(sanitize(name), used),
             cas=(c.findtext("CAS_Number") or "").strip(),
             formula=(c.findtext("Formula") or "").strip(),
             db=(c.findtext("OriginalDB") or c.findtext("CurrentDB") or "").strip(),
-            mw=_f(c.findtext("Molar_Weight"), 0.0),
+            mw=mw_val,
             tc=_f(c.findtext("Critical_Temperature"), 0.0),
             pc=_f(c.findtext("Critical_Pressure"), 0.0),
             omega=_f(c.findtext("Acentric_Factor"), 0.0),
             zra=_f(c.findtext("Z_Rackett"), 0.0),
             nbp=_f(c.findtext("Normal_Boiling_Point"), 0.0),
+            uniquac_r=_f(c.findtext("UNIQUAC_R"), 0.0),
+            uniquac_q=_f(c.findtext("UNIQUAC_Q"), 0.0),
+            ig_hf=(hf_kj_kg * mw_val) if (math.isfinite(hf_kj_kg) and mw_val > 0) else 0.0,
             is_petroleum_fraction=(c.findtext("IsPF") or "0").strip() == "1"
             or (c.findtext("IsHYPO") or "0").strip() == "1",
             cp_ig=_corr(c, "IdealgasCpEquation", "Ideal_Gas_Heat_Capacity_Const_"),
@@ -141,6 +153,7 @@ def _read_compounds(root: ET.Element, fs: Flowsheet) -> None:
 
 
 def _read_packages(root: ET.Element, fs: Flowsheet) -> None:
+    cas_to_name = {c.cas: c.name for c in fs.compounds.values() if c.cas}
     for p in root.findall("PropertyPackages/PropertyPackage"):
         pid = (p.findtext("ID") or "").strip()
         cls = (p.findtext("Type") or "").split(".")[-1]
@@ -149,15 +162,114 @@ def _read_packages(root: ET.Element, fs: Flowsheet) -> None:
         for child in p:
             if len(child) == 0 and child.text and child.tag not in ("ID", "Type", "Tag", "ComponentDescription"):
                 pkg.options[child.tag] = child.text.strip()
-        for ip in p.findall("InteractionParameters/InteractionParameter"):
+        # Cubic binary interaction parameters (k_ij)
+        for block_tag in ("InteractionParameters", "InteractionParameters_PR"):
+            for ip in p.findall(f"{block_tag}/InteractionParameter"):
+                a, b = ip.get("Compound1"), ip.get("Compound2")
+                if a in fs.compounds and b in fs.compounds and ip.get("Value") is not None:
+                    v = _f(ip.get("Value"), 0.0)
+                    if not math.isnan(v):
+                        pkg.kij[f"{a}|{b}"] = v
+        # NRTL interaction parameters (A12, A21, B12, B21, C12, C21, alpha12)
+        for block_tag in ("InteractionParameters_NRTL", "InteractionParameters"):
+            for ip in p.findall(f"{block_tag}/InteractionParameter"):
+                a, b = ip.get("Compound1"), ip.get("Compound2")
+                if a in fs.compounds and b in fs.compounds and (
+                    ip.get("alpha12") is not None or (block_tag == "InteractionParameters_NRTL" and ip.get("A12") is not None)
+                ):
+                    rec = {
+                        "A12": _f(ip.get("A12"), 0.0),
+                        "A21": _f(ip.get("A21"), 0.0),
+                        "B12": _f(ip.get("B12"), 0.0),
+                        "B21": _f(ip.get("B21"), 0.0),
+                        "C12": _f(ip.get("C12"), 0.0),
+                        "C21": _f(ip.get("C21"), 0.0),
+                        "alpha12": _f(ip.get("alpha12"), 0.3),
+                    }
+                    pkg.nrtl[f"{a}|{b}"] = {k: (0.0 if math.isnan(v) else v) for k, v in rec.items()}
+        # UNIQUAC interaction parameters (A12, A21, B12, B21, C12, C21)
+        for ip in p.findall("InteractionParameters_UNIQUAC/InteractionParameter"):
             a, b = ip.get("Compound1"), ip.get("Compound2")
-            # cubic packages store a single "Value"; activity models store
-            # several named attributes and are not read here.
-            if a in fs.compounds and b in fs.compounds and ip.get("Value") is not None:
-                v = _f(ip.get("Value"), 0.0)
-                if not math.isnan(v):
-                    pkg.kij[f"{a}|{b}"] = v
+            if a in fs.compounds and b in fs.compounds:
+                rec = {
+                    "A12": _f(ip.get("A12"), 0.0),
+                    "A21": _f(ip.get("A21"), 0.0),
+                    "B12": _f(ip.get("B12"), 0.0),
+                    "B21": _f(ip.get("B21"), 0.0),
+                    "C12": _f(ip.get("C12"), 0.0),
+                    "C21": _f(ip.get("C21"), 0.0),
+                }
+                pkg.uniquac[f"{a}|{b}"] = {k: (0.0 if math.isnan(v) else v) for k, v in rec.items()}
+        # Wilson interaction parameters (A12, A21 keyed by CAS1/CAS2 or Compound1/Compound2)
+        for ip in p.findall("InteractionParameters_Wilson/InteractionParameter"):
+            a = ip.get("Compound1") or cas_to_name.get(ip.get("CAS1", ""), "")
+            b = ip.get("Compound2") or cas_to_name.get(ip.get("CAS2", ""), "")
+            if a in fs.compounds and b in fs.compounds:
+                a12 = _f(ip.get("A12"), 0.0)
+                a21 = _f(ip.get("A21"), 0.0)
+                pkg.wilson[f"{a}|{b}"] = {
+                    "A12": 0.0 if math.isnan(a12) else a12,
+                    "A21": 0.0 if math.isnan(a21) else a21,
+                }
         fs.packages[pid] = pkg
+
+
+def _read_reactions(root: ET.Element, fs: Flowsheet) -> None:
+    for r in root.findall("Reactions/Reaction"):
+        rid = (r.findtext("ID") or "").strip()
+        if not rid:
+            continue
+        stoich: Dict[str, float] = {}
+        base = (r.findtext("BaseReactant") or "").strip()
+        for c in r.findall("Compounds/Compound"):
+            cname = (c.get("Name") or "").strip()
+            if not cname:
+                continue
+            sc = _f(c.get("StoichCoeff"), 0.0)
+            if math.isfinite(sc) and sc != 0.0:
+                stoich[cname] = sc
+            if not base and _b(c.get("IsBaseReactant")):
+                base = cname
+        # DWSIM stores ReactionHeat in kJ/kg of base reactant (ReactionHeatCO in J/mol)
+        rh_co = _f(r.findtext("ReactionHeatCO"))
+        rh_raw = _f(r.findtext("ReactionHeat"), 0.0)
+        if math.isfinite(rh_co) and rh_co != 0.0:
+            dh_j_mol = rh_co
+        elif math.isfinite(rh_raw) and base in fs.compounds and fs.compounds[base].mw > 0:
+            # kJ/kg * (g/mol) = J/mol
+            dh_j_mol = rh_raw * fs.compounds[base].mw
+        else:
+            dh_j_mol = 0.0
+        fs.reaction_defs[rid] = Reaction(
+            id=rid,
+            name=(r.findtext("Name") or rid).strip(),
+            reaction_type=(r.findtext("ReactionType") or "Conversion").strip(),
+            base_reactant=base,
+            phase=(r.findtext("ReactionPhase") or "Vapor").strip(),
+            stoichiometry=stoich,
+            expression=(r.findtext("Expression") or "").strip(),
+            reaction_heat=dh_j_mol,
+        )
+    for rs in root.findall("ReactionSets/ReactionSet"):
+        rsid = (rs.findtext("ID") or "").strip()
+        if not rsid:
+            continue
+        entries = []
+        for item in rs.findall("Reactions/Reaction"):
+            rid = (item.get("ReactionID") or "").strip()
+            if rid:
+                entries.append({
+                    "reaction_id": rid,
+                    "rank": int(_f(item.get("Rank"), 0.0) or 0),
+                    "active": _b(item.get("IsActive") or "true"),
+                })
+        entries.sort(key=lambda e: e["rank"])
+        fs.reaction_sets[rsid] = ReactionSet(
+            id=rsid,
+            name=(rs.findtext("Name") or rsid).strip(),
+            reactions=entries,
+        )
+    fs.reactions = len(fs.reaction_defs)
 
 
 def _phase(obj: ET.Element, pid: str) -> Optional[ET.Element]:
@@ -235,6 +347,8 @@ def _unit_params(obj: ET.Element) -> dict:
         if len(c) == 0:
             if c.text is not None and c.text.strip() != "":
                 params[c.tag] = c.text.strip()
+            elif c.attrib:
+                params[c.tag] = dict(c.attrib)
         else:
             kids = list(c)
             if all(len(k) == 0 for k in kids) and len(kids) <= 200:
@@ -253,9 +367,9 @@ def read_flowsheet(path: str) -> Flowsheet:
 
     fs = Flowsheet(name=os.path.splitext(os.path.basename(path))[0], source_file=os.path.basename(path))
     fs.dwsim_version = (root.findtext("GeneralInfo/BuildVersion") or "").strip()
-    fs.reactions = len(root.findall("Reactions/Reaction"))
     _read_compounds(root, fs)
     _read_packages(root, fs)
+    _read_reactions(root, fs)
 
     # --- graphic objects: tags and connectivity --------------------------------
     tags: Dict[str, str] = {}

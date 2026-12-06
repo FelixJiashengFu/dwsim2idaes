@@ -11,9 +11,15 @@ from .codegen import Conversion, convert
 from .reader import read_flowsheet
 
 
-def convert_file(path: str, cut_unsupported: bool = False, phases: str = "auto") -> Conversion:
+def convert_file(path: str, cut_unsupported: bool = False, phases: str = "auto",
+                 translate_controllers: bool = False) -> Conversion:
     """Read a ``.dwxmz``/``.dwxml`` file and convert it (see :func:`codegen.convert`)."""
-    return convert(read_flowsheet(path), cut_unsupported=cut_unsupported, phases=phases)
+    return convert(
+        read_flowsheet(path),
+        cut_unsupported=cut_unsupported,
+        phases=phases,
+        translate_controllers=translate_controllers,
+    )
 
 
 def load_module(code: str, name: str = "dwsim2idaes_generated") -> types.ModuleType:
@@ -47,6 +53,10 @@ class Validation:
         if self.duties:
             lines += ["", rt.format_duties(self.duties)]
         return "\n".join(lines)
+
+    def to_html(self, conversion: Conversion) -> str:
+        from .graph import to_html_report
+        return to_html_report(conversion.flowsheet, conversion=conversion, validation=self)
 
 
 def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False,

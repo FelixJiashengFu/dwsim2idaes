@@ -168,6 +168,94 @@ def fix_outlet_mass_flow(unit, outlet: str, flow_mass: float):
             pyo.Constraint(expr=sb.flow_mass == flow_mass * pyo.units.kg / pyo.units.s))
 
 
+def fix_component_molar_flow(unit, outlet: str, comp: str, flow_mol: float):
+    """Specify the molar flow (mol/s) of one component in a separator outlet."""
+    t = unit.flowsheet().time.first()
+    sb = getattr(unit, outlet + "_state")[t]
+    setattr(unit, f"dwsim_{outlet}_{comp}_mol_flow_spec",
+            pyo.Constraint(expr=sb.flow_mol * sb.mole_frac_comp[comp] == flow_mol * pyo.units.mol / pyo.units.s))
+
+
+def fix_component_mass_flow(unit, outlet: str, comp: str, flow_mass: float):
+    """Specify the mass flow (kg/s) of one component in a separator outlet."""
+    t = unit.flowsheet().time.first()
+    sb = getattr(unit, outlet + "_state")[t]
+    mw = sb.params.get_component(comp).mw
+    setattr(unit, f"dwsim_{outlet}_{comp}_mass_flow_spec",
+            pyo.Constraint(expr=sb.flow_mol * sb.mole_frac_comp[comp] * mw == flow_mass * pyo.units.kg / pyo.units.s))
+
+
+def fix_conversion(unit, rxn_key: str, base_comp: str, conversion: float, stoich_base: float = -1.0):
+    """Specify fractional conversion X of ``base_comp`` in a StoichiometricReactor.
+
+    Enforces ``(-nu_base) * rate_reaction_extent[t, rxn_key] == X * F_in * x_{base, in}``.
+    """
+    t = unit.flowsheet().time.first()
+    cv = unit.control_volume
+    sb_in = cv.properties_in[t]
+    nu = abs(float(stoich_base)) or 1.0
+    cname = f"dwsim_conversion_{rxn_key}"
+    while hasattr(unit, cname):
+        cname += "_"
+    setattr(
+        unit,
+        cname,
+        pyo.Constraint(
+            expr=nu * unit.rate_reaction_extent[t, rxn_key]
+            == float(conversion) * sb_in.flow_mol * sb_in.mole_frac_comp[base_comp]
+        ),
+    )
+
+
+def apply_adjust(m, manip_path: str, ctrl_path: str, target_value: float,
+                 ref_path: Optional[str] = None, offset: float = 0.0):
+    """Translate a DWSIM Adjust block into a simultaneous EO equality constraint.
+
+    Unfixes the manipulated variable and enforces either ``ctrl == target_value``
+    or ``ctrl == ref + offset`` (referenced Adjust mode).
+    """
+    t = _t0(m)
+    manip = get(m, manip_path)
+    if getattr(manip, "is_indexed", lambda: False)():
+        manip = manip[t]
+    if manip.fixed:
+        manip.unfix()
+    ctrl = get(m, ctrl_path)
+    if getattr(ctrl, "is_indexed", lambda: False)():
+        ctrl = ctrl[t]
+    name = "dwsim_adjust_spec"
+    idx = 1
+    while hasattr(m.fs, name):
+        idx += 1
+        name = f"dwsim_adjust_spec_{idx}"
+    if ref_path:
+        ref = get(m, ref_path)
+        if getattr(ref, "is_indexed", lambda: False)():
+            ref = ref[t]
+        setattr(m.fs, name, pyo.Constraint(expr=ctrl == ref + float(offset)))
+    else:
+        setattr(m.fs, name, pyo.Constraint(expr=ctrl == float(target_value)))
+
+
+def apply_spec(m, src_path: str, dst_path: str, scale: float = 1.0, offset: float = 0.0):
+    """Translate a linear DWSIM Spec block: ``dst == scale * src + offset``."""
+    t = _t0(m)
+    dst = get(m, dst_path)
+    if getattr(dst, "is_indexed", lambda: False)():
+        dst = dst[t]
+    if dst.fixed:
+        dst.unfix()
+    src = get(m, src_path)
+    if getattr(src, "is_indexed", lambda: False)():
+        src = src[t]
+    name = "dwsim_spec_constraint"
+    idx = 1
+    while hasattr(m.fs, name):
+        idx += 1
+        name = f"dwsim_spec_constraint_{idx}"
+    setattr(m.fs, name, pyo.Constraint(expr=dst == float(scale) * src + float(offset)))
+
+
 def set_mixer_pressure(unit, mode: str):
     """Outlet pressure rule for a Mixer built with ``MomentumMixingType.none``.
 

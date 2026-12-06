@@ -92,10 +92,88 @@ def smooth_min(a, b, eps=1e-2):
     return 0.5 * (a + b - ((a - b) ** 2 + eps) ** 0.5)
 
 
+def smooth_max(a, b, eps=1e-2):
+    """Smooth ``max(a, b)``; works for floats and Pyomo expressions."""
+    return 0.5 * (a + b + ((a - b) ** 2 + eps) ** 0.5)
+
+
+def eval_eq_dT(eq, A, B, C, D, E, T, Tc=None):
+    """Exact analytic temperature derivative ``d/dT eval_eq(eq, A..E, T, Tc)``."""
+    n = int(str(eq).strip())
+    if n == 1:
+        return 0.0 * T
+    if n == 2:
+        return B + 0.0 * T
+    if n == 3:
+        return B + 2.0 * C * T
+    if n == 4:
+        return B + 2.0 * C * T + 3.0 * D * T**2
+    if n in (5, 100):
+        return B + 2.0 * C * T + 3.0 * D * T**2 + 4.0 * E * T**3
+    if n == 6:
+        return B + 2.0 * C * T + 3.0 * D * T**2 - 2.0 * E / T**3
+    if n in (10, 207):
+        return exp(A - B / (T + C)) * (B / (T + C) ** 2)
+    if n == 11:
+        return 0.0 * T
+    if n == 12:
+        return exp(A + B * T) * B
+    if n == 13:
+        return exp(A + B * T + C * T**2) * (B + 2.0 * C * T)
+    if n == 14:
+        return exp(A + B * T + C * T**2 + D * T**3) * (B + 2.0 * C * T + 3.0 * D * T**2)
+    if n == 15:
+        return exp(A + B * T + C * T**2 + D * T**3 + E * T**4) * (
+            B + 2.0 * C * T + 3.0 * D * T**2 + 4.0 * E * T**3
+        )
+    if n == 16:
+        return exp(B / T + C + D * T + E * T**2) * (-B / T**2 + D + 2.0 * E * T)
+    if n == 17:
+        return exp(B + C * T + D * T**2 + E * T**3) * (C + 2.0 * D * T + 3.0 * E * T**2)
+    if n == 101:
+        y = exp(A + B / T + C * log(T) + D * T**E)
+        dterm = D * E * T ** (E - 1.0) if (D != 0.0 and E != 0.0) else 0.0
+        return y * (-B / T**2 + C / T + dterm)
+    if n == 102:
+        denom = 1.0 + C / T + D / T**2
+        ddenom = -C / T**2 - 2.0 * D / T**3
+        num = A * T**B
+        dnum = A * B * T ** (B - 1.0) if B != 0.0 else 0.0
+        return (dnum * denom - num * ddenom) / (denom**2)
+    if n == 103:
+        return B * exp(-C / (T**D)) * (C * D * T ** (-D - 1.0))
+    if n == 104:
+        return -B / T**2 - 2.0 * C / T**3 - 8.0 * D / T**9 - 9.0 * E / T**10
+    if n == 105:
+        u = 1.0 - T / C
+        e = 1.0 + u**D
+        de_dT = -D * (u ** (D - 1.0)) / C
+        return -(A / (B**e)) * log(B) * de_dT
+    if n == 106:
+        if not Tc:
+            raise CorrelationError("equation 106 needs the critical temperature")
+        Tr = T / Tc
+        u = 1.0 - Tr
+        p = B + C * Tr + D * Tr**2 + E * Tr**3
+        dp_dTr = C + 2.0 * D * Tr + 3.0 * E * Tr**2
+        return (A * u**p / Tc) * (dp_dTr * log(u) - p / u)
+    if n == 115:
+        return exp(A + B / T + C * log(T) + D * T**2 + E / T**2) * (
+            -B / T**2 + C / T + 2.0 * D * T - 2.0 * E / T**3
+        )
+    if n == 119:
+        return exp(A / T + B + C * T + D * T**2 + E * log(T)) * (
+            -A / T**2 + C + 2.0 * D * T + E / T
+        )
+    if n == 208:
+        return (10.0 ** (A - B / (T + C))) * math.log(10.0) * (B / (T + C) ** 2)
+    raise CorrelationError(f"DWSIM temperature equation {n} is not supported")
+
+
 # --------------------------------------------------------------------------
 # Ideal-gas heat capacity, J/mol/K
 # --------------------------------------------------------------------------
-def cp_ig(db: str, eq: str, coeffs: Sequence[float], T: float) -> float:
+def cp_ig(db: str, eq: str, coeffs: Sequence[float], T: float, mw: float = 0.0) -> float:
     A, B, C, D, E = coeffs
     if db in ("DWSIM", ""):
         return A + B * T + C * T**2 + D * T**3 + E * T**4          # kJ/kmol/K
@@ -106,15 +184,23 @@ def cp_ig(db: str, eq: str, coeffs: Sequence[float], T: float) -> float:
             raise CorrelationError(f"ideal gas Cp given as free-form equation '{eq}'")
         v = eval_eq(eq, A, B, C, D, E, T) / 1000.0                  # J/kmol/K
         return v if v != 0.0 else 3.5 * R_GAS
+    if db in ("ChEDL Thermo", "CoolProp", "Biodiesel"):
+        if not is_int_eq(eq):
+            raise CorrelationError(f"ideal gas Cp given as free-form equation '{eq}'")
+        if mw <= 0.0:
+            raise CorrelationError(f"compound database '{db}' needs molar weight for ideal gas Cp")
+        # DWSIM CalcCSTDepProp returns kJ/(kg*K); multiply by mw [g/mol] -> J/(mol*K)
+        v = eval_eq(eq, A, B, C, D, E, T) * mw
+        return v if v != 0.0 else 3.5 * R_GAS
     raise CorrelationError(f"compound database '{db}' is not supported for ideal gas Cp")
 
 
-def cp_ig_spec(db: str, eq: str, coeffs: Sequence[float]) -> dict:
+def cp_ig_spec(db: str, eq: str, coeffs: Sequence[float], mw: float = 0.0) -> dict:
     """JSON-friendly description of the ideal gas Cp correlation in J/mol/K.
 
     ``{"form": "poly", "c": [a0..a4]}`` for polynomial sources (integrated
     analytically) or ``{"form": "eq", "eq": n, "c": [...], "scale": s}`` for the
-    exponential ChemSep forms (integrated by Gauss-Legendre quadrature).
+    exponential ChemSep/ChEDL/CoolProp forms (integrated by Gauss-Legendre quadrature).
     """
     A, B, C, D, E = coeffs
     if db in ("DWSIM", ""):
@@ -123,18 +209,24 @@ def cp_ig_spec(db: str, eq: str, coeffs: Sequence[float]) -> dict:
         return {"form": "poly", "c": [A, B, C, D, E]}
     if db == "CheResources":
         return {"form": "poly", "c": [A * 4.1868, B * 4.1868, C * 4.1868, D * 4.1868, 0.0]}
-    if db in ("ChemSep", "User"):
+    if db in ("ChemSep", "User", "ChEDL Thermo", "CoolProp", "Biodiesel"):
         if not is_int_eq(eq):
             raise CorrelationError(f"ideal gas Cp given as free-form equation '{eq}'")
         n = int(eq)
         if not any(coeffs) or n == 0:
             return {"form": "poly", "c": [3.5 * R_GAS, 0.0, 0.0, 0.0, 0.0]}
+        if db in ("ChemSep", "User"):
+            scale = 1e-3
+        else:
+            if mw <= 0.0:
+                raise CorrelationError(f"compound database '{db}' needs molar weight for ideal gas Cp")
+            scale = float(mw)
         if n in (1, 2, 3, 4, 5, 100):
             keep = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 100: 5}[n]
-            return {"form": "poly", "c": [(c / 1000.0 if i < keep else 0.0) for i, c in enumerate(coeffs)]}
+            return {"form": "poly", "c": [(c * scale if i < keep else 0.0) for i, c in enumerate(coeffs)]}
         if n not in SUPPORTED_EQS:
             raise CorrelationError(f"ideal gas Cp equation {n} is not supported")
-        return {"form": "eq", "eq": n, "c": [A, B, C, D, E], "scale": 1e-3}
+        return {"form": "eq", "eq": n, "c": [A, B, C, D, E], "scale": scale}
     raise CorrelationError(f"compound database '{db}' is not supported for ideal gas Cp")
 
 
@@ -207,19 +299,39 @@ def psat_value(spec: dict, T, tc: float, pc: float, omega: float):
     return pc * exp(f0 + omega * f1)
 
 
-def hvap_spec(db: str, eq: str, coeffs: Sequence[float]) -> dict:
+def dpsat_dT_value(spec: dict, T, tc: float, pc: float, omega: float):
+    """Exact analytic derivative ``dPsat/dT`` in Pa/K (floats or Pyomo expr)."""
+    if spec["form"] == "eq":
+        A, B, C, D, E = spec["c"]
+        return spec["scale"] * eval_eq_dT(spec["eq"], A, B, C, D, E, T, tc)
+    Tr = T / tc
+    f0 = 5.92714 - 6.09648 / Tr - 1.28862 * log(Tr) + 0.169347 * Tr**6
+    f1 = 15.2518 - 15.6875 / Tr - 13.4721 * log(Tr) + 0.43577 * Tr**6
+    df0_dTr = 6.09648 / Tr**2 - 1.28862 / Tr + 6.0 * 0.169347 * Tr**5
+    df1_dTr = 15.6875 / Tr**2 - 13.4721 / Tr + 6.0 * 0.43577 * Tr**5
+    return pc * exp(f0 + omega * f1) * (df0_dTr + omega * df1_dTr) / tc
+
+
+def hvap_spec(db: str, eq: str, coeffs: Sequence[float], allow_pitzer: bool = False,
+              omega: float = 0.0) -> dict:
     A, B, C, D, E = coeffs
-    if db in ("DWSIM", ""):
+    if db in ("DWSIM", "") and any(coeffs):
         return {"form": "eq106", "c": [A / 1000.0, B, C, D, 0.0]}      # J/kmol -> J/mol
-    if db in ("ChemSep", "User") and is_int_eq(eq) and int(eq) == 106 and A != 0:
+    if db in ("ChemSep", "User", "ChEDL Thermo", "CoolProp") and is_int_eq(eq) and int(eq) == 106 and A != 0:
         return {"form": "eq106", "c": [A / 1000.0, B, C, D, E]}
+    if allow_pitzer:
+        return {"form": "pitzer", "omega": float(omega)}
     raise CorrelationError(f"no usable heat of vaporisation correlation (database '{db}', equation '{eq}')")
 
 
 def hvap_value(spec: dict, T, tc: float):
-    A, B, C, D, E = spec["c"]
     Te = smooth_min(T, 0.9999 * tc)
     Tr = Te / tc
+    if spec["form"] == "pitzer":
+        # Pitzer acentric-factor correlation (Poling, Prausnitz & O'Connell, eq. 7-10.1)
+        w = spec["omega"]
+        return R_GAS * tc * (7.08 * (1.0 - Tr) ** 0.354 + 10.95 * w * (1.0 - Tr) ** 0.456)
+    A, B, C, D, E = spec["c"]
     return A * (1 - Tr) ** (B + C * Tr + D * Tr**2 + E * Tr**3)
 
 
