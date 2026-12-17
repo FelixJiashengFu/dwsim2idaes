@@ -4,7 +4,7 @@
 
 <h1>dwsim2idaes</h1>
 
-<b>v0.3.0</b> · Operating maps · Batch validation · Acceptance limits
+<b>v0.3.1</b> · Accuracy fixes (reaction heat, two-phase feeds, VLE smoothing) · Operating maps · Batch validation
 
 <p><b>Convert DWSIM flowsheets (<code>.dwxmz</code> / <code>.dwxml</code>) into equation-oriented IDAES / Pyomo models</b><br>
 15 unit operations · 7 cubic &amp; activity-coefficient property models · Multi-package flowsheets · Tear-free IPOPT warm-start · Simultaneous EO sensitivity &amp; optimization</p>
@@ -183,6 +183,8 @@ print(opt.format())
 
 ## Validation (175 DWSIM Samples)
 
+**v0.3.1 A/B audit**　v0.3.0 and v0.3.1 were run back to back on the same machine (Linux x86_64, 2 workers, 120 s per file). Optimal terminations rose from 63 to **67** and none of the 63 was lost. Files whose worst unit duty deviates from DWSIM by more than 100 % fell from 8 to **0**; files within 10 % rose from 32 of 54 to 38 of 56. The causes were a unit error in the reaction heat of conversion reactors (`esterification` reactor 3,345 % → 4.3 %), two-phase feeds fixed by temperature (`ED_Flowsheet` cooler 521 % → 0.01 %) and VLE smoothing parameters that were never actually set. See the [changelog](CHANGELOG.md), [A/B report](docs/validation-v0.3.1.md) and [raw records](docs/validation-v0.3.1.jsonl).
+
 **v0.3.0 audit**　Of 175 upstream files, 98 produced models. 12 needed no cuts and 86 retained supported sections. 62 converged (7 without cuts, 55 with cuts), including 48 within 1 K and 1% peak-normalized flow on non-trace calculated streams. 9 hit the 120 s time limit. [Per-file results](docs/validation-v0.3.md) · [Raw records](docs/validation-v0.3.jsonl)
 
 Cavett’s Problem timed out in the batch and reached the iteration limit in a separate 300 s run. Its optimal result below comes from the historical log.
@@ -252,18 +254,20 @@ Verified to satisfy Gibbs–Duhem ($`\sum_i x_i d\ln\gamma_i \approx 3\times 10^
 
 ### 4. Tear-Free Initialization, Closed-Loop Closure & EO Sensitivity (`runtime.py`, `analysis.py`)
 
-Because every unit's inlet state is already known from DWSIM, `rt.initialize()` initializes each unit independently without tear streams, closes feedless refrigerant loops automatically by fixing circulating mass/composition on a single arc while keeping $`(T, P)`$ coupled, and warm-starts IPOPT with `bound_push = 1e-8`, `mu_init = 1e-6`, and flow-scaled VLE smoothing $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$.
+Because every unit's inlet state is already known from DWSIM, `rt.initialize()` initializes each unit independently without tear streams, closes feedless refrigerant loops automatically by fixing circulating mass/composition on a single arc while keeping $`(T, P)`$ coupled, and warm-starts IPOPT with `bound_push = 1e-8`, `mu_init = 1e-6`, and flow-scaled VLE smoothing $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$ (applied since 0.3.1). A feed that DWSIM reports as two-phase is fixed by its vapour fraction instead of its temperature, and its temperature is solved before the units are initialised.
 
 ---
 
 ## Numerical Hardening & Upstream Audit
 
-| Component | Documented Upstream / v0.1.0 Issue | `dwsim2idaes 0.2.0` Resolution |
+| Component | Documented Upstream / Earlier-Version Issue | `dwsim2idaes` Resolution (version) |
 |---|---|---|
 | **IDAES `ceos_common` (SRK)** | Unsimplified Pyomo tree `b = -(1 + B - 1*B)` passed to AMPL external function `cubic_root_l/h` triggers `SIGSEGV`/`SIGBUS (-10)` during IPOPT exact Hessian assembly | `patch_idaes_srk_cubic_roots()` supplies exact algebraic constants `b = -1.0`, `d = -A*B` — zero crashes and enables `CubicComplementarityVLE` for SRK |
 | **IDAES `pressure_sat_comp`** | v0.1.0 used `h = 1e-2 K` finite difference for `dT=True`; missing `return_log_expression` caused warnings & potential `exp` overflow in `LogBubbleDew` | Exact closed-form `dpsat_dT_value()` (`5.9e-9` vs FD) across all 25 equations + direct log-space `return_log_expression()` |
 | **IDAES `degrees_of_freedom`** | Walks every constraint independently, re-expanding shared cubic-EoS named expressions (tens of seconds per call on 15-component flowsheets) | `fast_statistics()` shares one `named_expression_cache` across the walk — identical result in milliseconds |
-| **IDAES VLE smoothing (`eps`)** | Default `eps = 1 mol/s` blurs phase boundaries on small streams (spurious tenths of a percent of liquid in superheated vapour) | `set_vle_smoothing(m, rel=1e-4)` scales $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$ per state block |
+| **IDAES VLE smoothing (`eps`)** | Complementarity VLE uses a fixed flow-unit `eps` that blurs phase boundaries on small streams. **v0.2.0–0.3.0 never actually rescaled it**: IDAES declares `eps` as a *default*-valued `Param`, which Pyomo stores sparsely, so the loop over `component_data_objects` changed nothing | **0.3.1**: `set_vle_smoothing(m, rel=1e-4)` finds the parameters through `component_objects` and sets $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$ per state block; the fallback restores IDAES' declared defaults |
+| **IDAES `SmoothVLE` temperature smoothing** | `eps_1 = 0.01 K` puts $`T_{\mathrm{eq}}`$ 5 mK inside the two-phase window at the bubble point; for close-boiling or nearly pure streams that is most of the window, so a saturated liquid shows a large vapour fraction | **0.3.1**: `eps_1 = 1e-4 K`, `eps_2 = 5e-6 K` (IDAES' ratio kept) for Ideal, NRTL, UNIQUAC and Wilson |
+| **DWSIM `ReactionHeat`** | v0.2.0–0.3.0 read it as kJ/kg and multiplied by the base reactant's molar mass | **0.3.1**: kJ/kmol per mole of base reactant (as `Reactor_Conversion.vb` uses it), times $`\lvert\nu_{\mathrm{base}}\rvert`$ for IDAES' per-extent `dh_rxn_ref`; checked against all 157 sample reactions |
 | **DWSIM `DLNGAMMA_DT`** | DWSIM computes excess enthalpy via forward finite difference `epsilon = 1e-3 K` on activity coefficients | Exact $`O(N_c^2)`$ analytical Gibbs–Helmholtz expressions for `NRTL`, `UNIQUAC`, and `Wilson` with exact second derivatives |
 
 ---
@@ -271,7 +275,7 @@ Because every unit's inlet state is already known from DWSIM, `rt.initialize()` 
 ## Architecture & Repository Layout
 
 <div align="center">
-<img src="docs/assets/architecture-pipeline.svg" width="920" alt="dwsim2idaes 0.3.0 6-stage compiler and equation-oriented engineering architecture">
+<img src="docs/assets/architecture-pipeline.svg" width="920" alt="dwsim2idaes 0.3.1 6-stage compiler and equation-oriented engineering architecture">
 </div>
 
 ```mermaid
@@ -333,7 +337,7 @@ flowchart LR
 
 * **Not yet mapped**: Rigorous tray-by-tray distillation/absorption columns, kinetic/equilibrium/Gibbs reactors (`PFR`, `CSTR`, `Reactor_Equilibrium`, `Reactor_Gibbs`), three-phase liquid–liquid–vapor vessels, solids, and petroleum pseudo-components. Use `--cut-unsupported` to optimize the compression train or heat-exchanger network around them.
 * **Remaining property packages**: Group-contribution activity models (`UNIFAC`, `MODFAC`), `Lee-Kesler-Plöcker`, `IAPWS` steam tables, and `CoolProp` fluid packages.
-* **Pure-fluid phase change**: Boiling/condensing single-component units remain ill-posed in $`(T, P)`$ state variables (`FTPx`) and are refused or cut; an enthalpy-based $`(F, H, P, x)`$ state definition is planned.
+* **Pure-fluid phase change**: Boiling/condensing single-component units remain ill-posed in $`(T, P)`$ state variables (`FTPx`) and are refused or cut; a heater that brings a pure fluid exactly to saturation is converted with a note, because its phase split (and duty) is not determined. An enthalpy-based $`(F, H, P, x)`$ state definition is planned.
 
 ---
 

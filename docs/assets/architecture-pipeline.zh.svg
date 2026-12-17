@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 410" role="img" aria-label="dwsim2idaes 0.3.0 端到端编译与方程导向工作流">
-  <title>dwsim2idaes 0.3.0 端到端编译与方程导向工作流</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 410" role="img" aria-label="dwsim2idaes 0.3.1 端到端编译与方程导向工作流">
+  <title>dwsim2idaes 0.3.1 端到端编译与方程导向工作流</title>
   <defs>
     <linearGradient id="bg-arch" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1120"/>
@@ -10,7 +10,7 @@
     </marker>
   </defs>
   <rect x="0" y="0" width="1160" height="410" rx="16" fill="url(#bg-arch)" stroke="#334155" stroke-width="1.5"/>
-  <text x="28" y="38" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="18" font-weight="700" fill="#f8fafc">dwsim2idaes 0.3.0 端到端编译与方程导向工作流</text>
+  <text x="28" y="38" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="18" font-weight="700" fill="#f8fafc">dwsim2idaes 0.3.1 端到端编译与方程导向工作流</text>
   <text x="28" y="59" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="12" fill="#94a3b8">从 DWSIM 序贯模块文件（.dwxmz / .dwxml）到 IDAES/Pyomo 可微代数系统、热启动 IPOPT 求解与非线性优化</text>
   <line x1="373" y1="151.0" x2="400" y2="151.0" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arr-sky)"/>
   <line x1="749" y1="151.0" x2="776" y2="151.0" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arr-sky)"/>

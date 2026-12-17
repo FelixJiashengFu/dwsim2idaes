@@ -467,7 +467,7 @@ def build_hero_svg(lang: str, rows: List[dict]) -> str:
 # ---------------------------------------------------------------------------
 def build_architecture_svg(lang: str) -> str:
     zh = lang == "zh"
-    title = "dwsim2idaes 0.3.0 端到端编译与方程导向工作流" if zh else "dwsim2idaes 0.3.0 End-to-End Compiler & Equation-Oriented Architecture"
+    title = "dwsim2idaes 0.3.1 端到端编译与方程导向工作流" if zh else "dwsim2idaes 0.3.1 End-to-End Compiler & Equation-Oriented Architecture"
     sub = "从 DWSIM 序贯模块文件（.dwxmz / .dwxml）到 IDAES/Pyomo 可微代数系统、热启动 IPOPT 求解与非线性优化" if zh else "From DWSIM sequential-modular files (.dwxmz/.dwxml) to differentiable IDAES/Pyomo models, warm-started IPOPT & EO optimization"
 
     stages = [

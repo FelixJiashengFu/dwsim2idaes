@@ -39,7 +39,8 @@ for cut in (False, True):
         c = None
 if c is not None:
     out.update(mode="cut" if cut else "strict", units=len(c.units), cut=len(c.cut_units),
-               model=c.thermo["model"], ncomp=len(c.thermo["components"]))
+               model=c.thermo["model"], ncomp=len(c.thermo["components"]),
+               ref_imbalance=getattr(c, "reference_imbalance", {}))
     print("CONVERTED " + json.dumps(out), flush=True)
     try:
         v = validate(c)

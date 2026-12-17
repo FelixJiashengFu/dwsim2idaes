@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dwsim2idaes"
-version = "0.3.0"
+version = "0.3.1"
 description = "Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo models with cubic & activity-coefficient thermodynamics, EO sensitivity & optimization"
 readme = "docs/PYPI.md"
 requires-python = ">=3.10"
@@ -16,9 +16,18 @@ keywords = [
   "equation-oriented", "flowsheet", "NRTL", "UNIQUAC", "Peng-Robinson", "SRK",
 ]
 classifiers = [
+  "Development Status :: 4 - Beta",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Operating System :: OS Independent",
   "Topic :: Scientific/Engineering :: Chemistry",
+  "Topic :: Scientific/Engineering :: Mathematics",
   "Intended Audience :: Science/Research",
+  "Intended Audience :: Education",
 ]
 dependencies = ["idaes-pse>=2.8", "numpy"]
 
@@ -29,7 +38,7 @@ dev = ["pytest"]
 Homepage = "https://github.com/FelixJiashengFu/dwsim2idaes"
 Documentation = "https://github.com/FelixJiashengFu/dwsim2idaes/blob/main/docs/STUDIES.md"
 Issues = "https://github.com/FelixJiashengFu/dwsim2idaes/issues"
-Changelog = "https://github.com/FelixJiashengFu/dwsim2idaes/releases"
+Changelog = "https://github.com/FelixJiashengFu/dwsim2idaes/blob/main/CHANGELOG.md"
 
 [project.scripts]
 dwsim2idaes = "dwsim2idaes.cli:main"

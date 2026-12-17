@@ -74,15 +74,26 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
     from . import runtime as rt
     mod = load_module(conversion.code)
     t0 = time.time()
-    m = mod.build_model()
-    mod.set_specifications(m)
-    dof = rt.dof(m)
-    failed = mod.initialize(m, outlvl=outlvl)
-    try:
-        results = rt.solve(m, tee=tee)
-        status, optimal = str(results.solver.termination_condition), rt._ok(results)
-    except Exception as err:            # e.g. IPOPT terminated by a signal
-        status, optimal = f"solver failed: {str(err)[:120]}", False
+
+    def attempt(feed_vf: bool):
+        m = mod.build_model()
+        mod.set_specifications(m)
+        if not feed_vf:
+            rt.fix_two_phase_feeds_by_temperature(m)
+        dof = rt.dof(m)
+        failed = mod.initialize(m, outlvl=outlvl)
+        try:
+            results = rt.solve(m, tee=tee)
+            status, optimal = str(results.solver.termination_condition), rt._ok(results)
+        except Exception as err:            # e.g. IPOPT terminated by a signal
+            status, optimal = f"solver failed: {str(err)[:120]}", False
+        return m, dof, failed, status, optimal
+
+    m, dof, failed, status, optimal = attempt(True)
+    if not optimal and "vapor_fraction=" in conversion.code:
+        # rt.solve() already retried from the same start with temperature specs;
+        # this starts over, initialising every unit at the DWSIM feed temperatures
+        m, dof, failed, status, optimal = attempt(False)
     rows = rt.compare(m, mod.STREAMS) if optimal else []
     return Validation(
         status=status,

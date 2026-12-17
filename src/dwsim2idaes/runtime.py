@@ -25,6 +25,14 @@ from idaes.core.util.model_statistics import degrees_of_freedom
 _log = logging.getLogger("dwsim2idaes")
 
 MIN_MOLE_FRAC = 1e-8
+# name prefix of the vapour-fraction specs that fix_feed() adds for two-phase feeds
+FEED_VF_PREFIX = "dwsim_feed_vapor_fraction"
+# A two-phase feed keeps its vapour-fraction spec only if the temperature that
+# reproduces it lies within this distance of the DWSIM temperature. Over the
+# DWSIM samples the shift is below 0.6 K for 38 of 44 such feeds; the outliers
+# (5.7 K, 67 K, 412 K) are streams whose saved vapour fraction the IDAES
+# model places in another phase region altogether.
+FEED_VF_MAX_SHIFT_K = 2.0
 
 # IPOPT's defaults push the starting point away from variable bounds and start
 # with a large barrier parameter. That is right for a cold start, but here the
@@ -101,16 +109,20 @@ def fix_feed(port, *, flow_mol, temperature, pressure, mole_frac, vapor_fraction
         if sb is None or "Vap" not in sb.phase_list or "Liq" not in sb.phase_list:
             return
         port.temperature[t].unfix()
-        name = "dwsim_feed_vapor_fraction"
-        while hasattr(sb, name):
+        # The constraint lives on the flowsheet, not on the state block: IDAES'
+        # state-block initialisation re-activates every constraint of the block,
+        # which would undo the relaxation in _feed_vf_relaxed().
+        fs = blk.flowsheet()
+        name = FEED_VF_PREFIX
+        while hasattr(fs, name):
             name += "_"
-        sb.add_component(name, pyo.Constraint(expr=sb.phase_frac["Vap"] == float(vapor_fraction)))
-        if not any(c.local_name.startswith("eps_t") for c in sb.component_objects(pyo.Param, descend_into=False)):
-            # smooth VLE: the phase split stops depending on T outside the two-phase
-            # window, so keep T between the bubble and dew points explicitly
-            pair = ("Vap", "Liq")
-            sb.add_component(name + "_tbub", pyo.Constraint(expr=sb.temperature >= sb.temperature_bubble[pair]))
-            sb.add_component(name + "_tdew", pyo.Constraint(expr=sb.temperature <= sb.temperature_dew[pair]))
+        # The smoothed phase split of both IDAES VLE formulations increases
+        # monotonically with T, so this one equation fixes T. No bubble/dew window
+        # bounds are added: with smoothing, a vapour fraction just above 0 needs T
+        # slightly *below* the sharp bubble point, which such bounds would forbid.
+        fs.add_component(name, pyo.Constraint(expr=sb.phase_frac["Vap"] == float(vapor_fraction)))
+        # the DWSIM temperature, for solve()'s fallback to a temperature spec
+        fs.add_component(name + "_tref", pyo.Param(initialize=float(temperature), mutable=True))
 
 
 def close_loop(arc, *, flow_mol, mole_frac):
@@ -409,9 +421,7 @@ def _snapshot(unit):
     vs = [(v, v.value, v.fixed) for v in _data_objects(unit, pyo.Var)]
     cs = [(c, c.active) for c in _data_objects(unit, pyo.Constraint)]
     bs = [(b, b.active) for b in _data_objects(unit, pyo.Block)]
-    eps = [(p, p.value) for p in _data_objects(unit, pyo.Param)
-           if p.parent_component().local_name.startswith(("eps_t", "eps_z"))
-           and p.parent_component().mutable]
+    eps = [(p, pyo.value(p)) for p in _smoothing_params(unit)]
     return vs, cs, bs, eps
 
 
@@ -514,6 +524,93 @@ def _direct_unit_init(unit, outlvl) -> bool:
             v.unfix()
 
 
+def _feed_vf_constraints(m) -> List:
+    """Constraints added by :func:`fix_feed` for two-phase feeds (spec and T window)."""
+    return [c for c in m.component_objects(pyo.Constraint, descend_into=True)
+            if c.local_name.startswith(FEED_VF_PREFIX)]
+
+
+@contextlib.contextmanager
+def _feed_vf_relaxed(m):
+    """Deactivate the two-phase feed specs while units are initialised one by one.
+
+    IDAES unit initialisation fixes every inlet state variable, temperature
+    included, so an active vapour-fraction spec would over-specify the inlet.
+    The feed temperature has already been made consistent with the spec by
+    :func:`_seed_two_phase_feeds`; the spec is back in force for the full solve.
+    """
+    cons = [c for c in _feed_vf_constraints(m) if c.active]
+    for c in cons:
+        c.deactivate()
+    try:
+        yield
+    finally:
+        for c in cons:
+            c.activate()
+
+
+def _feed_state_block(con):
+    """The state block whose vapour fraction a feed spec constrains."""
+    for v in identify_variables(con.body, include_fixed=False):
+        if v.parent_component().local_name == "phase_frac":
+            return v.parent_block()
+    return None
+
+
+def _seed_two_phase_feeds(m) -> None:
+    """Move each two-phase feed's temperature to the one that gives its vapour fraction.
+
+    The DWSIM temperature can sit on the wrong side of the IDAES bubble or dew
+    point by a fraction of a kelvin; the feed state block is first initialised
+    at that temperature and then solved with T free and the vapour fraction fixed.
+    """
+    blocks = {}
+    for c in _feed_vf_constraints(m):
+        sb = _feed_state_block(c)
+        if sb is not None:
+            blocks.setdefault(id(sb), (sb, []))[1].append(c)
+    for sb, cons in blocks.values():
+        temp = sb.temperature
+        if temp.fixed:
+            continue
+        snapshot = _snapshot(sb)
+        for c in cons:
+            c.deactivate()
+        try:
+            set_vle_smoothing(sb)     # the full solve uses the same smoothing
+            temp.fix()
+            try:
+                sb.parent_component().initialize(outlvl=logging.CRITICAL)
+            except Exception as err:
+                _log.debug("feed state %s not initialised at the DWSIM T: %s", sb.name, str(err)[:120])
+            temp.unfix()
+            # solve the state block together with its vapour-fraction spec
+            sb.add_component("_dwsim_seed_vf", pyo.Constraint(
+                expr=sb.phase_frac["Vap"] == pyo.value(cons[0].upper)))
+            try:
+                ok = _quiet_solve(sb)
+            finally:
+                sb.del_component("_dwsim_seed_vf")
+            if not ok:
+                raise RuntimeError("no temperature reproduces the vapour fraction")
+        except Exception as err:
+            _restore(snapshot)
+            _log.info("two-phase feed %s kept the DWSIM temperature as its guess (%s)", sb.name, err)
+        finally:
+            for c in cons:
+                c.activate()
+        tref = cons[0].parent_block().find_component(cons[0].local_name + "_tref")
+        if tref is not None and abs(pyo.value(temp) - pyo.value(tref)) > FEED_VF_MAX_SHIFT_K:
+            # the models disagree about the phase state itself, not just about a
+            # bubble point a fraction of a kelvin away: keep DWSIM's temperature
+            _log.info("two-phase feed %s: the DWSIM vapour fraction needs T = %.2f K instead of "
+                      "%.2f K; fixed at the DWSIM temperature", sb.name, pyo.value(temp), pyo.value(tref))
+            _restore(snapshot)
+            for c in cons:
+                c.deactivate()
+            temp.fix(pyo.value(tref))
+
+
 def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WARNING) -> List[str]:
     """Initialise the flowsheet without sequential decomposition.
 
@@ -527,6 +624,8 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
     set_initial_guess(m, streams)
     failed = []
     with fast_statistics():
+        _seed_two_phase_feeds(m)
+    with fast_statistics(), _feed_vf_relaxed(m):
         for name in units:
             unit = get(m, name)
             snapshot = _snapshot(unit)
@@ -544,25 +643,74 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
     return failed
 
 
-def set_vle_smoothing(m, rel: float = 1e-4, floor: float = 1e-8):
-    """Scale the smoothing parameters of the complementarity VLE formulation.
+# Temperature smoothing of the SmoothVLE formulation (Ideal, NRTL, UNIQUAC, Wilson):
+# T_1 = smooth_max(T, T_bub, eps_1) and T_eq = smooth_min(T_1, T_dew, eps_2).
+# IDAES defaults to 0.01 K and 0.0005 K. At T = T_bub that puts T_eq eps_1/2 =
+# 5 mK inside the two-phase window, which for a close-boiling or nearly pure
+# stream (a window of a few mK) is most of the window: a saturated liquid then
+# shows a large vapour fraction and the duty is off by a latent heat. The values
+# below keep the IDAES ratio eps_1/eps_2 = 20 and shrink both a hundredfold.
+SMOOTH_VLE_EPS_K = (1e-4, 5e-6)
 
-    IDAES uses ``eps = 1 mol/s`` by default, which on streams of a few mol/s
-    blurs the phase boundary (a superheated vapour shows a few tenths of a
-    percent of liquid). Here every state block gets ``eps = rel * flow``.
+
+SMOOTHING_PREFIXES = ("eps_t", "eps_z", "eps_1_", "eps_2_")
+
+
+def _smoothing_params(block):
+    """The VLE smoothing parameters (scalar, mutable) of every state block in ``block``.
+
+    IDAES declares them as Params with a *default* value, which Pyomo stores
+    sparsely: ``component_data_objects`` does not yield them until they are set,
+    so they are found through ``component_objects`` here.
+    """
+    blocks = block.values() if block.is_indexed() else [block]
+    for b in blocks:
+        for p in b.component_objects(pyo.Param, descend_into=True):
+            if p.mutable and p.local_name.startswith(SMOOTHING_PREFIXES):
+                yield from (p.values() if p.is_indexed() else [p])
+
+
+def set_vle_smoothing(m, rel: float = 1e-4, floor: float = 1e-8,
+                      smooth_vle_eps=SMOOTH_VLE_EPS_K):
+    """Set the smoothing parameters of both IDAES VLE formulations.
+
+    Complementarity VLE (cubic EoS): ``eps_t`` and ``eps_z`` have units of flow;
+    IDAES uses a fixed 1e-4 mol/s, which blurs the phase boundary of a small
+    stream and is needlessly sharp for a large one. Every state block gets
+    ``eps = max(rel * flow, floor)``. Smooth VLE (ideal and activity-coefficient
+    models): ``eps_1`` and ``eps_2`` are temperatures, set to ``smooth_vle_eps``
+    (see :data:`SMOOTH_VLE_EPS_K`); ``None`` leaves them alone.
     Returns the number of parameters changed.
     """
     n = 0
-    for p in m.component_data_objects(pyo.Param, descend_into=True):
+    for p in _smoothing_params(m):
         name = p.parent_component().local_name
-        if not (name.startswith("eps_t") or name.startswith("eps_z")):
+        if name.startswith(("eps_t", "eps_z")):
+            try:
+                flow = abs(pyo.value(p.parent_block().flow_mol))
+            except Exception:
+                continue
+            p.set_value(max(rel * flow, floor))
+        elif smooth_vle_eps is None:
             continue
-        sb = p.parent_block()
-        try:
-            flow = abs(pyo.value(sb.flow_mol))
-        except Exception:
+        else:
+            p.set_value(smooth_vle_eps[0] if name.startswith("eps_1_") else smooth_vle_eps[1])
+        n += 1
+    return n
+
+
+def fix_two_phase_feeds_by_temperature(m) -> int:
+    """Replace every two-phase feed's vapour-fraction spec by its DWSIM temperature."""
+    n = 0
+    for c in _feed_vf_constraints(m):
+        if not c.active:
             continue
-        p.set_value(max(rel * flow, floor))
+        sb = _feed_state_block(c)
+        tref = c.parent_block().find_component(c.local_name + "_tref")
+        if sb is None or tref is None:
+            continue
+        c.deactivate()
+        sb.temperature.fix(pyo.value(tref))
         n += 1
     return n
 
@@ -575,9 +723,37 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
     stream's flow (see :func:`set_vle_smoothing`) and IPOPT is warm-started
     (:data:`WARM_START`). If that does not converge, the starting point is
     restored and IPOPT's cold-start defaults are tried, and finally IDAES'
-    default smoothing (1 mol/s). ``results.dwsim2idaes_smoothing`` records the
+    default smoothing. ``results.dwsim2idaes_smoothing`` records the
     smoothing that was used. Pass ``options`` to give IPOPT options yourself.
+
+    If none of that converges and two-phase feeds are fixed by their vapour
+    fraction, everything is tried once more with those feeds fixed at their
+    DWSIM temperature (``results.dwsim2idaes_feed_spec`` says which was used).
     """
+    vf_specs = any(c.active for c in _feed_vf_constraints(m))
+    if not vf_specs:
+        results = _solve_ladder(m, tee, solver, options, smoothing)
+        results.dwsim2idaes_feed_spec = "temperature"
+        return results
+    start = _snapshot(m)
+    try:
+        results = _solve_ladder(m, tee, solver, options, smoothing)
+        if _ok(results):
+            results.dwsim2idaes_feed_spec = "vapor_fraction"
+            return results
+    except Exception as err:
+        _log.info("solve with two-phase feed specs raised %s", str(err)[:120])
+    _restore(start)
+    n = fix_two_phase_feeds_by_temperature(m)
+    results = _solve_ladder(m, tee, solver, options, smoothing)
+    results.dwsim2idaes_feed_spec = "temperature"
+    if _ok(results):
+        _log.warning("converged only with %d two-phase feed(s) fixed at the DWSIM temperature "
+                     "instead of the DWSIM vapour fraction; their phase split may differ", n)
+    return results
+
+
+def _solve_ladder(m, tee, solver, options, smoothing):
     if options is not None:
         attempts = [(options, smoothing)]
     else:
@@ -612,17 +788,16 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
         results.dwsim2idaes_smoothing = eps
         if _ok(results):
             if eps is None and smoothing is not None:
-                _log.warning("converged only with the default VLE smoothing of IDAES (1 mol/s); "
-                             "phase fractions close to a phase boundary are approximate")
+                _log.warning("converged only with the default VLE smoothing of IDAES; phase "
+                             "fractions close to a phase boundary are approximate")
             break
     return results
 
 
 def _reset_vle_smoothing(m):
-    for p in m.component_data_objects(pyo.Param, descend_into=True):
-        name = p.parent_component().local_name
-        if name.startswith("eps_t") or name.startswith("eps_z"):
-            p.set_value(1.0)
+    """Back to the values IDAES declares (its defaults)."""
+    for p in _smoothing_params(m):
+        p.set_value(p.parent_component().default())
 
 
 # ---------------------------------------------------------------------------

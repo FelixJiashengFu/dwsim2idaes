@@ -221,7 +221,10 @@ def build_xml(streams, units, compounds=("Methane", "Propane"), kij=None, packag
             _sub(r, "BaseReactant", rx["base"])
             _sub(r, "ReactionPhase", rx.get("phase", "Vapor"))
             _sub(r, "Expression", rx.get("expression", "50"))
-            _sub(r, "ReactionHeatCO", rx.get("dh_rxn", 0.0))
+            # as DWSIM saves it: kJ/kmol per mole of base reactant; DWSIM files carry 0
+            # in ReactionHeatCO unless the CAPE-OPEN interface copied the value
+            _sub(r, "ReactionHeat", rx.get("dh_rxn", 0.0))
+            _sub(r, "ReactionHeatCO", rx.get("dh_rxn_co", 0.0))
             rc = _sub(r, "Compounds")
             for cname, nu in rx["stoich"].items():
                 _sub(rc, "Compound", Name=cname, StoichCoeff=nu,
@@ -426,7 +429,9 @@ def ethanol_water_flash(path, package="NRTL", flash_T=355.5):
 # ---------------------------------------------------------------------------
 # Propane dehydrogenation conversion reactor: C3H8 -> C3H6 + H2
 # ---------------------------------------------------------------------------
-def conversion_reactor_flowsheet(path, mode="Isothermic", conv_pct=60.0):
+def conversion_reactor_flowsheet(path, mode="Isothermic", conv_pct=60.0, dh_rxn=124300.0, nu=1.0):
+    """``dh_rxn``: DWSIM ReactionHeat, kJ/kmol (= J/mol) per mole of Propane converted.
+    ``nu`` scales all stoichiometric coefficients (the base reactant's becomes -nu)."""
     z_in = {"Propane": 0.90, "Propylene": 0.05, "Hydrogen": 0.05}
     # At 60% conversion of 9.0 mol/s Propane: 5.4 mol/s reacts -> C3H8=3.6, C3H6=5.9, H2=5.9 (F=15.4)
     z_out = {"Propane": 3.6 / 15.4, "Propylene": 5.9 / 15.4, "Hydrogen": 5.9 / 15.4}
@@ -441,8 +446,8 @@ def conversion_reactor_flowsheet(path, mode="Isothermic", conv_pct=60.0):
     ]
     reactions = [dict(
         id="R-PDH", name="PDH", type="Conversion", base="Propane", phase="Vapor",
-        expression=str(conv_pct), dh_rxn=124300.0,
-        stoich={"Propane": -1.0, "Propylene": 1.0, "Hydrogen": 1.0},
+        expression=str(conv_pct), dh_rxn=dh_rxn,
+        stoich={"Propane": -nu, "Propylene": nu, "Hydrogen": nu},
     )]
     reaction_sets = [dict(id="RS-1", name="Default", reactions=["R-PDH"])]
     return write(

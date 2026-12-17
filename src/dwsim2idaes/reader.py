@@ -231,14 +231,19 @@ def _read_reactions(root: ET.Element, fs: Flowsheet) -> None:
                 stoich[cname] = sc
             if not base and _b(c.get("IsBaseReactant")):
                 base = cname
-        # DWSIM stores ReactionHeat in kJ/kg of base reactant (ReactionHeatCO in J/mol)
+        # DWSIM's ReactionHeat is the ideal-gas heat of reaction at 25 C in kJ/kmol
+        # (= J/mol) per mole of *base reactant* consumed: its reaction editor stores
+        # sum(nu_i * Hf_i[kJ/kg] * MW_i) / |nu_base|, and Reactor_Conversion adds
+        # ReactionHeat * |dN_base| / 1000 kW.  ReactionHeatCO is a CAPE-OPEN copy in
+        # the same unit.  It is NOT kJ/kg, so it must not be multiplied by a molar mass.
+        rh_raw = _f(r.findtext("ReactionHeat"))
         rh_co = _f(r.findtext("ReactionHeatCO"))
-        rh_raw = _f(r.findtext("ReactionHeat"), 0.0)
-        if math.isfinite(rh_co) and rh_co != 0.0:
+        if math.isfinite(rh_raw) and rh_raw != 0.0:
+            dh_j_mol = rh_raw
+        elif math.isfinite(rh_co) and rh_co != 0.0:
             dh_j_mol = rh_co
-        elif math.isfinite(rh_raw) and base in fs.compounds and fs.compounds[base].mw > 0:
-            # kJ/kg * (g/mol) = J/mol
-            dh_j_mol = rh_raw * fs.compounds[base].mw
+        elif base in stoich and stoich[base] != 0.0 and all(c in fs.compounds for c in stoich):
+            dh_j_mol = sum(nu * fs.compounds[c].ig_hf for c, nu in stoich.items()) / abs(stoich[base])
         else:
             dh_j_mol = 0.0
         fs.reaction_defs[rid] = Reaction(

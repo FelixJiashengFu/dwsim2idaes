@@ -4,7 +4,7 @@
 
 <h1>dwsim2idaes</h1>
 
-<b>v0.3.0</b> · 多变量工况扫描 · 批量验证 · 误差验收
+<b>v0.3.1</b> · 精度修复（反应热、两相进料、VLE 平滑） · 多变量工况扫描 · 批量验证
 
 <p><b>将 DWSIM 化工流程文件（<code>.dwxmz</code> / <code>.dwxml</code>）自动编译为方程导向的 IDAES / Pyomo 模型</b><br>
 15 类单元操作 · 7 种立方与活度系数热力学模型 · 多物性包联立流程 · 免撕裂 IPOPT 热启动 · 方程导向灵敏度与非线性优化</p>
@@ -183,6 +183,8 @@ print(opt.format())
 
 ## 验证全景（175 组 DWSIM 官方样例）
 
+**v0.3.1 A/B 复测**　在同一台机器上（Linux x86_64，2 个进程，每个文件 120 秒）先后运行 v0.3.0 与 v0.3.1。达到最优收敛的文件从 63 个增至 **67** 个，原来的 63 个全部保留。最大单元热负荷偏差超过 100% 的文件从 8 个降为 **0**；偏差在 10% 以内的从 54 个中的 32 个增至 56 个中的 38 个。原因有三：转化反应器的反应热单位读错（`esterification` 反应器 3,345% → 4.3%）、两相进料按温度固定（`ED_Flowsheet` 冷却器 521% → 0.01%），以及 VLE 平滑参数实际上从未被设置。详见[更新说明](CHANGELOG.md)、[A/B 报告](docs/validation-v0.3.1.md)与[原始记录](docs/validation-v0.3.1.jsonl)。
+
 **v0.3.0 实测**　对上游 175 个样例重新检查，98 个可生成模型，其中 12 个无需切除单元，86 个只转换受支持部分。62 个达到最优收敛（7 个无切除，55 个部分转换），其中 48 个在非微量计算流股上满足温差不超过 1 K、流量偏差不超过参考峰值的 1%。9 个超过 120 秒时限。[逐项结果](docs/validation-v0.3.md) · [原始记录](docs/validation-v0.3.jsonl)
 
 Cavett 循环流程在本轮超时，单独放宽到 300 秒后仍达到迭代上限。下表中该例的收敛数据来自早期记录。
@@ -252,18 +254,20 @@ s^E = \frac{h^E - g^E}{T}.
 
 ### 4. 免撕裂初始化、闭环闭合与隐函数灵敏度（`runtime.py`、`analysis.py`）
 
-利用 DWSIM 已收敛的全流程状态，`rt.initialize()` 无需撕裂物流即可独立初始化每个单元；无进料制冷闭环由 `_close_loops()` 自动在单条弧上闭合流量/组成而保留温压耦合；IPOPT 通过 `bound_push = 1e-8`、`mu_init = 1e-6` 与按流量缩放的 VLE 平滑参数 $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$ 稳定停留在牛顿局部二次收敛域内。
+利用 DWSIM 已收敛的全流程状态，`rt.initialize()` 无需撕裂物流即可独立初始化每个单元；无进料制冷闭环由 `_close_loops()` 自动在单条弧上闭合流量/组成而保留温压耦合；IPOPT 通过 `bound_push = 1e-8`、`mu_init = 1e-6` 与按流量缩放的 VLE 平滑参数 $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$（0.3.1 起真正生效）稳定停留在牛顿局部二次收敛域内。DWSIM 报告为两相的进料改按汽化率而非温度固定，并在单元初始化之前先解出其温度。
 
 ---
 
 ## 数值加固与上游缺陷核查
 
-| 模块 | 上游库 / v0.1.0 缺陷 | `dwsim2idaes 0.2.0` 修复与加固 |
+| 模块 | 上游库 / 早期版本缺陷 | `dwsim2idaes` 修复与加固（版本） |
 |---|---|---|
 | **IDAES `ceos_common` (SRK)** | 未化简符号树 `b = -(1 + B - 1*B)` 传入 AMPL C 外部函数 `cubic_root_l/h`，触发 IPOPT 精确 Hessian 段错误/总线错误（`-10`） | `patch_idaes_srk_cubic_roots()` 传入精确代数常量 `b = -1.0`、`d = -A*B`，彻底零崩溃并解锁 `CubicComplementarityVLE` |
 | **IDAES `pressure_sat_comp`** | v0.1.0 对 `dT=True` 采用 `h = 1e-2 K` 数值差分；缺少 `return_log_expression` 导致警告与 `LogBubbleDew` 潜在指数溢出 | 实现全部 25 个方程与 Lee–Kesler 的精确解析导数 `dpsat_dT_value()`（精度 `5.9e-9`）及直接对数表达式 |
 | **IDAES `degrees_of_freedom`** | 逐约束独立遍历并重复展开共享的立方状态方程命名表达式（15 组分流程单次耗时数十秒） | `fast_statistics()` 跨约束共享 `named_expression_cache`，输出严格一致且降至毫秒级 |
-| **IDAES VLE 平滑参数 `eps`** | 默认 `eps = 1 mol/s` 会严重模糊小流量物流的相边界（过热蒸汽出现虚假液相分率） | `set_vle_smoothing(m, rel=1e-4)` 按每股物流流量缩放为 $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$ |
+| **IDAES VLE 平滑参数 `eps`** | 互补形式 VLE 使用固定的流量单位 `eps`，会模糊小流量物流的相边界。**v0.2.0–0.3.0 实际上从未缩放成功**：IDAES 把 `eps` 声明为带*默认值*的 `Param`，Pyomo 对其稀疏存储，遍历 `component_data_objects` 一个也取不到 | **0.3.1**：`set_vle_smoothing(m, rel=1e-4)` 改用 `component_objects` 取参数，按每个状态块设为 $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$；回退时恢复 IDAES 声明的默认值 |
+| **IDAES `SmoothVLE` 温度平滑** | `eps_1 = 0.01 K` 使泡点处的 $`T_{\mathrm{eq}}`$ 落入两相区 5 mK；对近沸点或近纯物流，这几乎就是整个两相区，饱和液体会显示很大的汽化率 | **0.3.1**：Ideal、NRTL、UNIQUAC、Wilson 统一取 `eps_1 = 1e-4 K`、`eps_2 = 5e-6 K`（保持 IDAES 的比例） |
+| **DWSIM `ReactionHeat`** | v0.2.0–0.3.0 将其当作 kJ/kg，并乘以基准反应物的摩尔质量 | **0.3.1**：按 `Reactor_Conversion.vb` 的用法解释为每摩尔基准反应物的 kJ/kmol，再乘 $`\lvert\nu_{\mathrm{base}}\rvert`$ 得到 IDAES 按反应进度计的 `dh_rxn_ref`；已对全部 157 个样例反应逐一核对 |
 | **DWSIM `DLNGAMMA_DT`** | DWSIM 对活度系数过剩焓采用步长 `1e-3 K` 的前向有限差分 | 为 `NRTL`、`UNIQUAC`、`Wilson` 推导并实现 $`O(N_c^2)`$ 精确解析 Gibbs–Helmholtz 表达式 |
 
 ---
@@ -271,7 +275,7 @@ s^E = \frac{h^E - g^E}{T}.
 ## 架构与仓库目录
 
 <div align="center">
-<img src="docs/assets/architecture-pipeline.zh.svg" width="920" alt="dwsim2idaes 0.3.0 六阶段编译与方程导向架构图">
+<img src="docs/assets/architecture-pipeline.zh.svg" width="920" alt="dwsim2idaes 0.3.1 六阶段编译与方程导向架构图">
 </div>
 
 ```mermaid
@@ -333,7 +337,7 @@ flowchart LR
 
 * **暂未映射的单元**：严格逐板精馏塔/吸收塔、动力学/化学平衡/Gibbs 反应器（`PFR`、`CSTR`、`Reactor_Equilibrium`、`Reactor_Gibbs`）、三相分离罐、固体与石油虚拟组分。可用 `--cut-unsupported` 围绕这些单元优化压缩系统或换热网络。
 * **其余物性包**：基团贡献活度模型（`UNIFAC`、`MODFAC`）、`Lee-Kesler-Plöcker`、`IAPWS` 水蒸气表与 `CoolProp` 流体包。
-* **纯物质相变**：在 $`(T, P)`$ 状态变量（`FTPx`）下沸腾/冷凝的纯物质单元存在自由度奇异，当前显式拦截或裁剪；计划引入基于焓的 $`(F, H, P, x)`$ 状态定义以解除该限制。
+* **纯物质相变**：在 $`(T, P)`$ 状态变量（`FTPx`）下沸腾/冷凝的纯物质单元存在自由度奇异，当前显式拦截或裁剪；把纯物质恰好加热或冷却到饱和点的单元会附注说明，因为其相分率（及热负荷）无法确定。计划引入基于焓的 $`(F, H, P, x)`$ 状态定义以解除该限制。
 
 ---
 

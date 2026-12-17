@@ -23,6 +23,13 @@ LOGICAL = {
 # A stream counts as single-phase when the other phase holds less than this molar
 # fraction (flash outlets in DWSIM are saturated only to the flash tolerance).
 PHASE_TOL = 1e-4
+# A feed whose DWSIM vapour fraction lies strictly inside (TWO_PHASE_FEED_VF,
+# 1 - TWO_PHASE_FEED_VF) is fixed by its vapour fraction instead of its
+# temperature: near a bubble or dew point the phase split, and so the enthalpy,
+# is far more sensitive to T than the small bubble-point offset between models.
+# Not when DWSIM found a second liquid or a solid: that vapour fraction is not
+# one a vapour-liquid model can reproduce.
+TWO_PHASE_FEED_VF = 1e-6
 
 
 class ConversionError(Exception):
@@ -62,6 +69,9 @@ class Conversion:
     ignored_units: List[str]
     thermo_packages: Dict[str, dict] = field(default_factory=dict)
     reactions: Dict[str, dict] = field(default_factory=dict)
+    # converted units whose saved DWSIM streams do not close the mass balance:
+    # unit tag -> (mass out - mass in) / max(mass in, mass out)
+    reference_imbalance: Dict[str, float] = field(default_factory=dict)
 
     def summary(self) -> str:
         if len(self.thermo_packages) > 1:
@@ -247,8 +257,13 @@ def _heater(ctx: _Ctx, u: Unit, cooler: bool = False) -> UnitPlan:
                  f"{out.vapor_fraction:.4g}; the outlet temperature is fixed at the DWSIM result instead")
     elif mode == "OutletVaporFraction":
         vf = ctx.f(u, "OutletVaporFraction", out.vapor_fraction)
+        pure = sum(1 for x in out.z.values() if x > 1e-12) == 1
         sp.append(f"rt.fix_outlet_vapor_fraction(u, {_num(vf)})")
-        if vf <= 0.0 or vf >= 1.0:
+        if pure:
+            ctx.note(f"'{u.tag}' brings a pure fluid to saturation (vapour fraction {vf:g}); in the "
+                     "(F, T, P, x) state variables the phase split of a saturated pure fluid is not "
+                     "determined, so this unit's duty and downstream phase fractions may differ from DWSIM")
+        elif vf <= 0.0 or vf >= 1.0:
             ctx.note(f"'{u.tag}' specifies a saturated outlet (vapour fraction {vf:g}); the converted "
                      f"model sets the outlet temperature to the {'dew' if vf >= 1 else 'bubble'} point")
     else:
@@ -621,7 +636,9 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
         rxn_entries[rkey] = {
             "phase": r_phase,
             "stoichiometry": stoich,
-            "dh_rxn_ref": float(r.reaction_heat),
+            # IDAES dh_rxn_ref is per unit of reaction extent (reaction as written);
+            # DWSIM's ReactionHeat is per mole of base reactant consumed.
+            "dh_rxn_ref": float(r.reaction_heat) * abs(float(r.stoichiometry[base])),
         }
         conv_specs.append((rkey, ctx.key_of[base], conv, float(r.stoichiometry[base])))
 
@@ -988,6 +1005,41 @@ def analyze(fs: Flowsheet) -> dict:
     }
 
 
+# DWSIM closes a steady-state unit's mass balance to its flash tolerance; a larger
+# gap in the saved streams means the stored state is not a converged steady state
+# (a dynamic-simulation snapshot, or a file saved before the solver finished).
+REFERENCE_MASS_TOL = 1e-3
+
+
+def _stream_mass_flow(fs: Flowsheet, s: Stream) -> float:
+    if math.isfinite(s.flow_mass):
+        return s.flow_mass
+    mw = sum(x * fs.compounds[n].mw for n, x in s.z.items() if n in fs.compounds)
+    return s.flow_mol * mw / 1000.0
+
+
+def reference_mass_imbalance(fs: Flowsheet, u: Unit) -> Optional[float]:
+    """(mass out - mass in) / max(in, out) of the saved DWSIM streams around ``u``."""
+    def gap(in_ids, out_ids):
+        ins = [fs.streams[i] for i in in_ids if i in fs.streams]
+        outs = [fs.streams[i] for i in out_ids if i in fs.streams]
+        if not ins or not outs:
+            return None
+        m_in = sum(_stream_mass_flow(fs, s) for s in ins)
+        m_out = sum(_stream_mass_flow(fs, s) for s in outs)
+        scale = max(abs(m_in), abs(m_out))
+        if not (math.isfinite(m_in) and math.isfinite(m_out)) or scale <= 0.0:
+            return None
+        return (m_out - m_in) / scale
+
+    if u.kind == "HeatExchanger" and set(u.inlets) == set(u.outlets) == {0, 1}:
+        # the two sides are separate balances (DWSIM connector i in -> connector i out);
+        # a gap on the small side would vanish in the sum over both
+        gaps = [g for g in (gap([u.inlets[i]], [u.outlets[i]]) for i in (0, 1)) if g is not None]
+        return max(gaps, key=abs) if gaps else None
+    return gap(list(u.inlets.values()), list(u.outlets.values()))
+
+
 def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
             translate_controllers: bool = False) -> Conversion:
     """Convert ``fs``; raise :class:`ConversionError` if that is not possible.
@@ -1246,6 +1298,18 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 entry["xl"] = {key_of[n]: v for n, v in liq.z.items() if n in key_of}
             streams["(inside) " + plan.tag] = entry
 
+    imbalance = {}
+    for uid in plans:
+        rel = reference_mass_imbalance(fs, fs.units[uid])
+        if rel is not None and abs(rel) > REFERENCE_MASS_TOL:
+            imbalance[fs.units[uid].tag] = rel
+    if imbalance:
+        worst = max(imbalance, key=lambda k: abs(imbalance[k]))
+        ctx.note(f"the saved DWSIM results do not close the mass balance of {len(imbalance)} unit(s) "
+                 f"(worst: '{worst}', {imbalance[worst]:+.2%}); the file does not hold a converged "
+                 "steady state there (a dynamic-simulation snapshot or an unconverged recycle), so deviations "
+                 "around these units measure the reference, not the conversion")
+
     duties = {p.tag: p.duty for p in plans.values() if p.duty}
     code = _emit(
         ctx, fs, thermo, thermo_packages, list(plans.values()), arcs, feeds, streams,
@@ -1256,6 +1320,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         units=list(plans.values()), notes=ctx.notes,
         cut_units=[u.tag for u in unsupported], ignored_units=[u.tag for u in ignored],
         thermo_packages=thermo_packages, reactions=ctx.reactions,
+        reference_imbalance=imbalance,
     )
 
 
@@ -1428,7 +1493,14 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a(f"                flow_mol={_num(s.flow_mol)}, temperature={_num(s.temperature)}, "
           f"pressure={_num(s.pressure)},")
         x = {key_of[n]: float(f"{v:.12g}") for n, v in s.z.items() if n in key_of}
-        a(f"                mole_frac={x!r})")
+        vf = s.vapor_fraction
+        vle_only = s.liquid2_fraction <= PHASE_TOL and s.solid_fraction <= PHASE_TOL
+        if vle_only and math.isfinite(vf) and TWO_PHASE_FEED_VF < vf < 1.0 - TWO_PHASE_FEED_VF:
+            # two-phase feed: fix DWSIM's phase split, not T (see rt.fix_feed)
+            a(f"                mole_frac={x!r},")
+            a(f"                vapor_fraction={_num(vf)})")
+        else:
+            a(f"                mole_frac={x!r})")
     if closures:
         a("")
         a("    # closed loops without a feed: the circulating amount is not fixed by the")

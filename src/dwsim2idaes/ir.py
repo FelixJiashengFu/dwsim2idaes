@@ -84,7 +84,7 @@ class Reaction:
     phase: str = "Vapor"                         # Vapor, Liquid, Mixture, Overall
     stoichiometry: Dict[str, float] = field(default_factory=dict)  # compound name -> nu_i (<0 reactant, >0 product)
     expression: str = ""                         # conversion % or rate expression
-    reaction_heat: float = 0.0                   # J/mol of base reactant (DWSIM ReactionHeat is kJ/kg or J/mol)
+    reaction_heat: float = 0.0                   # J/mol of base reactant consumed (DWSIM ReactionHeat, kJ/kmol)
 
 
 @dataclass
