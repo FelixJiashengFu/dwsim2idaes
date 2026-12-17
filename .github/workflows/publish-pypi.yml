@@ -1,0 +1,54 @@
+name: Publish verified release to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Existing GitHub release version without v (e.g. 0.3.0)"
+        required: true
+        type: string
+      manifest_sha256:
+        description: "SHA-256 of the reviewed SHA256SUMS release asset"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pypi-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/dwsim2idaes/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download and verify the two release distributions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          wheel="dwsim2idaes-$VERSION-py3-none-any.whl"
+          source="dwsim2idaes-$VERSION.tar.gz"
+          mkdir dist
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$wheel" --pattern "$source" --pattern SHA256SUMS
+          printf '%s  SHA256SUMS\n' "$EXPECTED" | sha256sum -c -
+          sha256sum "$wheel" "$source" | diff -u SHA256SUMS -
+          mv "$wheel" "$source" dist/
+      - name: Publish the verified assets via PyPI Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true

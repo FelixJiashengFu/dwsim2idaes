@@ -1,0 +1,5 @@
+include README.md README.zh-CN.md
+include docs/PYPI.md docs/STUDIES.md docs/validation-v0.3.jsonl
+recursive-include examples *.py *.dwxmz *.json *.csv
+recursive-include tests *.py
+global-exclude ._* .DS_Store

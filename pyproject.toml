@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dwsim2idaes"
 version = "0.3.0"
 description = "Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo models with cubic & activity-coefficient thermodynamics, EO sensitivity & optimization"
-readme = "README.md"
+readme = "docs/PYPI.md"
 requires-python = ">=3.10"
-license = { text = "BSD-3-Clause" }
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 authors = [{ name = "dwsim2idaes contributors" }]
 keywords = [
   "DWSIM", "IDAES", "Pyomo", "IPOPT", "process simulation",
@@ -26,6 +27,9 @@ dev = ["pytest"]
 
 [project.urls]
 Homepage = "https://github.com/FelixJiashengFu/dwsim2idaes"
+Documentation = "https://github.com/FelixJiashengFu/dwsim2idaes/blob/main/docs/STUDIES.md"
+Issues = "https://github.com/FelixJiashengFu/dwsim2idaes/issues"
+Changelog = "https://github.com/FelixJiashengFu/dwsim2idaes/releases"
 
 [project.scripts]
 dwsim2idaes = "dwsim2idaes.cli:main"
