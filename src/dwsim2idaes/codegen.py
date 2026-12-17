@@ -69,7 +69,8 @@ class Conversion:
             pkg_str = f"property models [{models}]"
         else:
             pkg_str = f"property model {self.thermo['model']}"
-        lines = [f"{len(self.units)} unit operations, {len(self.streams)} material streams, "
+        n_streams = sum(bool(s.get("ports")) for s in self.streams.values())
+        lines = [f"{len(self.units)} unit operations, {n_streams} material streams, "
                  f"{len(self.thermo['components'])} compounds, {pkg_str}"]
         for u in self.units:
             lines.append(f"  {u.tag:<24} {u.kind:<20} -> {u.idaes}")
@@ -911,7 +912,7 @@ def _translate_controllers(ctx: _Ctx, ignored: List[Unit], plans: Dict[str, Unit
             val = ctx.f(u, "AdjustValue")
             ref_flag = ctx.s(u, "Referenced", "false").lower() == "true"
             ref = _resolve_controller_var(u.params.get("ReferencedObjectData"), ctx.fs, plans, stream_ports) if ref_flag else None
-            if manip and ctrl and math.isfinite(val):
+            if manip and ctrl and math.isfinite(val) and (not ref_flag or ref):
                 if ref_flag and ref:
                     lines.append(
                         f"rt.apply_adjust(m, {manip!r}, {ctrl!r}, 0.0, ref_path={ref!r}, offset={_num(val)})  # Adjust {u.tag!r}"
@@ -1094,50 +1095,46 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 "state of a boiling pure fluid, and the enthalpy-based state definition this needs is "
                 "not implemented yet"])
 
-    # Deduplicate identical packages; preserve distinct packages as separate blocks
-    unique_kinds = list(dict.fromkeys(fs.packages[i].kind for i in pk_ids))
-    thermo_packages: Dict[str, dict] = {}
-    pkg_key_of: Dict[str, str] = {}
-    if len(unique_kinds) == 1:
-        pkg = fs.packages[pk_ids[0]]
-        if len(pk_ids) > 1:
-            early_notes.append(f"{len(pk_ids)} property package instances of type {pkg.kind} are merged into one")
+    # Compare actual translated data, not just the EOS family. Two PR
+    # packages may legitimately carry different binary parameters.
+    specs: Dict[str, dict] = {}
+    aliases: Dict[str, str] = {}
+    for pid in pk_ids:
         try:
-            thermo = thermo_spec(fs, pkg, present)
+            spec = thermo_spec(fs, fs.packages[pid], present)
         except ThermoError as e:
             raise ConversionError([str(e)]) from e
-        for n in thermo.pop("notes"):
-            early_notes.append(n)
-        for pid in pk_ids:
-            pkg_key_of[pid] = ""
-        default_pkg_key = ""
-        thermo_packages["default"] = thermo
+        early_notes.extend(spec.pop("notes"))
+        original = next((k for k, v in specs.items() if v == spec), None)
+        if original is None:
+            specs[pid] = spec
+        aliases[pid] = original if original is not None else pid
+
+    thermo_packages: Dict[str, dict] = {}
+    pkg_key_of: Dict[str, str] = {}
+    if len(specs) == 1:
+        thermo_packages["default"] = specs[pk_ids[0]]
+        pkg_key_of = dict.fromkeys(pk_ids, "")
     else:
-        used_pkeys: set = set()
-        for pid in pk_ids:
+        for pid, spec in specs.items():
             pkg = fs.packages[pid]
-            try:
-                ts = thermo_spec(fs, pkg, present)
-            except ThermoError as e:
-                raise ConversionError([str(e)]) from e
-            for n in ts.pop("notes"):
-                early_notes.append(n)
-            base_k = sanitize(pkg.tag or pkg.kind).lower()
-            pk = base_k
-            idx = 2
-            while pk in used_pkeys:
-                pk = f"{base_k}_{idx}"
-                idx += 1
-            used_pkeys.add(pk)
-            thermo_packages[pk] = ts
-            pkg_key_of[pid] = pk
-        default_pkg_key = pkg_key_of[pk_ids[0]]
-        thermo = thermo_packages[default_pkg_key]
-        pkg_desc = ", ".join(f"{k}={v['model']}" for k, v in thermo_packages.items())
-        early_notes.append(
-            f"multi-package flowsheet: built {len(thermo_packages)} independent property packages "
-            f"({pkg_desc})"
-        )
+            base = sanitize(pkg.tag or pkg.kind).lower()
+            key = base
+            suffix = 2
+            # _liq and _vap are reserved for phase-specific block names.
+            while key in thermo_packages or key.endswith(("_liq", "_vap")):
+                key = f"{base}_{suffix}"
+                suffix += 1
+            thermo_packages[key] = spec
+            pkg_key_of[pid] = key
+        for pid, original in aliases.items():
+            pkg_key_of[pid] = pkg_key_of[original]
+        names = ", ".join(f"{k}={v['model']}" for k, v in thermo_packages.items())
+        early_notes.append(f"multi-package flowsheet: built {len(specs)} independent property packages ({names})")
+    if len(specs) < len(pk_ids):
+        early_notes.append(f"{len(pk_ids)} package instances share {len(specs)} distinct translated parameter sets")
+    default_pkg_key = pkg_key_of[pk_ids[0]]
+    thermo = specs[pk_ids[0]]
 
     key_of = {n: fs.compounds[n].key for n in present}
     ctx = _Ctx(fs, phases, pkg_key_of=pkg_key_of, default_pkg_key=default_pkg_key, key_of=key_of)
@@ -1335,7 +1332,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     multi_pkg = len(thermo_packages) > 1
     L: List[str] = []
     a = L.append
-    a('"""IDAES model of the DWSIM flowsheet %r.' % fs.source_file)
+    a('IDAES model of the DWSIM flowsheet %r.' % fs.source_file)
     a("")
     a(f"Generated by dwsim2idaes {__version__}. Units are SI (K, Pa, mol/s, W).")
     a("Run this file to build, initialise and solve the model and to compare the")
@@ -1346,8 +1343,12 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("Conversion notes:")
         for n in ctx.notes:
             a("  * " + n)
-    a('"""')
+    # Keep filenames and notes as data even for multiline, quoted tags.
+    doc = "\n".join(L) + "\n"
+    escaped = doc.replace("\\", "\\\\").replace('"', '\\"')
+    L[:] = ['"""' + escaped + '"""']
     a("import logging")
+    a("from math import inf, nan")
     a("")
     a("import pyomo.environ as pyo")
     a("from pyomo.network import Arc")

@@ -2,10 +2,9 @@
 
 Once a DWSIM flowsheet is converted to an IDAES/Pyomo model, the full equation
 system is exposed to IPOPT.  This module provides high-level helpers for the
-three core equation-oriented engineering workflows:
+core equation-oriented engineering workflows:
 
-1. :func:`parametric_sweep` — warm-started continuation sweep across an
-   operating or design variable.
+1. :func:`parametric_sweep` and :func:`grid_sweep` for one or more design variables.
 2. :func:`sensitivity_analysis` — local physical sensitivity Jacobian
    ``d(output)/d(input)`` and dimensionless elasticity ``(u/y)(dy/du)``.
 3. :func:`optimize_flowsheet` — simultaneous nonlinear optimization with
@@ -13,6 +12,8 @@ three core equation-oriented engineering workflows:
 """
 from __future__ import annotations
 
+import csv
+import itertools
 import math
 import re
 import time
@@ -56,7 +57,7 @@ def _resolve_target(m, target: Union[str, Any]):
 
 
 def _eval_output(m, spec: Union[str, Callable, Any]) -> float:
-    if callable(spec):
+    if callable(spec) and not hasattr(spec, "is_numeric_type"):
         val = spec(m)
     else:
         val = _resolve_target(m, spec)
@@ -108,38 +109,111 @@ def parametric_sweep(
     """
     v = _resolve_target(m, var)
     name = input_name or (var if isinstance(var, str) else v.name)
-    snapshot = rt._snapshot(m) if restore else None
-    out_names = list(outputs.keys())
-    rows: List[Dict[str, Any]] = []
-    kw = dict(solve_kwargs or {})
+    rows = _sweep_points(m, {name: v}, ((float(x),) for x in values), outputs, restore, solve_kwargs)
+    for row in rows:
+        row["input"] = row.pop("inputs")[name]
+    return SweepResult(input_name=name, output_names=list(outputs), rows=rows)
+
+
+def _sweep_points(m, variables, points, outputs, restore, solve_kwargs):
+    initial = rt._snapshot(m) if restore else None
+    rows = []
     try:
-        for val in values:
-            t0 = time.time()
-            v.fix(float(val))
-            last_snap = rt._snapshot(m)
+        for point in points:
+            before = rt._snapshot(m)
+            start = time.perf_counter()
+            for v, value in zip(variables.values(), point):
+                v.fix(value)
             try:
-                res = rt.solve(m, **kw)
+                res = rt.solve(m, **(solve_kwargs or {}))
                 ok = rt._ok(res)
                 status = str(res.solver.termination_condition)
             except Exception as err:
-                ok = False
-                status = f"error: {str(err)[:60]}"
-            if ok:
-                outs = {k: _eval_output(m, spec) for k, spec in outputs.items()}
-            else:
-                rt._restore(last_snap)
-                outs = {k: float("nan") for k in out_names}
-            rows.append({
-                "input": float(val),
-                "optimal": ok,
-                "status": status,
-                "seconds": time.time() - t0,
-                "outputs": outs,
-            })
+                ok, status = False, f"error: {str(err)[:120]}"
+            if not ok:
+                rt._restore(before)
+            values = {k: _eval_output(m, spec) if ok else float("nan") for k, spec in outputs.items()}
+            rows.append(dict(inputs=dict(zip(variables, point)), optimal=ok, status=status,
+                             seconds=time.perf_counter() - start, outputs=values))
     finally:
-        if restore and snapshot is not None:
-            rt._restore(snapshot)
-    return SweepResult(input_name=name, output_names=out_names, rows=rows)
+        if initial is not None:
+            rt._restore(initial)
+    return rows
+
+
+@dataclass
+class GridResult:
+    """Cartesian design points in input order, including unsuccessful solves."""
+    input_names: List[str]
+    output_names: List[str]
+    rows: List[dict]
+
+    @property
+    def n_optimal(self):
+        return sum(row["optimal"] for row in self.rows)
+
+    def to_html(self):
+        """Offline heatmap of the last two axes with selectors for additional axes."""
+        import json
+        from importlib.resources import files
+        from string import Template
+        from . import __version__
+
+        data = {"input_names": self.input_names, "output_names": self.output_names, "rows": []}
+        for row in self.rows:
+            outputs = {k: v if math.isfinite(v) else None for k, v in row["outputs"].items()}
+            data["rows"].append(dict(row, outputs=outputs))
+        template = Template(files("dwsim2idaes").joinpath("grid.html").read_text(encoding="utf-8"))
+        payload = json.dumps(data, allow_nan=False).replace("<", "\\u003c")
+        return template.substitute(version=__version__, study=payload)
+
+    def to_csv(self, path):
+        """One row per attempted point. Failed outputs are empty."""
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(self.input_names + self.output_names + ["optimal", "status", "seconds"])
+            for row in self.rows:
+                values = [*row["inputs"].values(), *row["outputs"].values()]
+                writer.writerow([x if math.isfinite(x) else "" for x in values] +
+                                [row["optimal"], row["status"], row["seconds"]])
+
+
+def grid_sweep(m, axes, outputs, *, restore=True, solve_kwargs=None):
+    """Sweep a Cartesian grid of fixed specifications with the last axis varying fastest.
+
+    Each axis maps a label to (variable or flowsheet path, finite values).
+    The caller supplies a solved model. Failed points never seed later solves.
+    """
+    if not axes or not outputs:
+        raise ValueError("specify at least one axis and one output")
+    names = [*axes, *outputs, "optimal", "status", "seconds"]
+    if len(set(names)) != len(names) or any(not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", n) for n in names):
+        raise ValueError("use distinct identifier labels excluding optimal, status and seconds")
+    variables, ranges = {}, []
+    for name, (target, values) in axes.items():
+        var = _resolve_target(m, target)
+        if not getattr(var, "is_variable_type", lambda: False)() or not var.fixed:
+            raise ValueError(f"{name} must refer to a fixed scalar variable")
+        if any(var is v for v in variables.values()):
+            raise ValueError(f"duplicate variable for {name}")
+        if isinstance(values, (str, bytes)):
+            raise ValueError(f"{name} needs a sequence of numbers")
+        points = tuple(float(x) for x in values)
+        if len(set(points)) != len(points):
+            raise ValueError(f"{name} values must be unique")
+        if not points or not all(math.isfinite(x) and x in var.domain
+                                 and (var.lb is None or x >= var.lb)
+                                 and (var.ub is None or x <= var.ub) for x in points):
+            raise ValueError(f"{name} needs nonempty, finite values inside variable bounds")
+        variables[name] = var
+        ranges.append(points)
+    for target in outputs.values():
+        if isinstance(target, str):
+            obj = _resolve_target(m, target)
+            if not getattr(obj, "is_numeric_type", lambda: False)():
+                raise ValueError(f"{target} must resolve to a scalar numeric output")
+    rows = _sweep_points(m, variables, itertools.product(*ranges), outputs, restore, solve_kwargs)
+    return GridResult(list(axes), list(outputs), rows)
 
 
 @dataclass
@@ -303,7 +377,7 @@ def optimize_flowsheet(
     opt_blk = pyo.Block()
     m.fs.dwsim2idaes_opt = opt_blk
 
-    obj_expr = objective(m) if callable(objective) else objective
+    obj_expr = objective(m) if callable(objective) and not hasattr(objective, "is_numeric_type") else objective
     baseline_obj = float(pyo.value(obj_expr))
     base_dec: Dict[str, float] = {}
     resolved_dec: Dict[str, Any] = {}
@@ -320,7 +394,7 @@ def optimize_flowsheet(
 
     opt_blk.obj = pyo.Objective(expr=obj_expr, sense=pyo_sense)
     for cname, cspec in (constraints or {}).items():
-        cexpr = cspec(m) if callable(cspec) else cspec
+        cexpr = cspec(m) if callable(cspec) and not hasattr(cspec, "is_expression_type") else cspec
         setattr(opt_blk, cname, pyo.Constraint(expr=cexpr))
 
     dof = rt.dof(m)

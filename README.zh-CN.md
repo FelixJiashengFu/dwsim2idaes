@@ -4,6 +4,8 @@
 
 <h1>dwsim2idaes</h1>
 
+<b>v0.3.0</b> · 多变量工况扫描 · 批量验证 · 误差验收
+
 <p><b>将 DWSIM 化工流程文件（<code>.dwxmz</code> / <code>.dwxml</code>）自动编译为方程导向的 IDAES / Pyomo 模型</b><br>
 15 类单元操作 · 7 种立方与活度系数热力学模型 · 多物性包联立流程 · 免撕裂 IPOPT 热启动 · 方程导向灵敏度与非线性优化</p>
 
@@ -11,7 +13,7 @@
   <a href="#支持范围与物性包矩阵"><img alt="15 类单元操作" src="https://img.shields.io/badge/%E5%8D%95%E5%85%83%E6%A8%A1%E5%9E%8B-15%20%E7%B1%BB-0284c7?style=flat-square"></a>
   <a href="#支持范围与物性包矩阵"><img alt="7 种热力学物性模型" src="https://img.shields.io/badge/%E7%89%A9%E6%80%A7%E6%A8%A1%E5%9E%8B-7%20%E7%A7%8D%20(PR%20%C2%B7%20SRK%20%C2%B7%20NRTL%20%C2%B7%20UNIQUAC)-ea580c?style=flat-square"></a>
   <a href="#验证全景175-组-dwsim-官方样例"><img alt="175 组 DWSIM 官方样例" src="https://img.shields.io/badge/DWSIM%20%E6%A0%B7%E4%BE%8B-175%20%E7%BB%84%E6%A0%B8%E6%9F%A5-0d9488?style=flat-square"></a>
-  <a href="#测试校验与开源许可"><img alt="42 项 Pytest 与 IPOPT 测试" src="https://img.shields.io/badge/Pytest%20%2B%20IPOPT-42%20%E9%A1%B9%E9%80%9A%E8%BF%87-15803d?style=flat-square"></a>
+  <a href="#测试校验与开源许可"><img alt="Pytest 与 IPOPT 实测" src="https://img.shields.io/badge/Pytest%20%2B%20IPOPT-live%20solves-15803d?style=flat-square"></a>
   <a href="scripts/verify_math.py"><img alt="23 项第一性原理校验" src="https://img.shields.io/badge/%E6%95%B0%E7%90%86%E6%A0%A1%E9%AA%8C-23%20%2F%2023-7c3aed?style=flat-square"></a>
   <img alt="Python 3.10+ IDAES 2.8+" src="https://img.shields.io/badge/Python-3.10%2B%20%C2%B7%20IDAES%202.8%2B-2563eb?style=flat-square">
   <a href=".github/workflows/ci.yml"><img alt="CI 覆盖 IPOPT、数理与公式校验" src="https://img.shields.io/badge/CI-IPOPT%20%2B%20%E6%95%B0%E7%90%86%20%2B%20%E5%85%AC%E5%BC%8F%E6%A0%A1%E9%AA%8C-0f766e?style=flat-square"></a>
@@ -32,9 +34,17 @@
   <a href="#测试校验与开源许可">测试与许可</a>
 </p>
 
+<a href="examples/cooler_grid.html"><img src="docs/assets/operating-map.png" width="920" alt="5 个进料压力和 9 个冷却器出口温度下，闪蒸气相甲烷摩尔分数的实测热图"></a>
+
+**45 个工况均收敛，16 个达到 95% 的气相甲烷摩尔分数。** 下载 [交互热图](examples/cooler_grid.html) 后在浏览器打开，切换纯度、液相流量和热负荷。也可以直接取用 [扫描配置](examples/cooler_grid.json) 和 [原始 CSV](examples/cooler_grid.csv)。
+
+<details><summary>查看早期验证与优化示例</summary>
+
 <img src="docs/assets/hero-preview.zh.svg" width="900" alt="dwsim2idaes 总览：左侧为旗舰算例对拍精度，右侧为一键验证与 IPOPT 联立优化接口及核心数理加固卡片">
 
 <sub>左图：来自 <a href="docs/validation.jsonl"><code>docs/validation.jsonl</code></a>（175 组官方样例）及 v0.2.0 实测 IPOPT 求解的旗舰精度；右图：CLI / Python 联立优化入口与经 <a href="scripts/verify_math.py"><code>scripts/verify_math.py</code></a> 验证的第一性原理核。</sub>
+
+</details>
 
 </div>
 
@@ -49,7 +59,7 @@
 <table>
   <tr>
     <td align="center" width="25%"><h3>15 单元 · 7 物性</h3><sub>PR · PR-78 · SRK · Ideal<br>NRTL · UNIQUAC · Wilson</sub></td>
-    <td align="center" width="25%"><h3>0.01% ΔF · 0.04% W</h3><sub>Cavett 嵌套循环（12 单元 15 组分）<br>零裁剪完整转换验证</sub></td>
+    <td align="center" width="25%"><h3>98 个可生成模型</h3><sub>175 个上游样例<br>12 个无需裁剪，86 个部分转换</sub></td>
     <td align="center" width="25%"><h3>1.15 × 10⁻¹⁶</h3><sub>10 点高斯–勒让德熵积分<br><code>u = ln(T/Tref)</code> 对照 <code>scipy.quad</code></sub></td>
     <td align="center" width="25%"><h3>0 段错误 (SRK)</h3><sub>定位并根治上游 IDAES/ASL<br>立方根精确 Hessian 崩溃</sub></td>
   </tr>
@@ -57,7 +67,7 @@
 
 | 使用场景 | 入口路径 | 核心能力 |
 |---|---|---|
-| **一键转换、求解并生成可视化报告** | `dwsim2idaes validate plant.dwxmz --html report.html` | 生成可读 IDAES 脚本 + IPOPT 求解 + 流股/热负荷对拍 + 离线 HTML 报告 |
+| **一键转换、求解并生成可视化报告** | `dwsim2idaes validate plant.dwxmz --html report.html` | IPOPT 求解 + 流股/热负荷对拍 + 离线 HTML 报告 |
 | **绕开精馏塔/自定义块转换外围流程** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | 干净切掉未支持单元，其出口物流自动固定为 DWSIM 收敛进料 |
 | **开展参数扫描、灵敏度与联立优化** | `parametric_sweep`、`sensitivity_analysis`、`optimize_flowsheet` | 热启动延续扫描、物理/无量纲弹性雅可比与 IPOPT 约束优化 |
 | **查看、对比或导出流程图与 IR** | `dwsim2idaes inspect` / `graph` / `ir` / `diff` / `survey` | Mermaid / Graphviz DOT 工艺图、SI JSON IR、双流程对比、批量扫描 |
@@ -73,10 +83,12 @@
 
 ## 快速安装与使用
 
-需要 **Python ≥ 3.10** 与 **IDAES ≥ 2.8**（已在 IDAES 2.13 / Pyomo 6.11 上完整实测）。**无需**安装 DWSIM。
+需要 **Python ≥ 3.10** 与 **IDAES ≥ 2.8**（已在 IDAES 2.14 / Pyomo 6.11 上完整实测）。**无需**安装 DWSIM。
 
 ```bash
-pip install git+https://github.com/FelixJiashengFu/dwsim2idaes
+git clone https://github.com/FelixJiashengFu/dwsim2idaes.git
+cd dwsim2idaes
+python -m pip install -e .
 idaes get-extensions              # 安装 IPOPT 及 IDAES 编译库
 ```
 
@@ -95,14 +107,36 @@ dwsim2idaes survey   dwsim_samples/ --cut-unsupported                   # 批量
 ```
 
 ```text
-$ dwsim2idaes validate "Cavett's Problem.dwxmz"
-12 unit operations, 24 material streams, 15 compounds, property model PR
+$ dwsim2idaes validate examples/cooler_flash.dwxmz --limit temperature=1
+2 unit operations, 4 material streams, 2 compounds, property model PR
 ...
-solver status: optimal (35.8 s)
-19 calculated streams compared: max |dT| = 0.966 K (0.31%), max |dP| = 0.00%,
-max |dF| = 0.01%, max |d vapour fraction| = 0.006, max |dx| = 3.1e-05
-COMP-001  work_mechanical   7.29781e+06   7.30077e+06    0.04%
+PASS temperature · 1.1369e-13 at VAP (limit 1 K)
 ```
+
+---
+
+## 扫描工况与批量验收
+
+在仓库根目录运行。第一条命令使用 [JSON 配置](examples/cooler_grid.json) 枚举所有温度与压力组合。第二条命令对整个示例目录做独立求解，输出可搜索的离线报告、CSV 汇总与逐流股 JSON。
+
+```bash
+dwsim2idaes sweep examples/cooler_flash.dwxmz examples/cooler_grid.json \
+  --html map.html --csv points.csv
+
+dwsim2idaes batch examples --jobs 2 --timeout 300 \
+  --limit temperature=1 --limit flow=0.01 \
+  --html report.html --csv cases.csv --json > cases.json
+```
+
+**如何解读示例**　在气相甲烷摩尔分数至少为 95% 的 16 个采样点中，进料压力 2.25 MPa、出口温度 225 K 所需的冷却负荷最低，约 106.33 kW。这个比较只计冷却负荷，未计加压功，也没有搜索网格之间的点。
+
+第二条命令预期返回 `1`。三个流程都收敛，但 `gas_network` 的 H 出口计算温度为 292.11 K，与文件里的 330 K 相差 37.89 K。[该测试文件](tests/fixture.py) 使用粗略初值来检查守恒和设备规格。打开 [离线报告](examples/validation.html) 可以看到超限流股。省略 `--limit` 时只检查是否收敛。
+
+![批量验证的实际界面，三个流程收敛，两个通过误差检查](docs/assets/batch-validation.png)
+
+`validate` 和 `batch` 可重复传入 `--limit`。温度 `temperature` 用 K，热负荷或功率 `duty` 用 W，压力 `pressure` 除以本流股参考压力，流量 `flow` 除以全流程最大参考摩尔流量。`vapor` 和 `composition` 分别检查汽相分率和组分摩尔分数的绝对偏差。比例均用小数。缺少指定指标的数据时验收失败。进料不计入误差，微量出口仍检查流量。
+
+Python 也可用 `validation.assess(temperature=1, flow=0.01)` 和 `grid_sweep`。扫描只接受已固定且在边界内的输入，求解失败的点留空。默认在结束后还原模型。详见 [扫描与验收说明](docs/STUDIES.md)。
 
 ---
 
@@ -149,13 +183,20 @@ print(opt.format())
 
 ## 验证全景（175 组 DWSIM 官方样例）
 
+**v0.3.0 实测**　对上游 175 个样例重新检查，98 个可生成模型，其中 12 个无需切除单元，86 个只转换受支持部分。62 个达到最优收敛（7 个无切除，55 个部分转换），其中 48 个在非微量计算流股上满足温差不超过 1 K、流量偏差不超过参考峰值的 1%。9 个超过 120 秒时限。[逐项结果](docs/validation-v0.3.md) · [原始记录](docs/validation-v0.3.jsonl)
+
+Cavett 循环流程在本轮超时，单独放宽到 300 秒后仍达到迭代上限。下表中该例的收敛数据来自早期记录。
+
+### 历史基线与早期示例
+
+
 <div align="center">
-<img src="docs/assets/validation-panorama.zh.svg" width="920" alt="175 组 DWSIM 官方样例全量核查全景与 v0.2.0 突破点：左侧为分类统计并高亮 v0.2.0 新攻克的 51 个文件，右侧为 41 组最优收敛算例的温差与流量偏差散点图">
+<img src="docs/assets/validation-panorama.zh.svg" width="920" alt="175 组 DWSIM 官方样例全量核查全景与 v0.2.0 突破点：左侧为分类统计并高亮 v0.2.0 针对的 51 个文件，右侧为 41 组最优收敛算例的温差与流量偏差散点图">
 </div>
 
 在 v0.1.0 基线核查中，DWSIM 官方仓库全部 **175 个样例流程**均无错读取（完整报告见 [`docs/validation.md`](docs/validation.md)，原始日志见 [`docs/validation.jsonl`](docs/validation.jsonl)，可通过 [`validation/run_samples.py`](validation/run_samples.py) 复现）。配合 `--cut-unsupported`，基线共转换 **60** 个样例（其中 **6** 个零裁剪完整转换），**41** 个 IPOPT 最优收敛，**22** 个在全部物流与单元上同时满足温差 ≤ `1 K`、流量偏差 ≤ `1%`、热负荷偏差 ≤ `1%`。
 
-v0.2.0 精准攻克了基线日志中最集中的 **51 个阻塞文件**：新增 **NRTL**（`17` 个）、**UNIQUAC**（`11` 个）、**多物性包流程**（`20` 个）并彻底修复 **SRK 段错误**（`3` 个），同时新增 `Wilson`、`PengRobinson1978`、`ChEDL Thermo`/`CoolProp` 热容、Pitzer 汽化热后备以及 5 类新单元操作。
+v0.2.0 针对基线中的 **51 个文件**加入了相关功能，这个数量只代表当时的开发目标：新增 **NRTL**（`17` 个）、**UNIQUAC**（`11` 个）、**多物性包流程**（`20` 个）并彻底修复 **SRK 段错误**（`3` 个），同时新增 `Wilson`、`PengRobinson1978`、`ChEDL Thermo`/`CoolProp` 热容、Pitzer 汽化热后备以及 5 类新单元操作。
 
 | 代表算例 | 模式 | 单元 / 裁剪 | 物性模型 | 状态 | 最大 $`\lvert\Delta T\rvert`$ (K) | 最大 $`\lvert\Delta F\rvert`$ | 最大 $`\lvert\Delta \beta\rvert`$ | 最大热负荷偏差 |
 |---|---|---:|---|---|---:|---:|---:|---:|
@@ -230,7 +271,7 @@ s^E = \frac{h^E - g^E}{T}.
 ## 架构与仓库目录
 
 <div align="center">
-<img src="docs/assets/architecture-pipeline.zh.svg" width="920" alt="dwsim2idaes 0.2.0 六阶段编译与方程导向架构图">
+<img src="docs/assets/architecture-pipeline.zh.svg" width="920" alt="dwsim2idaes 0.3.0 六阶段编译与方程导向架构图">
 </div>
 
 ```mermaid
@@ -250,7 +291,7 @@ flowchart LR
 | [`src/dwsim2idaes/thermo.py`](src/dwsim2idaes/thermo.py) | `DwsimPure`、`DwsimCubicPR78`、SRK 崩溃修复、`DwsimNRTL`/`DwsimUNIQUAC`/`DwsimWilson`、`build_reaction_config` |
 | [`src/dwsim2idaes/codegen.py`](src/dwsim2idaes/codegen.py) | 15 类单元处理器、按单元相态裁剪、多物性包代码生成、无进料闭环闭合、`Adjust`/`Spec` 翻译 |
 | [`src/dwsim2idaes/runtime.py`](src/dwsim2idaes/runtime.py) · [`api.py`](src/dwsim2idaes/api.py) | 免撕裂独立初始化、`WARM_START` IPOPT 调度器、高速 DOF 统计、逐股/热负荷对拍 |
-| [`src/dwsim2idaes/analysis.py`](src/dwsim2idaes/analysis.py) · [`graph.py`](src/dwsim2idaes/graph.py) · [`cli.py`](src/dwsim2idaes/cli.py) | `parametric_sweep`、`sensitivity_analysis`、`optimize_flowsheet`、Mermaid/DOT/HTML 报告、7 个 CLI 子命令 |
+| [`src/dwsim2idaes/analysis.py`](src/dwsim2idaes/analysis.py) · [`graph.py`](src/dwsim2idaes/graph.py) · [`cli.py`](src/dwsim2idaes/cli.py) | `parametric_sweep`、`sensitivity_analysis`、`optimize_flowsheet`、Mermaid/DOT/HTML 报告、9 个 CLI 子命令 |
 | [`examples/`](examples/) | `cooler_flash`、`gas_network`、`ethanol_water_nrtl` 及 [`optimize_cooler_flash.py`](examples/optimize_cooler_flash.py) |
 | [`docs/`](docs/) · [`scripts/`](scripts/) · [`validation/`](validation/) | 中英双语 [`MATH_AND_PHYSICS.zh-CN.md`](docs/MATH_AND_PHYSICS.zh-CN.md)、175 样例 [`validation.md`](docs/validation.md)、`gen_charts.py`、`verify_math.py`、`check_math.mjs` |
 
@@ -301,7 +342,7 @@ flowchart LR
 ```bash
 pip install -e ".[dev]" scipy
 idaes get-extensions
-pytest -v                              # 42 项单元测试与真实 IPOPT 联立求解测试（约 9 秒）
+pytest -v                              # 单元测试与真实 IPOPT 联立求解测试
 python scripts/verify_math.py          # 23 项第一性原理数学与热力学断言核验
 python scripts/gen_charts.py           # 重新生成确定性中英双语 SVG 图表
 node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md

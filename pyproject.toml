@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dwsim2idaes"
-version = "0.2.0"
+version = "0.3.0"
 description = "Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo models with cubic & activity-coefficient thermodynamics, EO sensitivity & optimization"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,3 +36,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["solve: tests that build and solve an IDAES model (need ipopt)"]
+
+[tool.setuptools.package-data]
+dwsim2idaes = ["dashboard.html", "grid.html"]

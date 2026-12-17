@@ -1,0 +1,17 @@
+{
+  "axes": {
+    "feed_P_Pa": {
+      "path": "u_COOLER.inlet.pressure",
+      "values": [1500000, 1750000, 2000000, 2250000, 2500000]
+    },
+    "cooler_T_K": {
+      "path": "u_COOLER.outlet.temperature",
+      "values": [210, 215, 220, 225, 230, 235, 240, 245, 250]
+    }
+  },
+  "outputs": {
+    "y_CH4": "u_FLASH.vap_outlet.mole_frac_comp[0, 'Methane']",
+    "liquid_mol_s": "u_FLASH.liq_outlet.flow_mol",
+    "heat_W": "u_COOLER.heat_duty"
+  }
+}

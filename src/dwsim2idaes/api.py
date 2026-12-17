@@ -43,20 +43,29 @@ class Validation:
     summary: dict = field(default_factory=dict)
     model: Optional[object] = None
 
+    def assess(self, **limits) -> dict:
+        """Check absolute deviations. Relative pressure and peak-normalized flow use fractions."""
+        from .quality import assess
+        return assess(self, limits)
+
     def report(self) -> str:
         from . import runtime as rt
         lines = [f"solver status: {self.status} ({self.seconds:.1f} s)"]
         if self.init_failed:
             lines.append("units that kept the DWSIM values as their starting point: "
                          + ", ".join(self.init_failed))
+        if not self.optimal:
+            lines.append("No converged solution. Stream and duty deviations are unavailable.")
+            return "\n".join(lines)
         lines += ["", rt.format_comparison(self.streams)]
         if self.duties:
             lines += ["", rt.format_duties(self.duties)]
         return "\n".join(lines)
 
-    def to_html(self, conversion: Conversion) -> str:
-        from .graph import to_html_report
-        return to_html_report(conversion.flowsheet, conversion=conversion, validation=self)
+    def to_html(self, conversion: Conversion, **limits) -> str:
+        from .batch import case_record
+        from .dashboard import render
+        return render([case_record(conversion.flowsheet.source_file, conversion, self, limits)])
 
 
 def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False,
@@ -74,7 +83,7 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         status, optimal = str(results.solver.termination_condition), rt._ok(results)
     except Exception as err:            # e.g. IPOPT terminated by a signal
         status, optimal = f"solver failed: {str(err)[:120]}", False
-    rows = rt.compare(m, mod.STREAMS)
+    rows = rt.compare(m, mod.STREAMS) if optimal else []
     return Validation(
         status=status,
         optimal=optimal,
@@ -82,7 +91,7 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         init_failed=list(failed),
         seconds=time.time() - t0,
         streams=rows,
-        duties=rt.unit_duties(m, mod.DUTIES),
-        summary=rt.summarize(rows),
+        duties=rt.unit_duties(m, mod.DUTIES) if optimal else [],
+        summary=rt.summarize(rows) if optimal else {},
         model=m if keep_model else None,
     )

@@ -52,7 +52,7 @@ need_ipopt = pytest.mark.skipif(not _has_ipopt(), reason="ipopt is not available
 # 1. Version, metadata, correlations & analytic derivatives
 # ---------------------------------------------------------------------------
 def test_version_and_registries():
-    assert __version__ == "0.2.0"
+    assert __version__ == "0.3.0"
     for pkg in ("PengRobinson", "PengRobinson1978", "SRK", "Raoult", "NRTL", "UNIQUAC", "Wilson"):
         assert pkg in SUPPORTED_PACKAGES
     for u in ("ComponentSeparator", "OrificePlate", "Tank", "Pipe", "Reactor_Conversion"):

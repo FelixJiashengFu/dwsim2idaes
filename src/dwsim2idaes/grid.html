@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operating map · dwsim2idaes</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101d2d;color:#e5eef6;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1140px,94%);margin:28px auto}
+nav,header,.legend,#controls,#details{display:flex;align-items:center;flex-wrap:wrap;gap:16px}
+nav,header{justify-content:space-between}
+nav{border-bottom:1px solid #32465a;padding-bottom:18px}
+b{color:#64e2c4}
+nav strong{font-size:19px}
+h1{font-size:clamp(27px,4vw,42px);margin:0 0 5px;letter-spacing:-1px}
+p{color:#acbed0;margin:0}
+header{padding:30px 0 26px}
+label,small,.legend,nav span{font-size:13px;color:#b6cadb}
+select{display:block;margin:4px 0;font:inherit;font-size:15px;font-weight:600;background:#20354b;color:#f1f7fc;border:1px solid #55758f;border-radius:7px;padding:8px 30px 8px 12px}
+section{padding:20px;background:#172b40;border:1px solid #31485e;border-radius:14px}
+.scroll{overflow:auto}
+table{width:100%;border-spacing:5px;text-align:center;white-space:nowrap}
+th{padding:5px;color:#bbd2e5;font-size:13px;font-weight:500}
+td{padding:0}
+button{background:#2a4055;color:white;width:100%;font:600 14px ui-monospace,Menlo,monospace;border:none;border-radius:5px;padding:19px 9px;cursor:pointer}
+button[aria-pressed=true],button:focus-visible,button:hover{outline:2px solid white;outline-offset:1px}
+.legend{justify-content:flex-end;margin:16px 5px 0}
+#scale{height:9px;width:172px;border-radius:6px;background:linear-gradient(90deg,#254677,#82edd2)}
+#point{margin:22px 0 12px;overflow-wrap:anywhere}
+#details>div{flex:1;min-width:145px;border-left:2px solid #4baca9;padding-left:14px}
+#details strong{display:block;font-size:23px}
+footer{margin-top:24px;color:#adc1d5;font-size:13px}
+@media(max-width:650px){section{padding:10px}button{padding:15px 7px}.legend{gap:9px}#scale{width:100px}}
+</style>
+<main>
+<nav><strong>dwsim<b>2</b>idaes</strong><span>IDAES / IPOPT &nbsp; · &nbsp; v$version</span></nav>
+<header><div><h1>Operating map</h1><p id="summary"></p></div><div id="controls"></div></header>
+<section><p id="axes"></p>
+<div class="scroll"><table aria-label="Response by operating point"></table></div>
+<div class="legend"><span id="min"></span><span id="scale"></span><span id="max"></span></div></section>
+<p id="point" aria-live="polite"></p><div id="details"></div>
+<footer>Choose an output to change the color scale. Select any cell to inspect the full result. A dash marks an unavailable value. Only sampled points are shown.</footer>
+</main>
+<script>
+const study = $study;
+const {rows, input_names:inputs, output_names:outputs} = study;
+const byId = id => document.getElementById(id);
+const make = (parent,tag,text) => {
+  const node = document.createElement(tag);
+  if(text !== undefined) node.textContent=text;
+  parent.append(node);
+  return node;
+};
+const format = (v,d=5) => Number.isFinite(v) ? Number(v.toPrecision(d)).toString() : '—';
+byId('summary').textContent = rows.filter(r=>r.optimal).length+' / '+rows.length+' points converged';
+const x=inputs.at(-1), y=inputs.at(-2);
+byId('axes').textContent = (y ? '↓ '+y+'     ·     ' : '')+'→ '+x;
+function selector(name,values){
+  const label=make(byId('controls'),'label',name);
+  const select=make(label,'select');
+  values.forEach(value=>make(select,'option',value));
+  select.onchange=draw;
+  return select;
+}
+const metric=selector('Output',outputs);
+const distinct=name=>Array.from(new Set(rows.map(r=>r.inputs[name])));
+const slices=inputs.slice(0,-2).map(name=>[name,selector(name,distinct(name))]);
+const cols=distinct(x), lines=y ? distinct(y) : [null];
+let selected;
+function inspect(row,button){
+  selected=row;
+  document.querySelector('button[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+  button.setAttribute('aria-pressed','true');
+  byId('point').textContent=inputs.map(k=>k+' = '+row.inputs[k]).join('   ·   ')+'   /   '+row.status;
+  byId('details').replaceChildren();
+  for (const k of outputs){
+    const box=make(byId('details'),'div');
+    make(box,'small',k);
+    make(box,'strong',format(row.outputs[k],8));
+  }
+}
+function draw(){
+  const key=metric.value, slice=rows.filter(r=>slices.every(([name,el])=>r.inputs[name]===Number(el.value)));
+  const values=slice.map(r=>r.outputs[key]).filter(Number.isFinite);
+  const lo=values.reduce((a,b)=>Math.min(a,b),Infinity), hi=values.reduce((a,b)=>Math.max(a,b),-Infinity);
+  byId('min').textContent=format(lo);
+  byId('max').textContent=format(hi);
+  const table=document.querySelector('table');
+  table.replaceChildren();
+  const header=make(table,'tr');
+  make(header,'th','');
+  cols.forEach(col=>make(header,'th',col));
+  const active=slice.includes(selected) ? selected : slice[Math.floor(slice.length/2)];
+  let i=0;
+  for(const line of lines){
+    const tr=make(table,'tr');
+    make(tr,'th',line ?? '');
+    for(const col of cols){
+      const r=slice[i++], v=r.outputs[key];
+      const btn=make(make(tr,'td'),'button',format(v));
+      btn.title=inputs.map(k=>k+' = '+r.inputs[k]).join(', ')+' / '+r.status;
+      btn.onclick=()=>inspect(r,btn);
+      btn.setAttribute('aria-pressed','false');
+      if(Number.isFinite(v)){
+        const f=hi===lo ? .5 : (v-lo)/(hi-lo);
+        btn.style.background='rgb('+[37+93*f,70+167*f,119+91*f].join(',')+')';
+        btn.style.color=f>.39?'#071d2b':'#ffffff';
+      }
+      if(r===active) inspect(r,btn);
+    }
+  }
+}
+draw();
+</script>
+</html>

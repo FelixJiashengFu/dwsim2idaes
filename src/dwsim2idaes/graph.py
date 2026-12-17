@@ -131,11 +131,14 @@ def to_dot(fs: Flowsheet, conversion: Optional[Conversion] = None) -> str:
 def to_html_report(fs: Flowsheet, conversion: Optional[Conversion] = None,
                    validation=None) -> str:
     """Build a self-contained HTML report for a converted/validated DWSIM flowsheet."""
+    if validation is not None and conversion is not None:
+        return validation.to_html(conversion)
     esc = html.escape
     title = f"dwsim2idaes Report — {fs.source_file or fs.name}"
     n_units = len(conversion.units) if conversion else len(fs.units)
     n_cut = len(conversion.cut_units) if conversion else 0
-    model_name = conversion.thermo["model"] if conversion else ", ".join(p.kind for p in fs.packages.values())
+    model_name = (", ".join(spec["model"] for spec in conversion.thermo_packages.values())
+                  if conversion else ", ".join(p.kind for p in fs.packages.values()))
     status_badge = "Converted"
     status_color = "#0284c7"
     if validation is not None:

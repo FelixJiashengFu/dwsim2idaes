@@ -5,6 +5,7 @@ import io
 import math
 import os
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 from typing import Dict, Optional
 
@@ -83,7 +84,7 @@ def load_xml(path: str) -> ET.Element:
         head = fh.read(4)
     if head[:2] == b"PK":
         with zipfile.ZipFile(path) as z:
-            xmls = [i for i in z.infolist() if i.filename.lower().endswith(".xml")]
+            xmls = [i for i in z.infolist() if i.filename.lower().endswith((".xml", ".dwxml"))]
             if not xmls:
                 raise DwsimReadError("archive contains no XML flowsheet")
             info = max(xmls, key=lambda i: i.file_size)
@@ -361,7 +362,10 @@ def _unit_params(obj: ET.Element) -> dict:
 
 def read_flowsheet(path: str) -> Flowsheet:
     """Parse a DWSIM file into a :class:`Flowsheet`."""
-    root = load_xml(path)
+    try:
+        root = load_xml(path)
+    except (OSError, zipfile.BadZipFile, zlib.error, ET.ParseError, RuntimeError, LookupError, EOFError) as err:
+        raise DwsimReadError(f"invalid XML or archive: {err}") from err
     if root.find("SimulationObjects") is None or root.find("GraphicObjects") is None:
         raise DwsimReadError("not a DWSIM flowsheet (no SimulationObjects/GraphicObjects)")
 

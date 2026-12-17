@@ -10,3 +10,7 @@ venv/
 !examples/*_idaes.py
 scripts/node_modules/
 verify.log
+
+# macOS metadata on external drives
+._*
+.DS_Store

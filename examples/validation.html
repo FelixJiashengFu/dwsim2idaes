@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Validation report · dwsim2idaes</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f8;color:#132d43;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1120px,94%);margin:28px auto}
+nav,.toolbar,header,.stats{display:flex;align-items:center;justify-content:space-between;gap:14px}
+nav{font-weight:700;font-size:18px;margin:0 0 22px}
+nav b{color:#008676}
+nav span:last-child,.label,small,footer{color:#516b7f;font-size:13px;font-weight:450}
+header{padding:28px 38px;background:linear-gradient(115deg,#10283f,#144453);border-radius:16px 16px 0 0;color:#fff}
+header p{margin:0;color:#badbe0}
+h1{font-size:clamp(24px,4vw,38px);letter-spacing:-1px;margin:0 0 4px}
+.ring{background:conic-gradient(#76e5c0 67%,#ffffff22 0);padding:7px;border-radius:50%}
+.ring b{display:grid;place-items:center;width:80px;height:80px;border-radius:50%;background:#144151;font-size:22px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);background:white;padding:22px 32px;border-radius:0 0 16px 16px}
+.stats div{border-left:3px solid #336aa0;padding-left:16px}
+.stats div:nth-child(2){border-color:#008676}
+.stats div:nth-child(3){border-color:#df9232}
+.stats div:nth-child(4){border-color:#ca5164}
+strong{display:block;font-size:26px;line-height:1.25}
+.toolbar{margin:24px 0 14px;flex-wrap:wrap}
+h2{font-size:20px;margin:0 auto 0 0}
+input,select{border:1px solid #bdcdd9;border-radius:8px;background:#fff;padding:9px 12px;font:inherit;color:inherit;max-width:100%}
+.line{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,12%) 95px 18px;gap:12px;align-items:center;text-align:right;padding:14px 22px}
+.line>span:first-child,td:first-child,th:first-child{text-align:left}
+.line.label{padding-block:6px;font-weight:600}
+.case{background:#fff;border:1px solid #d7e1ea;border-radius:12px;margin-bottom:10px;overflow:hidden}
+summary{cursor:pointer;color:#134e63}
+summary:hover{background:#f5fcfd}
+summary.line{list-style:none}
+summary.line::-webkit-details-marker{display:none}
+.file{font-weight:650;overflow-wrap:anywhere;font-size:16px}
+small{display:block}
+.metric,td{font-family:ui-monospace,Menlo,monospace;font-size:14px}
+.pill{justify-self:end;letter-spacing:.8px;font-size:11px;font-weight:750;padding:4px 10px;border-radius:6px}
+.pass{background:#d6f6ed;color:#086550}
+.review{background:#ffeed3;color:#874300}
+.error{background:#ffe3e7;color:#9b203a}
+.chev{font-size:21px}
+.case[open] .chev{transform:rotate(45deg);text-align:center}
+.body{background:#fbfdff;border-top:1px solid #dce5ee;padding:12px 22px 22px;overflow-wrap:anywhere}
+.path,li,.check{color:#45637a;font-size:13px;margin:5px 0}
+h3{font-size:15px;margin:20px 0 8px}
+.scroll,pre{overflow:auto;margin-bottom:14px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right}
+th,td{padding:8px;border-bottom:1px solid #e1e9f1;font-size:12px}
+th{background:#eaf1f7;color:#405d75}
+tr:hover{background:#e3f6f3}
+pre{color:#21475f;background:#eef4fa;padding:12px;white-space:pre-wrap}
+footer{margin:18px 0}
+@media(max-width:740px){
+header,.stats{padding:18px}.stats{grid-template-columns:1fr 1fr}
+.line{grid-template-columns:minmax(0,1fr) 68px 16px;padding:12px;gap:6px}
+.metric,.line.label{display:none}.body{padding:10px}.ring b{width:56px;height:56px;font-size:16px}
+h2{width:100%}input{width:60%}.file{font-size:14px}
+}
+@media print{.toolbar,.chev{display:none}header,.ring b{color:#132d43}main{width:100%}td,th{font-size:9px;padding:3px}}
+</style>
+<main>
+<nav><span>dwsim<b>2</b>idaes</span><span>IDAES / IPOPT &nbsp; · &nbsp; v0.3.0</span></nav>
+<header><div><h1>Flowsheet validation</h1><p>Solver convergence + selected limits</p></div><div class="ring" aria-label="67% passed"><b>67%</b></div></header>
+<section class="stats">
+<div><strong>3 / 3</strong>Converged</div><div><strong>2</strong>Passed</div>
+<div><strong>1</strong>Outside limits</div><div><strong>0</strong>Errors</div>
+</section>
+<section class="toolbar"><h2>Cases <small id="count" aria-live="polite">3 shown</small></h2>
+<input type="search" id="search" aria-label="Search cases" placeholder="Find file, unit or stream">
+<select aria-label="Filter by result" id="filter"><option value="">All results</option><option value="pass">Passed</option><option value="review">Outside limits</option><option value="error">Errors</option></select></section>
+<div class="line label"><span>File / conversion</span><span>Max |ΔT| · K</span><span>Max |ΔF|</span><span>Max |Δx|</span><span>Result</span></div>
+
+    <details class="case" data-status="pass" >
+      <summary class="line">
+        <span class="file">cooler_flash.dwxmz<small>PR · 2 mapped · 0 cut</small></span>
+        <span class="metric">1.14e-13</span><span class="metric">0.000%</span><span class="metric">3e-07</span><span class="pill pass">PASS</span><span class="chev">+</span>
+      </summary>
+      <div class="body"><p class="path">examples/cooler_flash.dwxmz</p><p>Solver <b>optimal</b> · DOF 0 · 4.48 s · 2 compounds · DWSIM 8.8.3.0</p><p class="check">PASS temperature · 1.1369e-13 at VAP (limit 1 K)</p><p class="check">PASS flow · 2.4961e-10 at VAP (limit 0.01 fraction of peak flow)</p><h3>Stream Comparison</h3><div class="scroll"><table><thead><tr><th>Stream</th><th>T ref · K</th><th>T · K</th><th>ΔT · K</th><th>P ref · Pa</th><th>P · Pa</th><th>F ref · mol/s</th><th>F · mol/s</th><th>VF ref</th><th>VF</th><th>max |Δx|</th></tr></thead><tbody><tr><td>FEED · feed</td><td>300</td><td>300</td><td>0</td><td>2e+06</td><td>2e+06</td><td>10</td><td>10</td><td>1</td><td>1</td><td>0</td></tr><tr><td>S2</td><td>230</td><td>230</td><td>0</td><td>1.95e+06</td><td>1.95e+06</td><td>10</td><td>10</td><td>0.544359</td><td>0.544359</td><td>0</td></tr><tr><td>VAP</td><td>230</td><td>230</td><td>1.13687e-13</td><td>1.95e+06</td><td>1.95e+06</td><td>5.44359</td><td>5.44359</td><td>1</td><td>1</td><td>2.86762e-07</td></tr><tr><td>LIQ</td><td>230</td><td>230</td><td>1.13687e-13</td><td>1.95e+06</td><td>1.95e+06</td><td>4.55641</td><td>4.55641</td><td>0</td><td>0</td><td>2.99473e-07</td></tr></tbody></table></div><h3>Unit mapping</h3><div class="scroll"><table><thead><tr><th>Tag</th><th>DWSIM</th><th>IDAES</th></tr></thead><tbody><tr><td>COOLER</td><td>Cooler</td><td>Heater</td></tr><tr><td>FLASH</td><td>Vessel</td><td>Flash</td></tr></tbody></table></div><details><summary>Mermaid source</summary><pre>flowchart LR
+    classDef unit fill:#0f172a,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc;
+    classDef reactor fill:#1e1b4b,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc;
+    classDef hx fill:#082f49,stroke:#22d3ee,stroke-width:1.5px,color:#f8fafc;
+    classDef cut fill:#292524,stroke:#f97316,stroke-width:1.5px,stroke-dasharray:5 3,color:#fed7aa;
+    classDef recycle fill:#1e293b,stroke:#facc15,stroke-width:1.5px,stroke-dasharray:4 3,color:#fef08a;
+    classDef terminal fill:#064e3b,stroke:#34d399,stroke-width:1.5px,color:#ecfdf5;
+    u_COOLER(&quot;COOLER&lt;br/&gt;&lt;i&gt;Cooler&lt;/i&gt;&quot;):::hx
+    u_FLASH[&quot;FLASH&lt;br/&gt;&lt;i&gt;Vessel&lt;/i&gt;&quot;]:::unit
+    feed_s_FEED([&quot;Feed: FEED&quot;]):::terminal
+    feed_s_FEED --&gt;|&quot;FEED · 300.0 K · 20.00 bar · 10 mol/s · V&quot;| u_COOLER
+    u_COOLER --&gt;|&quot;S2 · 230.0 K · 19.50 bar · 10 mol/s · 2φ(54%)&quot;| u_FLASH
+    prod_s_VAP([&quot;Product: VAP&quot;]):::terminal
+    u_FLASH --&gt;|&quot;VAP · 230.0 K · 19.50 bar · 5.44 mol/s · V&quot;| prod_s_VAP
+    prod_s_LIQ([&quot;Product: LIQ&quot;]):::terminal
+    u_FLASH --&gt;|&quot;LIQ · 230.0 K · 19.50 bar · 4.56 mol/s · L&quot;| prod_s_LIQ
+</pre></details></div>
+    </details>
+    <details class="case" data-status="pass" >
+      <summary class="line">
+        <span class="file">ethanol_water_nrtl.dwxmz<small>NRTL · 2 mapped · 0 cut</small></span>
+        <span class="metric">0</span><span class="metric">0.000%</span><span class="metric">4.2e-08</span><span class="pill pass">PASS</span><span class="chev">+</span>
+      </summary>
+      <div class="body"><p class="path">examples/ethanol_water_nrtl.dwxmz</p><p>Solver <b>optimal</b> · DOF 0 · 4.40 s · 2 compounds · DWSIM 8.8.3.0</p><p class="check">PASS temperature · 0 at HEATED (limit 1 K)</p><p class="check">PASS flow · 3.1187e-10 at BOTTOMS (limit 0.01 fraction of peak flow)</p><ul><li>NRTL uses an ideal-gas vapour phase with modified Raoult&#x27;s law (gamma-phi VLE, analytical Gibbs-Helmholtz excess enthalpy and entropy)</li></ul><h3>Stream Comparison</h3><div class="scroll"><table><thead><tr><th>Stream</th><th>T ref · K</th><th>T · K</th><th>ΔT · K</th><th>P ref · Pa</th><th>P · Pa</th><th>F ref · mol/s</th><th>F · mol/s</th><th>VF ref</th><th>VF</th><th>max |Δx|</th></tr></thead><tbody><tr><td>FEED · feed</td><td>330</td><td>330</td><td>0</td><td>101325</td><td>101325</td><td>10</td><td>10</td><td>0</td><td>4.42484e-07</td><td>0</td></tr><tr><td>HEATED</td><td>355.5</td><td>355.5</td><td>0</td><td>101325</td><td>101325</td><td>10</td><td>10</td><td>0.346847</td><td>0.346849</td><td>0</td></tr><tr><td>DISTILLATE</td><td>355.5</td><td>355.5</td><td>0</td><td>101325</td><td>101325</td><td>3.46847</td><td>3.46847</td><td>1</td><td>1</td><td>4.24877e-08</td></tr><tr><td>BOTTOMS</td><td>355.5</td><td>355.5</td><td>0</td><td>101325</td><td>101325</td><td>6.53153</td><td>6.53153</td><td>0</td><td>0</td><td>2.1651e-08</td></tr></tbody></table></div><h3>Unit mapping</h3><div class="scroll"><table><thead><tr><th>Tag</th><th>DWSIM</th><th>IDAES</th></tr></thead><tbody><tr><td>PREHEAT</td><td>Heater</td><td>Heater</td></tr><tr><td>FLASH</td><td>Vessel</td><td>Flash</td></tr></tbody></table></div><details><summary>Mermaid source</summary><pre>flowchart LR
+    classDef unit fill:#0f172a,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc;
+    classDef reactor fill:#1e1b4b,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc;
+    classDef hx fill:#082f49,stroke:#22d3ee,stroke-width:1.5px,color:#f8fafc;
+    classDef cut fill:#292524,stroke:#f97316,stroke-width:1.5px,stroke-dasharray:5 3,color:#fed7aa;
+    classDef recycle fill:#1e293b,stroke:#facc15,stroke-width:1.5px,stroke-dasharray:4 3,color:#fef08a;
+    classDef terminal fill:#064e3b,stroke:#34d399,stroke-width:1.5px,color:#ecfdf5;
+    u_PREHEAT(&quot;PREHEAT&lt;br/&gt;&lt;i&gt;Heater&lt;/i&gt;&quot;):::hx
+    u_FLASH[&quot;FLASH&lt;br/&gt;&lt;i&gt;Vessel&lt;/i&gt;&quot;]:::unit
+    feed_s_FEED([&quot;Feed: FEED&quot;]):::terminal
+    feed_s_FEED --&gt;|&quot;FEED · 330.0 K · 1.01 bar · 10 mol/s · L&quot;| u_PREHEAT
+    u_PREHEAT --&gt;|&quot;HEATED · 355.5 K · 1.01 bar · 10 mol/s · 2φ(35%)&quot;| u_FLASH
+    prod_s_DISTILLATE([&quot;Product: DISTILLATE&quot;]):::terminal
+    u_FLASH --&gt;|&quot;DISTILLATE · 355.5 K · 1.01 bar · 3.47 mol/s · V&quot;| prod_s_DISTILLATE
+    prod_s_BOTTOMS([&quot;Product: BOTTOMS&quot;]):::terminal
+    u_FLASH --&gt;|&quot;BOTTOMS · 355.5 K · 1.01 bar · 6.53 mol/s · L&quot;| prod_s_BOTTOMS
+</pre></details></div>
+    </details>
+    <details class="case" data-status="review" open>
+      <summary class="line">
+        <span class="file">gas_network.dwxmz<small>PR · 5 mapped · 0 cut</small></span>
+        <span class="metric">37.9</span><span class="metric">0.000%</span><span class="metric">0</span><span class="pill review">REVIEW</span><span class="chev">+</span>
+      </summary>
+      <div class="body"><p class="path">examples/gas_network.dwxmz</p><p>Solver <b>optimal</b> · DOF 0 · 3.05 s · 2 compounds · DWSIM 8.8.3.0</p><p class="check">FAIL temperature · 37.893 at H (limit 1 K)</p><p class="check">PASS flow · 0 at B (limit 0.01 fraction of peak flow)</p><ul><li>heat exchanger &#x27;HX&#x27;: the heat loss of 5 kW is kept as a fixed loss to the surroundings</li></ul><h3>Stream Comparison</h3><div class="scroll"><table><thead><tr><th>Stream</th><th>T ref · K</th><th>T · K</th><th>ΔT · K</th><th>P ref · Pa</th><th>P · Pa</th><th>F ref · mol/s</th><th>F · mol/s</th><th>VF ref</th><th>VF</th><th>max |Δx|</th></tr></thead><tbody><tr><td>A · feed</td><td>300</td><td>300</td><td>0</td><td>3e+06</td><td>3e+06</td><td>5</td><td>5</td><td>1</td><td>1</td><td>0</td></tr><tr><td>B</td><td>290</td><td>289.128</td><td>-0.872417</td><td>1e+06</td><td>1e+06</td><td>5</td><td>5</td><td>1</td><td>1</td><td>0</td></tr><tr><td>C</td><td>380</td><td>372.717</td><td>-7.28274</td><td>2.5e+06</td><td>2.5e+06</td><td>5</td><td>5</td><td>1</td><td>1</td><td>0</td></tr><tr><td>D · feed</td><td>350</td><td>350</td><td>0</td><td>2.5e+06</td><td>2.5e+06</td><td>3</td><td>3</td><td>1</td><td>1</td><td>0</td></tr><tr><td>E</td><td>370</td><td>364.259</td><td>-5.74119</td><td>2.5e+06</td><td>2.5e+06</td><td>8</td><td>8</td><td>1</td><td>1</td><td>0</td></tr><tr><td>F</td><td>370</td><td>364.259</td><td>-5.74119</td><td>2.5e+06</td><td>2.5e+06</td><td>4.8</td><td>4.8</td><td>1</td><td>1</td><td>0</td></tr><tr><td>COLD · feed</td><td>280</td><td>280</td><td>0</td><td>1e+06</td><td>1e+06</td><td>6</td><td>6</td><td>1</td><td>1</td><td>0</td></tr><tr><td>G</td><td>370</td><td>364.259</td><td>-5.74119</td><td>2.5e+06</td><td>2.5e+06</td><td>3.2</td><td>3.2</td><td>1</td><td>1</td><td>0</td></tr><tr><td>H</td><td>330</td><td>292.107</td><td>-37.8925</td><td>2.45e+06</td><td>2.45e+06</td><td>4.8</td><td>4.8</td><td>1</td><td>1</td><td>0</td></tr><tr><td>COLD_OUT</td><td>320</td><td>320</td><td>0</td><td>980000</td><td>980000</td><td>6</td><td>6</td><td>1</td><td>1</td><td>0</td></tr></tbody></table></div><h3>Duty &amp; power</h3><div class="scroll"><table><thead><tr><th>Unit</th><th>Quantity</th><th>Reference · W</th><th>IDAES · W</th><th>Deviation</th></tr></thead><tbody><tr><td>HX</td><td>heat_duty</td><td>0</td><td>9387.31</td><td>—</td></tr></tbody></table></div><h3>Unit mapping</h3><div class="scroll"><table><thead><tr><th>Tag</th><th>DWSIM</th><th>IDAES</th></tr></thead><tbody><tr><td>VALVE</td><td>Valve</td><td>PressureChanger (isenthalpic)</td></tr><tr><td>COMP</td><td>Compressor</td><td>PressureChanger (isentropic compressor)</td></tr><tr><td>MIX</td><td>Mixer</td><td>Mixer</td></tr><tr><td>SPLIT</td><td>Splitter</td><td>Separator (total flow split)</td></tr><tr><td>HX</td><td>HeatExchanger</td><td>HeatExchanger (0D, LMTD)</td></tr></tbody></table></div><details><summary>Mermaid source</summary><pre>flowchart LR
+    classDef unit fill:#0f172a,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc;
+    classDef reactor fill:#1e1b4b,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc;
+    classDef hx fill:#082f49,stroke:#22d3ee,stroke-width:1.5px,color:#f8fafc;
+    classDef cut fill:#292524,stroke:#f97316,stroke-width:1.5px,stroke-dasharray:5 3,color:#fed7aa;
+    classDef recycle fill:#1e293b,stroke:#facc15,stroke-width:1.5px,stroke-dasharray:4 3,color:#fef08a;
+    classDef terminal fill:#064e3b,stroke:#34d399,stroke-width:1.5px,color:#ecfdf5;
+    u_VALVE[&quot;VALVE&lt;br/&gt;&lt;i&gt;Valve&lt;/i&gt;&quot;]:::unit
+    u_COMP[&quot;COMP&lt;br/&gt;&lt;i&gt;Compressor&lt;/i&gt;&quot;]:::unit
+    u_MIX[&quot;MIX&lt;br/&gt;&lt;i&gt;Mixer&lt;/i&gt;&quot;]:::unit
+    u_SPLIT[&quot;SPLIT&lt;br/&gt;&lt;i&gt;Splitter&lt;/i&gt;&quot;]:::unit
+    u_HX(&quot;HX&lt;br/&gt;&lt;i&gt;HeatExchanger&lt;/i&gt;&quot;):::hx
+    feed_s_A([&quot;Feed: A&quot;]):::terminal
+    feed_s_A --&gt;|&quot;A · 300.0 K · 30.00 bar · 5 mol/s · V&quot;| u_VALVE
+    u_VALVE --&gt;|&quot;B · 290.0 K · 10.00 bar · 5 mol/s · V&quot;| u_COMP
+    u_COMP --&gt;|&quot;C · 380.0 K · 25.00 bar · 5 mol/s · V&quot;| u_MIX
+    feed_s_D([&quot;Feed: D&quot;]):::terminal
+    feed_s_D --&gt;|&quot;D · 350.0 K · 25.00 bar · 3 mol/s · V&quot;| u_MIX
+    u_MIX --&gt;|&quot;E · 370.0 K · 25.00 bar · 8 mol/s · V&quot;| u_SPLIT
+    u_SPLIT --&gt;|&quot;F · 370.0 K · 25.00 bar · 4.8 mol/s · V&quot;| u_HX
+    prod_s_G([&quot;Product: G&quot;]):::terminal
+    u_SPLIT --&gt;|&quot;G · 370.0 K · 25.00 bar · 3.2 mol/s · V&quot;| prod_s_G
+    prod_s_H([&quot;Product: H&quot;]):::terminal
+    u_HX --&gt;|&quot;H · 330.0 K · 24.50 bar · 4.8 mol/s · V&quot;| prod_s_H
+    feed_s_COLD([&quot;Feed: COLD&quot;]):::terminal
+    feed_s_COLD --&gt;|&quot;COLD · 280.0 K · 10.00 bar · 6 mol/s · V&quot;| u_HX
+    prod_s_COLD_OUT([&quot;Product: COLD_OUT&quot;]):::terminal
+    u_HX --&gt;|&quot;COLD_OUT · 320.0 K · 9.80 bar · 6 mol/s · V&quot;| prod_s_COLD_OUT
+</pre></details></div>
+    </details>
+<footer>Ref = DWSIM. Flow deviations use the largest absolute reference flow. Summary maxima omit feeds and trace streams. Flow limits also check trace outlets. Expand a case for details.</footer>
+</main>
+<script>
+const search = document.querySelector('#search'), filter = document.querySelector('#filter');
+const cases = Array.from(document.querySelectorAll('.case'));
+function update(){
+  let shown=0;
+  for (const row of cases){
+    row.hidden = (filter.value && row.dataset.status !== filter.value) ||
+      !row.textContent.toLowerCase().includes(search.value.trim().toLowerCase());
+    if(!row.hidden) shown++;
+  }
+  document.querySelector('#count').textContent=shown+' shown';
+}
+search.addEventListener('input',update);
+filter.addEventListener('change',update);
+</script>
+</html>

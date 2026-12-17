@@ -4,14 +4,16 @@
 
 <h1>dwsim2idaes</h1>
 
+<b>v0.3.0</b> · Operating maps · Batch validation · Acceptance limits
+
 <p><b>Convert DWSIM flowsheets (<code>.dwxmz</code> / <code>.dwxml</code>) into equation-oriented IDAES / Pyomo models</b><br>
 15 unit operations · 7 cubic &amp; activity-coefficient property models · Multi-package flowsheets · Tear-free IPOPT warm-start · Simultaneous EO sensitivity &amp; optimization</p>
 
 <p>
   <a href="#supported-units--property-packages"><img alt="units 15 models" src="https://img.shields.io/badge/unit%20models-15-0284c7?style=flat-square"></a>
   <a href="#supported-units--property-packages"><img alt="property models 7" src="https://img.shields.io/badge/property%20models-7%20(PR%20%C2%B7%20SRK%20%C2%B7%20NRTL%20%C2%B7%20UNIQUAC)-ea580c?style=flat-square"></a>
-  <a href="#validation-175-dwsim-samples"><img alt="samples 175 read" src="https://img.shields.io/badge/DWSIM%20samples-175%20validated-0d9488?style=flat-square"></a>
-  <a href="#testing-verification--license"><img alt="pytest 42 passed" src="https://img.shields.io/badge/pytest%20%2B%20IPOPT-42%20tests-15803d?style=flat-square"></a>
+  <a href="#validation-175-dwsim-samples"><img alt="samples 175 read" src="https://img.shields.io/badge/DWSIM%20samples-175%20audited-0d9488?style=flat-square"></a>
+  <a href="#testing-verification--license"><img alt="pytest live solver tests" src="https://img.shields.io/badge/pytest%20%2B%20IPOPT-live%20solves-15803d?style=flat-square"></a>
   <a href="scripts/verify_math.py"><img alt="math verified 23 of 23" src="https://img.shields.io/badge/math%20verified-23%20%2F%2023-7c3aed?style=flat-square"></a>
   <img alt="python 3.10+ idaes 2.8+" src="https://img.shields.io/badge/python-3.10%2B%20%C2%B7%20IDAES%202.8%2B-2563eb?style=flat-square">
   <a href=".github/workflows/ci.yml"><img alt="CI pytest math lint" src="https://img.shields.io/badge/CI-IPOPT%20%2B%20math%20%2B%20lint-0f766e?style=flat-square"></a>
@@ -32,9 +34,17 @@
   <a href="#testing-verification--license">Testing &amp; License</a>
 </p>
 
+<a href="examples/cooler_grid.html"><img src="docs/assets/operating-map.png" width="920" alt="Flash vapour methane mole fraction at five feed pressures and nine cooler temperatures"></a>
+
+**All 45 points converged. 16 met the 95 mol% methane target in the vapour.** Download the [interactive map](examples/cooler_grid.html) and open it locally to switch between purity, liquid flow and heat duty. Get the [study configuration](examples/cooler_grid.json) and [raw CSV](examples/cooler_grid.csv).
+
+<details><summary>Earlier validation and optimization examples</summary>
+
 <img src="docs/assets/hero-preview.svg" width="900" alt="dwsim2idaes overview: flagship DWSIM validation parity bars, CLI and Python EO optimization entry points, and first-principles math and upstream hardening cards">
 
 <sub>Left: flagship parity results from <a href="docs/validation.jsonl"><code>docs/validation.jsonl</code></a> and v0.2.0 live IPOPT solves. Right: one-command validation, simultaneous Pyomo/IPOPT optimization, and first-principles derivations verified in <a href="scripts/verify_math.py"><code>scripts/verify_math.py</code></a>.</sub>
+
+</details>
 
 </div>
 
@@ -44,12 +54,12 @@
 
 [DWSIM](https://dwsim.org) is a popular open-source **sequential-modular** process simulator: it evaluates one unit operation at a time and iterates around tear streams (`Recycle` / `Adjust` blocks). [IDAES](https://idaes.org) formulates the same plant as one sparse, differentiable **equation-oriented (EO)** nonlinear system in [Pyomo](https://www.pyomo.org), solved simultaneously by interior-point Newton methods (IPOPT)—the exact representation required for process optimization, parameter estimation, implicit-function sensitivity analysis, and high-DOF design studies.
 
-**`dwsim2idaes`** bridges both ecosystems automatically without requiring DWSIM to be installed. It parses any `.dwxmz` or `.dwxml` file, generates a clean, editable Python/IDAES script carrying the exact compound correlations, binary interaction parameters, converged stream initial guesses, and degrees of freedom, solves it with IPOPT, compares every stream and duty against DWSIM, and provides built-in EO sweeps, sensitivities, nonlinear optimization, and Mermaid/DOT/HTML topology exports.
+**`dwsim2idaes`** bridges both ecosystems automatically without requiring DWSIM to be installed. It parses supported `.dwxmz` or `.dwxml` file, generates a clean, editable Python/IDAES script carrying the exact compound correlations, binary interaction parameters, converged stream initial guesses, and degrees of freedom, solves it with IPOPT, compares every stream and duty against DWSIM, and provides built-in EO sweeps, sensitivities, nonlinear optimization, and Mermaid/DOT/HTML topology exports.
 
 <table>
   <tr>
     <td align="center" width="25%"><h3>15 Units · 7 EOS</h3><sub>PR · PR-78 · SRK · Ideal<br>NRTL · UNIQUAC · Wilson</sub></td>
-    <td align="center" width="25%"><h3>0.01% ΔF · 0.04% W</h3><sub>Cavett's Problem (12 u, 15 c)<br>Nested Recycles, Zero Cuts</sub></td>
+    <td align="center" width="25%"><h3>98 models generated</h3><sub>175 upstream files<br>12 complete · 86 partial</sub></td>
     <td align="center" width="25%"><h3>1.15 × 10⁻¹⁶</h3><sub>10-pt Gauss–Legendre Entropy<br><code>u = ln(T/Tref)</code> vs <code>scipy.quad</code></sub></td>
     <td align="center" width="25%"><h3>0 SIGSEGV (SRK)</h3><sub>Root-Caused &amp; Fixed Upstream<br>IDAES/ASL Cubic Hessian Crash</sub></td>
   </tr>
@@ -57,7 +67,7 @@
 
 | What you want to do | Entry point | What it gives you |
 |---|---|---|
-| **Convert &amp; validate a DWSIM flowsheet** | `dwsim2idaes validate plant.dwxmz --html report.html` | Readable IDAES script + IPOPT solve + stream/duty parity + standalone HTML report |
+| **Convert &amp; validate a DWSIM flowsheet** | `dwsim2idaes validate plant.dwxmz --html report.html` | IPOPT solve + stream/duty parity + standalone HTML report |
 | **Convert partial plants around columns** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | Cuts unsupported blocks cleanly; their outlets become fixed feeds at DWSIM states |
 | **Run EO sweeps, sensitivities &amp; optimization** | `parametric_sweep`, `sensitivity_analysis`, `optimize_flowsheet` | Warm-started continuations, physical/elasticity Jacobians &amp; IPOPT NLP optimization |
 | **Inspect, diff, or diagram any flowsheet** | `dwsim2idaes inspect` / `graph` / `ir` / `diff` / `survey` | Mermaid &amp; Graphviz DOT PFDs, SI JSON IR, stream diffs, batch folder surveys |
@@ -73,10 +83,12 @@ Three strict engineering principles:
 
 ## Quick Start & Usage
 
-Requires **Python ≥ 3.10** and **IDAES ≥ 2.8** (tested with IDAES 2.13 and Pyomo 6.11). DWSIM itself is **not** required.
+Requires **Python ≥ 3.10** and **IDAES ≥ 2.8** (tested with IDAES 2.14 and Pyomo 6.11). DWSIM itself is **not** required.
 
 ```bash
-pip install git+https://github.com/FelixJiashengFu/dwsim2idaes
+git clone https://github.com/FelixJiashengFu/dwsim2idaes.git
+cd dwsim2idaes
+python -m pip install -e .
 idaes get-extensions              # installs IPOPT and IDAES compiled libraries
 ```
 
@@ -95,14 +107,36 @@ dwsim2idaes survey   dwsim_samples/ --cut-unsupported                # batch con
 ```
 
 ```text
-$ dwsim2idaes validate "Cavett's Problem.dwxmz"
-12 unit operations, 24 material streams, 15 compounds, property model PR
+$ dwsim2idaes validate examples/cooler_flash.dwxmz --limit temperature=1
+2 unit operations, 4 material streams, 2 compounds, property model PR
 ...
-solver status: optimal (35.8 s)
-19 calculated streams compared: max |dT| = 0.966 K (0.31%), max |dP| = 0.00%,
-max |dF| = 0.01%, max |d vapour fraction| = 0.006, max |dx| = 3.1e-05
-COMP-001  work_mechanical   7.29781e+06   7.30077e+06    0.04%
+PASS temperature · 1.1369e-13 at VAP (limit 1 K)
 ```
+
+---
+
+## Operating maps and batch validation
+
+Run from the repository root. The first command evaluates every temperature and pressure combination in the [JSON study](examples/cooler_grid.json). The second solves each file independently and writes a searchable offline report, a summary CSV and stream-level JSON.
+
+```bash
+dwsim2idaes sweep examples/cooler_flash.dwxmz examples/cooler_grid.json \
+  --html map.html --csv points.csv
+
+dwsim2idaes batch examples --jobs 2 --timeout 300 \
+  --limit temperature=1 --limit flow=0.01 \
+  --html report.html --csv cases.csv --json > cases.json
+```
+
+**Reading the study**　Among the 16 sampled points with at least 95 mol% methane in the vapour, the smallest cooling demand was 106.33 kW at 2.25 MPa feed pressure and 225 K cooler outlet temperature. This comparison excludes compression work and unsampled points.
+
+The second command intentionally exits with `1`. All three models converge. Stream H in `gas_network` reaches 292.11 K, 37.89 K below the stored 330 K. The [fixture](tests/fixture.py) uses rough guesses to test balances and specifications. The [offline report](examples/validation.html) flags this difference. Omit `--limit` for a convergence-only check.
+
+![Batch validation showing three converged cases and two within limits](docs/assets/batch-validation.png)
+
+Both `validate` and `batch` accept repeated `--limit` options. Check temperature in K, duty in W, pressure relative to the local reference, flow relative to peak reference flow, or absolute differences in vapour and component mole fractions. Missing requested data fails the check. Feed streams are excluded. Trace outlets are included in flow checks.
+
+Use `validation.assess(temperature=1, flow=0.01)` or `grid_sweep` from Python. The [study guide](docs/STUDIES.md) covers fixed inputs, model restoration, failure handling and exit codes.
 
 ---
 
@@ -149,8 +183,15 @@ print(opt.format())
 
 ## Validation (175 DWSIM Samples)
 
+**v0.3.0 audit**　Of 175 upstream files, 98 produced models. 12 needed no cuts and 86 retained supported sections. 62 converged (7 without cuts, 55 with cuts), including 48 within 1 K and 1% peak-normalized flow on non-trace calculated streams. 9 hit the 120 s time limit. [Per-file results](docs/validation-v0.3.md) · [Raw records](docs/validation-v0.3.jsonl)
+
+Cavett’s Problem timed out in the batch and reached the iteration limit in a separate 300 s run. Its optimal result below comes from the historical log.
+
+### Historical baseline and earlier examples
+
+
 <div align="center">
-<img src="docs/assets/validation-panorama.svg" width="920" alt="Validation panorama across 175 DWSIM sample flowsheets: baseline triage highlighting 51 samples unblocked in v0.2.0 and |dT| vs |dF| scatter across all 41 solved samples">
+<img src="docs/assets/validation-panorama.svg" width="920" alt="Validation panorama across 175 DWSIM sample flowsheets: baseline triage highlighting 51 samples targeted by v0.2.0 and |dT| vs |dF| scatter across all 41 solved samples">
 </div>
 
 Every one of the **175 sample flowsheets** in the DWSIM repository was read without error in the v0.1.0 baseline audit ([`docs/validation.md`](docs/validation.md), raw log [`docs/validation.jsonl`](docs/validation.jsonl), reproducible via [`validation/run_samples.py`](validation/run_samples.py)). With `--cut-unsupported`, **60** samples contained convertible sections (**6** strictly with zero cuts) and **41** solved to `optimal`—of which **22** agreed with DWSIM within `1 K`, `1%` flow, and `1%` duty across every single stream and unit.
@@ -230,7 +271,7 @@ Because every unit's inlet state is already known from DWSIM, `rt.initialize()` 
 ## Architecture & Repository Layout
 
 <div align="center">
-<img src="docs/assets/architecture-pipeline.svg" width="920" alt="dwsim2idaes 0.2.0 6-stage compiler and equation-oriented engineering architecture">
+<img src="docs/assets/architecture-pipeline.svg" width="920" alt="dwsim2idaes 0.3.0 6-stage compiler and equation-oriented engineering architecture">
 </div>
 
 ```mermaid
@@ -250,7 +291,7 @@ flowchart LR
 | [`src/dwsim2idaes/thermo.py`](src/dwsim2idaes/thermo.py) | `DwsimPure`, `DwsimCubicPR78`, `patch_idaes_srk_cubic_roots`, `DwsimNRTL`, `DwsimUNIQUAC`, `DwsimWilson`, `build_reaction_config` |
 | [`src/dwsim2idaes/codegen.py`](src/dwsim2idaes/codegen.py) | 15 unit handlers, per-unit phase pruning, multi-package emitter, closed-loop closure, `Adjust`/`Spec` translator |
 | [`src/dwsim2idaes/runtime.py`](src/dwsim2idaes/runtime.py) · [`api.py`](src/dwsim2idaes/api.py) | Tear-free decoupled unit initializer, `WARM_START` IPOPT driver, fast DOF counter, DWSIM parity comparator |
-| [`src/dwsim2idaes/analysis.py`](src/dwsim2idaes/analysis.py) · [`graph.py`](src/dwsim2idaes/graph.py) · [`cli.py`](src/dwsim2idaes/cli.py) | `parametric_sweep`, `sensitivity_analysis`, `optimize_flowsheet`, Mermaid/DOT/HTML reports, 7 CLI subcommands |
+| [`src/dwsim2idaes/analysis.py`](src/dwsim2idaes/analysis.py) · [`graph.py`](src/dwsim2idaes/graph.py) · [`cli.py`](src/dwsim2idaes/cli.py) | `parametric_sweep`, `sensitivity_analysis`, `optimize_flowsheet`, Mermaid/DOT/HTML reports, 9 CLI subcommands |
 | [`examples/`](examples/) | `cooler_flash`, `gas_network`, `ethanol_water_nrtl`, and [`optimize_cooler_flash.py`](examples/optimize_cooler_flash.py) |
 | [`docs/`](docs/) · [`scripts/`](scripts/) · [`validation/`](validation/) | Bilingual [`MATH_AND_PHYSICS.md`](docs/MATH_AND_PHYSICS.md), 175-sample [`validation.md`](docs/validation.md), `gen_charts.py`, `verify_math.py`, `check_math.mjs` |
 
@@ -301,7 +342,7 @@ flowchart LR
 ```bash
 pip install -e ".[dev]" scipy
 idaes get-extensions
-pytest -v                              # 42 unit & live IPOPT solve tests (~9 s)
+pytest -v                              # unit & live IPOPT solve tests
 python scripts/verify_math.py          # 23 first-principles math & physics checks
 python scripts/gen_charts.py           # regenerate deterministic EN/ZH SVG figures
 node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md

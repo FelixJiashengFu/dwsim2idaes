@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Validation report · dwsim2idaes</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f8;color:#132d43;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1120px,94%);margin:28px auto}
+nav,.toolbar,header,.stats{display:flex;align-items:center;justify-content:space-between;gap:14px}
+nav{font-weight:700;font-size:18px;margin:0 0 22px}
+nav b{color:#008676}
+nav span:last-child,.label,small,footer{color:#516b7f;font-size:13px;font-weight:450}
+header{padding:28px 38px;background:linear-gradient(115deg,#10283f,#144453);border-radius:16px 16px 0 0;color:#fff}
+header p{margin:0;color:#badbe0}
+h1{font-size:clamp(24px,4vw,38px);letter-spacing:-1px;margin:0 0 4px}
+.ring{background:conic-gradient(#76e5c0 $percent%,#ffffff22 0);padding:7px;border-radius:50%}
+.ring b{display:grid;place-items:center;width:80px;height:80px;border-radius:50%;background:#144151;font-size:22px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);background:white;padding:22px 32px;border-radius:0 0 16px 16px}
+.stats div{border-left:3px solid #336aa0;padding-left:16px}
+.stats div:nth-child(2){border-color:#008676}
+.stats div:nth-child(3){border-color:#df9232}
+.stats div:nth-child(4){border-color:#ca5164}
+strong{display:block;font-size:26px;line-height:1.25}
+.toolbar{margin:24px 0 14px;flex-wrap:wrap}
+h2{font-size:20px;margin:0 auto 0 0}
+input,select{border:1px solid #bdcdd9;border-radius:8px;background:#fff;padding:9px 12px;font:inherit;color:inherit;max-width:100%}
+.line{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,12%) 95px 18px;gap:12px;align-items:center;text-align:right;padding:14px 22px}
+.line>span:first-child,td:first-child,th:first-child{text-align:left}
+.line.label{padding-block:6px;font-weight:600}
+.case{background:#fff;border:1px solid #d7e1ea;border-radius:12px;margin-bottom:10px;overflow:hidden}
+summary{cursor:pointer;color:#134e63}
+summary:hover{background:#f5fcfd}
+summary.line{list-style:none}
+summary.line::-webkit-details-marker{display:none}
+.file{font-weight:650;overflow-wrap:anywhere;font-size:16px}
+small{display:block}
+.metric,td{font-family:ui-monospace,Menlo,monospace;font-size:14px}
+.pill{justify-self:end;letter-spacing:.8px;font-size:11px;font-weight:750;padding:4px 10px;border-radius:6px}
+.pass{background:#d6f6ed;color:#086550}
+.review{background:#ffeed3;color:#874300}
+.error{background:#ffe3e7;color:#9b203a}
+.chev{font-size:21px}
+.case[open] .chev{transform:rotate(45deg);text-align:center}
+.body{background:#fbfdff;border-top:1px solid #dce5ee;padding:12px 22px 22px;overflow-wrap:anywhere}
+.path,li,.check{color:#45637a;font-size:13px;margin:5px 0}
+h3{font-size:15px;margin:20px 0 8px}
+.scroll,pre{overflow:auto;margin-bottom:14px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right}
+th,td{padding:8px;border-bottom:1px solid #e1e9f1;font-size:12px}
+th{background:#eaf1f7;color:#405d75}
+tr:hover{background:#e3f6f3}
+pre{color:#21475f;background:#eef4fa;padding:12px;white-space:pre-wrap}
+footer{margin:18px 0}
+@media(max-width:740px){
+header,.stats{padding:18px}.stats{grid-template-columns:1fr 1fr}
+.line{grid-template-columns:minmax(0,1fr) 68px 16px;padding:12px;gap:6px}
+.metric,.line.label{display:none}.body{padding:10px}.ring b{width:56px;height:56px;font-size:16px}
+h2{width:100%}input{width:60%}.file{font-size:14px}
+}
+@media print{.toolbar,.chev{display:none}header,.ring b{color:#132d43}main{width:100%}td,th{font-size:9px;padding:3px}}
+</style>
+<main>
+<nav><span>dwsim<b>2</b>idaes</span><span>IDAES / IPOPT &nbsp; · &nbsp; v$version</span></nav>
+<header><div><h1>Flowsheet validation</h1><p>$rule</p></div><div class="ring" aria-label="$percent% passed"><b>$percent%</b></div></header>
+<section class="stats">
+<div><strong>$optimal / $total</strong>Converged</div><div><strong>$passed</strong>Passed</div>
+<div><strong>$review</strong>Outside limits</div><div><strong>$errors</strong>Errors</div>
+</section>
+<section class="toolbar"><h2>Cases <small id="count" aria-live="polite">$total shown</small></h2>
+<input type="search" id="search" aria-label="Search cases" placeholder="Find file, unit or stream">
+<select aria-label="Filter by result" id="filter"><option value="">All results</option><option value="pass">Passed</option><option value="review">Outside limits</option><option value="error">Errors</option></select></section>
+<div class="line label"><span>File / conversion</span><span>Max |ΔT| · K</span><span>Max |ΔF|</span><span>Max |Δx|</span><span>Result</span></div>
+$cases
+<footer>Ref = DWSIM. Flow deviations use the largest absolute reference flow. Summary maxima omit feeds and trace streams. Flow limits also check trace outlets. Expand a case for details.</footer>
+</main>
+<script>
+const search = document.querySelector('#search'), filter = document.querySelector('#filter');
+const cases = Array.from(document.querySelectorAll('.case'));
+function update(){
+  let shown=0;
+  for (const row of cases){
+    row.hidden = (filter.value && row.dataset.status !== filter.value) ||
+      !row.textContent.toLowerCase().includes(search.value.trim().toLowerCase());
+    if(!row.hidden) shown++;
+  }
+  document.querySelector('#count').textContent=shown+' shown';
+}
+search.addEventListener('input',update);
+filter.addEventListener('change',update);
+</script>
+</html>

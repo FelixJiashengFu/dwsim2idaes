@@ -467,7 +467,7 @@ def build_hero_svg(lang: str, rows: List[dict]) -> str:
 # ---------------------------------------------------------------------------
 def build_architecture_svg(lang: str) -> str:
     zh = lang == "zh"
-    title = "dwsim2idaes 0.2.0 端到端编译与方程导向工作流" if zh else "dwsim2idaes 0.2.0 End-to-End Compiler & Equation-Oriented Architecture"
+    title = "dwsim2idaes 0.3.0 端到端编译与方程导向工作流" if zh else "dwsim2idaes 0.3.0 End-to-End Compiler & Equation-Oriented Architecture"
     sub = "从 DWSIM 序贯模块文件（.dwxmz / .dwxml）到 IDAES/Pyomo 可微代数系统、热启动 IPOPT 求解与非线性优化" if zh else "From DWSIM sequential-modular files (.dwxmz/.dwxml) to differentiable IDAES/Pyomo models, warm-started IPOPT & EO optimization"
 
     stages = [
@@ -507,11 +507,11 @@ def build_architecture_svg(lang: str) -> str:
           "逐流股/热负荷自动对拍" if zh else "Stream & Duty Parity"],
          "#2dd4bf"),
         ("6. 方程导向工程分析" if zh else "6. EO Analysis Suite",
-         "analysis · graph.py",
-         ["热启动延续参数扫描" if zh else "Warm Parametric Sweeps",
-          "隐函数雅可比与弹性矩阵" if zh else "Sensitivity & Elasticity",
+         "analysis · batch.py",
+         ["多变量工况扫描与热图" if zh else "Grid Sweeps & Heatmaps",
+          "差分灵敏度与弹性矩阵" if zh else "Sensitivity & Elasticity",
           "IPOPT 联立约束优化" if zh else "IPOPT NLP Optimization",
-          "交互式离线 HTML 报告" if zh else "Standalone HTML Reports"],
+          "批量验收与离线报告" if zh else "Batch Checks & Reports"],
          "#34d399"),
     ]
 
@@ -594,7 +594,7 @@ def build_architecture_svg(lang: str) -> str:
 def build_validation_svg(lang: str, rows: List[dict]) -> str:
     zh = lang == "zh"
     title = "175 组 DWSIM 官方样例全量核查全景与 v0.2.0 突破点" if zh else "175 DWSIM Sample Flowsheets: Baseline Validation & v0.2.0 Unblocked Scope"
-    sub = "左图：175 组官方样例基线分类与 v0.2.0 新攻克障碍（51 个文件）；右图：41 组最优收敛算例的温差 |ΔT| 与流量偏差 |ΔF| 分布" if zh else "Left: 175-sample baseline triage highlighting 51 samples unlocked by v0.2.0 features; Right: |ΔT| vs |ΔF| scatter over all 41 solved samples"
+    sub = "左图：175 组官方样例基线分类与 v0.2.0 功能覆盖目标（51 个文件）；右图：41 组最优收敛算例的温差 |ΔT| 与流量偏差 |ΔF| 分布" if zh else "Left: 175-sample baseline triage highlighting 51 samples targeted by v0.2.0 features; Right: |ΔT| vs |ΔF| scatter over all 41 solved samples"
 
     conv = [r for r in rows if r.get("mode")]
     opt = [r for r in conv if r.get("optimal")]

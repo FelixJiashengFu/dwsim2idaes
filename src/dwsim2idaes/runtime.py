@@ -409,11 +409,16 @@ def _snapshot(unit):
     vs = [(v, v.value, v.fixed) for v in _data_objects(unit, pyo.Var)]
     cs = [(c, c.active) for c in _data_objects(unit, pyo.Constraint)]
     bs = [(b, b.active) for b in _data_objects(unit, pyo.Block)]
-    return vs, cs, bs
+    eps = [(p, p.value) for p in _data_objects(unit, pyo.Param)
+           if p.parent_component().local_name.startswith(("eps_t", "eps_z"))
+           and p.parent_component().mutable]
+    return vs, cs, bs, eps
 
 
 def _restore(snapshot):
-    vs, cs, bs = snapshot
+    vs, cs, bs, eps = snapshot
+    for p, value in eps:
+        p.set_value(value)
     for v, val, fixed in vs:
         v.set_value(val, skip_validation=True)
         v.fixed = fixed
@@ -672,7 +677,11 @@ def compare(m, streams: Dict[str, dict], flow_floor: float = 1e-6) -> List[dict]
         dx = 0.0
         if not negligible:
             for j, v in ida["x"].items():
-                dx = max(dx, abs(v - ref["x"].get(j, 0.0)))
+                delta = abs(v - ref["x"].get(j, 0.0))
+                if not math.isfinite(delta):
+                    dx = float("nan")
+                    break
+                dx = max(dx, delta)
         dvf = ida["vapor_fraction"] - ref.get("vapor_fraction", float("nan"))
         if ref.get("supercritical"):
             dvf = 0.0           # "vapour" vs "liquid" is only a label above the critical point
@@ -699,7 +708,7 @@ def summarize(rows: List[dict]) -> dict:
 
     def worst(key):
         vals = [abs(r[key]) for r in calc if math.isfinite(r[key])]
-        return max(vals) if vals else 0.0
+        return max(vals) if vals and len(vals) == len(calc) else float("nan")
 
     return {
         "streams_compared": len(calc),

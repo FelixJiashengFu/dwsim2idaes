@@ -51,6 +51,16 @@ jobs:
             exit 1
           fi
 
+      - name: Verify wheel includes the offline report templates
+        run: |
+          python -m pip wheel . --no-deps -w dist
+          python - <<'PY'
+          import pathlib, zipfile
+          with zipfile.ZipFile(next(pathlib.Path("dist").glob("*.whl"))) as wheel:
+              for asset in ("dashboard.html", "grid.html"):
+                  assert f"dwsim2idaes/{asset}" in wheel.namelist()
+          PY
+
       - name: Run 23 first-principles math & physics checks
         run: |
           set -o pipefail
@@ -88,7 +98,7 @@ jobs:
 
       - name: Install MathJax checker
         working-directory: scripts
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Validate TeX formulas, widths & relative links across all docs
-        run: node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md
+        run: node scripts/check_math.mjs docs/STUDIES.md README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md

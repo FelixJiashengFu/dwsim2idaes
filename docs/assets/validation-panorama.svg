@@ -8,7 +8,7 @@
   </defs>
   <rect x="0" y="0" width="1160" height="510" rx="16" fill="url(#bg-val)" stroke="#334155" stroke-width="1.5"/>
   <text x="26" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="17.5" font-weight="700" fill="#f8fafc">175 DWSIM Sample Flowsheets: Baseline Validation &amp; v0.2.0 Unblocked Scope</text>
-  <text x="26" y="56" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">Left: 175-sample baseline triage highlighting 51 samples unlocked by v0.2.0 features; Right: |ΔT| vs |ΔF| scatter over all 41 solved samples</text>
+  <text x="26" y="56" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">Left: 175-sample baseline triage highlighting 51 samples targeted by v0.2.0 features; Right: |ΔT| vs |ΔF| scatter over all 41 solved samples</text>
   <rect x="24" y="74" width="548" height="412" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.2"/>
   <text x="270" y="113" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#cbd5e1">Solved Optimal · Tight (≤1 K, ≤1%)</text>
   <rect x="280" y="100" width="224" height="18" rx="4" fill="#1e293b"/>
