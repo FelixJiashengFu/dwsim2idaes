@@ -42,6 +42,13 @@ class Validation:
     duties: List[dict] = field(default_factory=list)
     summary: dict = field(default_factory=dict)
     model: Optional[object] = None
+    # independent flash of every vapour-liquid state, see equilibrium.check_equilibrium()
+    equilibrium: dict = field(default_factory=dict)
+
+    @property
+    def false_equilibrium(self) -> List[dict]:
+        """Solved states that are no phase equilibrium according to an independent flash."""
+        return self.equilibrium.get("false_equilibrium", [])
 
     def assess(self, **limits) -> dict:
         """Check absolute deviations. Relative pressure and peak-normalized flow use fractions."""
@@ -60,6 +67,9 @@ class Validation:
         lines += ["", rt.format_comparison(self.streams)]
         if self.duties:
             lines += ["", rt.format_duties(self.duties)]
+        check = rt.format_equilibrium(self.equilibrium)
+        if check:
+            lines += [""] + check
         return "\n".join(lines)
 
     def to_html(self, conversion: Conversion, **limits) -> str:
@@ -76,6 +86,7 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
     t0 = time.time()
 
     def attempt(feed_vf: bool):
+        check = {}
         m = mod.build_model()
         mod.set_specifications(m)
         if not feed_vf:
@@ -85,15 +96,16 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         try:
             results = rt.solve(m, tee=tee)
             status, optimal = str(results.solver.termination_condition), rt._ok(results)
+            check = getattr(results, "dwsim2idaes_equilibrium", {})
         except Exception as err:            # e.g. IPOPT terminated by a signal
             status, optimal = f"solver failed: {str(err)[:120]}", False
-        return m, dof, failed, status, optimal
+        return m, dof, failed, status, optimal, check
 
-    m, dof, failed, status, optimal = attempt(True)
+    m, dof, failed, status, optimal, check = attempt(True)
     if not optimal and "vapor_fraction=" in conversion.code:
         # rt.solve() already retried from the same start with temperature specs;
         # this starts over, initialising every unit at the DWSIM feed temperatures
-        m, dof, failed, status, optimal = attempt(False)
+        m, dof, failed, status, optimal, check = attempt(False)
     rows = rt.compare(m, mod.STREAMS) if optimal else []
     return Validation(
         status=status,
@@ -105,4 +117,5 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         duties=rt.unit_duties(m, mod.DUTIES) if optimal else [],
         summary=rt.summarize(rows) if optimal else {},
         model=m if keep_model else None,
+        equilibrium=rt.name_streams(check, m, mod.STREAMS) if optimal and check else {},
     )

@@ -967,6 +967,7 @@ def stream_results(m, streams: Dict[str, dict]) -> Dict[str, dict]:
             row["vapor_fraction"] = _val(sb.phase_frac["Vap"]) if "Vap" in sb.phase_list else 0.0
         else:
             row["vapor_fraction"] = float("nan")
+        row["one_phase"] = _is_one_phase(sb, row["vapor_fraction"])
         out[tag] = row
     return out
 
@@ -987,9 +988,14 @@ def compare(m, streams: Dict[str, dict], flow_floor: float = 1e-6) -> List[dict]
                     dx = float("nan")
                     break
                 dx = max(dx, delta)
-        dvf = ida["vapor_fraction"] - ref.get("vapor_fraction", float("nan"))
-        if ref.get("supercritical"):
-            dvf = 0.0           # "vapour" vs "liquid" is only a label above the critical point
+        vf_ref = ref.get("vapor_fraction", float("nan"))
+        dvf = ida["vapor_fraction"] - vf_ref
+        if ref.get("supercritical") and ida["one_phase"] and not (
+                ONE_PHASE_TOL < vf_ref < 1.0 - ONE_PHASE_TOL):
+            # "vapour" vs "liquid" is only a label above the critical point. The flag comes
+            # from mole-averaged critical constants, which a wide-boiling two-phase stream
+            # can exceed, so it says nothing unless both sides have a single phase.
+            dvf = 0.0
         rows.append({
             "stream": tag,
             "is_feed": bool(ref.get("is_feed")),
@@ -1008,7 +1014,13 @@ def compare(m, streams: Dict[str, dict], flow_floor: float = 1e-6) -> List[dict]
 
 
 def summarize(rows: List[dict]) -> dict:
-    """Worst deviations over the streams the model actually computes."""
+    """Worst deviations over the streams the model actually computes.
+
+    ``max_abs_dvf_feeds`` covers the feeds: their T, P, flow and composition are fixed,
+    but the phase split is still a result of the property model.
+    """
+    feeds = [abs(r["dvf"]) for r in rows if r["is_feed"] and not r["negligible_flow"]
+             and math.isfinite(r["dvf"])]
     calc = [r for r in rows if not r["is_feed"] and not r["negligible_flow"]]
 
     def worst(key):
@@ -1023,6 +1035,7 @@ def summarize(rows: List[dict]) -> dict:
         "max_rel_dF": worst("dF_rel"),
         "max_abs_dvf": worst("dvf"),
         "max_abs_dx": worst("dx_max"),
+        "max_abs_dvf_feeds": max(feeds, default=0.0),
     }
 
 
@@ -1058,7 +1071,15 @@ def format_comparison(rows: List[dict]) -> str:
         f"max |dT| = {s['max_abs_dT_K']:.3g} K ({s['max_rel_dT']:.2%}), "
         f"max |dP| = {s['max_rel_dP']:.2%}, max |dF| = {s['max_rel_dF']:.2%}, "
         f"max |d vapour fraction| = {s['max_abs_dvf']:.3g}, max |dx| = {s['max_abs_dx']:.2g}")
+    lines += feed_warnings(rows)
     return "\n".join(lines)
+
+
+def feed_warnings(rows: List[dict]) -> List[str]:
+    """One line per feed that the model puts into another phase state than DWSIM."""
+    return [f"warning: feed {r['stream']} has vapour fraction {r['vf_idaes']:.4f} in the model, "
+            f"{r['vf_dwsim']:.4f} in DWSIM; units it enters start from another enthalpy"
+            for r in rows if r["is_feed"] and not r["negligible_flow"] and abs(r["dvf"]) > FEED_DVF_WARN]
 
 
 def unit_duties(m, duties: Dict[str, dict]) -> List[dict]:
