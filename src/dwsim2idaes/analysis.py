@@ -25,12 +25,20 @@ import pyomo.environ as pyo
 from . import runtime as rt
 
 
+# one step of a dotted path: a name with an optional index. Dots inside the
+# brackets belong to the index: Pyomo prints the time index as [0.0].
+_PATH_PART = re.compile(r"[^.\[\]]+(?:\[[^\]]*\])?")
+
+
 def _resolve_target(m, target: Union[str, Any]):
     """Resolve a Pyomo component/expression or dotted path relative to ``m.fs``."""
     if not isinstance(target, str):
         return target
+    parts = _PATH_PART.findall(target)
+    if ".".join(parts) != target:
+        raise ValueError(f"cannot read the variable path {target!r}")
     obj = m.fs
-    for part in target.split("."):
+    for part in parts:
         match = re.fullmatch(r"([^\[]+)\[(.+)\]", part)
         if match:
             obj = getattr(obj, match.group(1))
@@ -54,6 +62,18 @@ def _resolve_target(m, target: Union[str, Any]):
         if t0 in obj:
             return obj[t0]
     return obj
+
+
+def _fixed_variable(m, target: Union[str, Any], name: str):
+    """The scalar variable behind ``target``, which must be a fixed specification.
+
+    Fixing a variable the model computes would over-specify the model: every
+    solve then fails, or, in an optimisation, nothing is left to optimise.
+    """
+    var = _resolve_target(m, target)
+    if not getattr(var, "is_variable_type", lambda: False)() or not var.fixed:
+        raise ValueError(f"{name} must refer to a fixed scalar variable")
+    return var
 
 
 def _eval_output(m, spec: Union[str, Callable, Any]) -> float:
@@ -105,10 +125,10 @@ def parametric_sweep(
 
     Each point warm-starts from the preceding converged solution.  When
     ``restore=True`` (default), the model is restored to its exact pre-sweep
-    state upon return.
+    state upon return.  Raises ``ValueError`` if ``var`` is not a fixed variable.
     """
-    v = _resolve_target(m, var)
-    name = input_name or (var if isinstance(var, str) else v.name)
+    name = input_name or (var if isinstance(var, str) else getattr(var, "name", "var"))
+    v = _fixed_variable(m, var, name)
     rows = _sweep_points(m, {name: v}, ((float(x),) for x in values), outputs, restore, solve_kwargs)
     for row in rows:
         row["input"] = row.pop("inputs")[name]
@@ -191,9 +211,7 @@ def grid_sweep(m, axes, outputs, *, restore=True, solve_kwargs=None):
         raise ValueError("use distinct identifier labels excluding optimal, status and seconds")
     variables, ranges = {}, []
     for name, (target, values) in axes.items():
-        var = _resolve_target(m, target)
-        if not getattr(var, "is_variable_type", lambda: False)() or not var.fixed:
-            raise ValueError(f"{name} must refer to a fixed scalar variable")
+        var = _fixed_variable(m, target, name)
         if any(var is v for v in variables.values()):
             raise ValueError(f"duplicate variable for {name}")
         if isinstance(values, (str, bytes)):
@@ -255,7 +273,12 @@ def sensitivity_analysis(
     abs_step: float = 1e-6,
     solve_kwargs: Optional[dict] = None,
 ) -> SensitivityResult:
-    """Compute central-difference sensitivities ``dy_i / du_j`` around the converged EO solution."""
+    """Compute central-difference sensitivities ``dy_i / du_j`` around the converged EO solution.
+
+    Raises ``ValueError`` if an input is not a fixed variable.
+    """
+    for name, spec in inputs.items():
+        _fixed_variable(m, spec, name)
     snapshot = rt._snapshot(m)
     base_in = {k: float(pyo.value(_resolve_target(m, spec))) for k, spec in inputs.items()}
     base_out = {k: _eval_output(m, spec) for k, spec in outputs.items()}
@@ -367,30 +390,49 @@ def optimize_flowsheet(
         the dedicated ``m.fs.dwsim2idaes_opt`` block.
     sense:
         ``"minimize"`` (default) or ``"maximize"``.
+
+    Raises ``ValueError``, with all specifications unchanged, if freeing the decision
+    variables does not give one degree of freedom each.  If the solve fails, the
+    optimal objective and decisions are NaN.
     """
     if sense not in ("minimize", "maximize"):
         raise ValueError("sense must be 'minimize' or 'maximize'")
     pyo_sense = pyo.minimize if sense == "minimize" else pyo.maximize
+    if not decision_vars:
+        raise ValueError("specify at least one decision variable")
 
-    if hasattr(m.fs, "dwsim2idaes_opt"):
+    resolved_dec = {name: _resolve_target(m, target) for name, (target, _, _) in decision_vars.items()}
+    for name, v in resolved_dec.items():
+        if not getattr(v, "is_variable_type", lambda: False)():
+            raise ValueError(f"{name} must refer to a scalar variable")
+    # Count before the user's own constraints are added: an equality among those may
+    # take up a degree of freedom, but a decision variable that the model computes
+    # (a duty behind a fixed temperature) never adds one.
+    freed = [v for v in resolved_dec.values() if v.fixed]
+    computed = [name for name, v in resolved_dec.items() if not v.fixed]
+    if hasattr(m.fs, "dwsim2idaes_opt"):      # left by an earlier call
         m.fs.del_component("dwsim2idaes_opt")
+    for v in freed:
+        v.unfix()
+    free = rt.dof(m)
+    if not free == len(resolved_dec) == len({id(v) for v in resolved_dec.values()}):
+        for v in freed:
+            v.fix()
+        raise ValueError(
+            f"{len(resolved_dec)} decision variable(s) but {free} degree(s) of freedom"
+            + (f"; not a fixed specification: {', '.join(computed)}" if computed else ""))
+
     opt_blk = pyo.Block()
     m.fs.dwsim2idaes_opt = opt_blk
 
     obj_expr = objective(m) if callable(objective) and not hasattr(objective, "is_numeric_type") else objective
     baseline_obj = float(pyo.value(obj_expr))
-    base_dec: Dict[str, float] = {}
-    resolved_dec: Dict[str, Any] = {}
-    for name, (target, lb, ub) in decision_vars.items():
-        v = _resolve_target(m, target)
-        base_dec[name] = float(pyo.value(v))
-        if v.fixed:
-            v.unfix()
+    base_dec: Dict[str, float] = {name: float(pyo.value(v)) for name, v in resolved_dec.items()}
+    for name, (_, lb, ub) in decision_vars.items():
         if lb is not None:
-            v.setlb(float(lb))
+            resolved_dec[name].setlb(float(lb))
         if ub is not None:
-            v.setub(float(ub))
-        resolved_dec[name] = v
+            resolved_dec[name].setub(float(ub))
 
     opt_blk.obj = pyo.Objective(expr=obj_expr, sense=pyo_sense)
     for cname, cspec in (constraints or {}).items():
@@ -403,7 +445,8 @@ def optimize_flowsheet(
     ok = rt._ok(res)
     status = str(res.solver.termination_condition)
     opt_obj = float(pyo.value(obj_expr)) if ok else float("nan")
-    opt_dec = {k: float(pyo.value(v)) for k, v in resolved_dec.items()}
+    # a failed run leaves the last iterate in the model; it is not a result
+    opt_dec = {k: float(pyo.value(v)) if ok else float("nan") for k, v in resolved_dec.items()}
     return OptimizationResult(
         optimal=ok,
         status=status,
