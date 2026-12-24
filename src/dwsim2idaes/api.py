@@ -42,6 +42,7 @@ class Validation:
     duties: List[dict] = field(default_factory=list)
     summary: dict = field(default_factory=dict)
     model: Optional[object] = None
+    columns: List[dict] = field(default_factory=list)       # stage profiles against the stored ones
 
     def assess(self, **limits) -> dict:
         """Check absolute deviations. Relative pressure and peak-normalized flow use fractions."""
@@ -60,6 +61,9 @@ class Validation:
         lines += ["", rt.format_comparison(self.streams)]
         if self.duties:
             lines += ["", rt.format_duties(self.duties)]
+        if self.columns:
+            from .column import format_profile_deviations
+            lines += ["", format_profile_deviations(self.columns)]
         return "\n".join(lines)
 
     def to_html(self, conversion: Conversion, **limits) -> str:
@@ -73,6 +77,7 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
     """Build, initialise and solve the converted model; compare it with DWSIM."""
     from . import runtime as rt
     mod = load_module(conversion.code)
+    columns = getattr(mod, "COLUMNS", None)
     t0 = time.time()
 
     def attempt(feed_vf: bool):
@@ -83,7 +88,7 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         dof = rt.dof(m)
         failed = mod.initialize(m, outlvl=outlvl)
         try:
-            results = rt.solve(m, tee=tee)
+            results = mod.solve_with_columns(m, columns, tee=tee) if columns else rt.solve(m, tee=tee)
             status, optimal = str(results.solver.termination_condition), rt._ok(results)
         except Exception as err:            # e.g. IPOPT terminated by a signal
             status, optimal = f"solver failed: {str(err)[:120]}", False
@@ -95,6 +100,8 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         # this starts over, initialising every unit at the DWSIM feed temperatures
         m, dof, failed, status, optimal = attempt(False)
     rows = rt.compare(m, mod.STREAMS) if optimal else []
+    if columns and optimal:
+        rows = mod.mark_held_streams(rows, m, columns, mod.STREAMS)
     return Validation(
         status=status,
         optimal=optimal,
@@ -105,4 +112,5 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         duties=rt.unit_duties(m, mod.DUTIES) if optimal else [],
         summary=rt.summarize(rows) if optimal else {},
         model=m if keep_model else None,
+        columns=mod.profile_deviations(m, columns) if columns and optimal else [],
     )

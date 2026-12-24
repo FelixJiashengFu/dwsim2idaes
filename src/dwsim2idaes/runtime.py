@@ -634,6 +634,13 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
                 continue
             except Exception as err:
                 _restore(snapshot)
+                if hasattr(unit, "hold_products"):
+                    # a column that does not solve on its own would only spoil the full solve
+                    unit.hold_products()
+                    failed.append(name)
+                    _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
+                                 name, str(err)[:200])
+                    continue
                 _log.info("IDAES initialisation of %s failed (%s); solving it from the DWSIM state",
                           name, str(err)[:200])
             if not _direct_unit_init(unit, outlvl):

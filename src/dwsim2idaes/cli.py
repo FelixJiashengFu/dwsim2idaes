@@ -47,8 +47,10 @@ def _cmd_inspect(a) -> int:
     print(f"  material streams: {len(fs.streams)}, energy streams: {len(fs.energy_streams)}")
     print("  unit operations:")
     for kind, n in sorted(info["unit_kinds"].items()):
-        state = ("converted" if kind in SUPPORTED_UNITS else
-                 "unsupported" if kind in info["unsupported_units"] else "passed through / ignored")
+        state = ("unsupported" if kind in info["unsupported_units"] else
+                 "converted" if kind in SUPPORTED_UNITS else "passed through / ignored")
+        if state == "unsupported" and kind in SUPPORTED_UNITS and n > 1:
+            state = "not all convertible"       # columns are judged one by one
         print(f"    {n:3d} x {kind:<28} {state}")
     try:
         from .codegen import convert

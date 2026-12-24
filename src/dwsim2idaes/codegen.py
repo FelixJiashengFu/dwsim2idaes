@@ -53,6 +53,8 @@ class UnitPlan:
     init: List[str] = field(default_factory=list)
     internal_arcs: List[Tuple[str, str, str]] = field(default_factory=list)
     duty: Optional[dict] = None
+    # further duties under their own name, for units that have more than one
+    duties: Dict[str, dict] = field(default_factory=dict)
     # guesses for states inside the unit: block path -> (streams in, T, P, vapour, liquid)
     internal: Dict[str, dict] = field(default_factory=dict)
 
@@ -69,6 +71,7 @@ class Conversion:
     ignored_units: List[str]
     thermo_packages: Dict[str, dict] = field(default_factory=dict)
     reactions: Dict[str, dict] = field(default_factory=dict)
+    columns: Dict[str, dict] = field(default_factory=dict)      # unit key -> column data
     # converted units whose saved DWSIM streams do not close the mass balance:
     # unit tag -> (mass out - mass in) / max(mass in, mass out)
     reference_imbalance: Dict[str, float] = field(default_factory=dict)
@@ -108,6 +111,8 @@ class _Ctx:
         # set of (pkg_key, phase_mode) tuples needed in build_model()
         self.phase_sets: set = set()
         self.reactions: Dict[str, dict] = {}
+        self.thermo_packages: Dict[str, dict] = {}      # set by convert() before the handlers run
+        self.columns: Dict[str, dict] = {}              # unit key -> data of its MeshColumn
         flows = [s.flow_mol for s in fs.streams.values() if math.isfinite(s.flow_mol)]
         self.fmax = max(flows + [1e-30])
 
@@ -838,6 +843,23 @@ def _heat_exchanger(ctx: _Ctx, u: Unit) -> UnitPlan:
     return p
 
 
+def _column(ctx: _Ctx, u: Unit) -> UnitPlan:
+    from .column_convert import plan_column
+    return plan_column(ctx, u)
+
+
+def _column_blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
+    """Why a column has to stay cut; None for other units and for columns that can be converted."""
+    if u.kind not in COLUMN_KINDS:
+        return None
+    from .column_convert import blocker
+    return blocker(fs, u)
+
+
+# Not every unit of these classes is a column that can be converted (CapeOpenUO is any
+# CAPE-OPEN unit), so they count as supported per unit: see _column_blocker().
+COLUMN_KINDS = ("AbsorptionColumn", "CapeOpenUO", "DistillationColumn")
+
 HANDLERS: Dict[str, Callable[[_Ctx, Unit], UnitPlan]] = {
     "Heater": _heater,
     "Cooler": _cooler,
@@ -854,9 +876,15 @@ HANDLERS: Dict[str, Callable[[_Ctx, Unit], UnitPlan]] = {
     "Vessel": _vessel,
     "HeatExchanger": _heat_exchanger,
     "Reactor_Conversion": _conversion_reactor,
+    **dict.fromkeys(COLUMN_KINDS, _column),
 }
 
 SUPPORTED_UNITS = sorted(HANDLERS)
+
+
+def has_handler(fs: Flowsheet, u: Unit) -> bool:
+    """Whether this unit (not just its class) can be translated; see :data:`COLUMN_KINDS`."""
+    return u.kind in HANDLERS and not _column_blocker(fs, u)
 
 
 # ---------------------------------------------------------------------------
@@ -989,7 +1017,8 @@ def analyze(fs: Flowsheet) -> dict:
     kinds: Dict[str, int] = {}
     for u in fs.units.values():
         kinds[u.kind] = kinds.get(u.kind, 0) + 1
-    unsupported = sorted(k for k in kinds if k not in HANDLERS and k not in PASSTHROUGH and k not in LOGICAL)
+    unsupported = sorted({u.kind for u in fs.units.values()
+                          if u.kind not in PASSTHROUGH and u.kind not in LOGICAL and not has_handler(fs, u)})
     pk_ids = {u.package_id for u in fs.units.values() if u.kind in HANDLERS and u.package_id}
     pk_ids |= {s.package_id for s in fs.streams.values() if s.package_id}
     pk_kinds = sorted({fs.packages[i].kind for i in pk_ids if i in fs.packages}) or \
@@ -1059,17 +1088,26 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         raise ValueError("phases must be 'auto' or 'vle'")
     problems: List[str] = []
 
-    blocked = {uid: _blocker(fs, u) for uid, u in fs.units.items() if u.kind in HANDLERS}
-    converted = {uid: u for uid, u in fs.units.items() if u.kind in HANDLERS and not blocked[uid]}
+    no_column = {uid: r for uid, r in ((uid, _column_blocker(fs, u)) for uid, u in fs.units.items()) if r}
+    blocked = {uid: _blocker(fs, u) for uid, u in fs.units.items()
+               if u.kind in HANDLERS and u.kind not in COLUMN_KINDS}
+    converted = {uid: u for uid, u in fs.units.items()
+                 if u.kind in HANDLERS and not blocked.get(uid) and uid not in no_column}
     ignored = [u for u in fs.units.values() if u.kind in LOGICAL]
     unsupported = [u for u in fs.units.values()
-                   if u.kind not in HANDLERS and u.kind not in PASSTHROUGH and u.kind not in LOGICAL]
+                   if (u.kind not in HANDLERS and u.kind not in PASSTHROUGH and u.kind not in LOGICAL)
+                   or u.id in no_column]
     if unsupported and not cut_unsupported:
         kinds = sorted({u.kind for u in unsupported})
         problems.append("unsupported unit operations: " + ", ".join(
             f"{k} ({', '.join(u.tag for u in unsupported if u.kind == k)})" for k in kinds))
+        problems += [f"{fs.units[uid].kind} '{fs.units[uid].tag}': {why}" for uid, why in no_column.items()]
     early_notes: List[str] = []
     for u in unsupported:
+        if u.id in no_column:
+            early_notes.append(f"{u.kind} '{u.tag}' was cut out ({no_column[u.id]}): its outlet streams are feeds "
+                               "fixed at the DWSIM values")
+            continue
         early_notes.append(f"{u.kind} '{u.tag}' is not supported and was cut out: its outlet streams are "
                            "feeds fixed at the DWSIM values")
     for uid, reason in blocked.items():
@@ -1190,6 +1228,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
 
     key_of = {n: fs.compounds[n].key for n in present}
     ctx = _Ctx(fs, phases, pkg_key_of=pkg_key_of, default_pkg_key=default_pkg_key, key_of=key_of)
+    ctx.thermo_packages = thermo_packages
     for n in early_notes:
         ctx.note(n)
 
@@ -1311,6 +1350,8 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                  "around these units measure the reference, not the conversion")
 
     duties = {p.tag: p.duty for p in plans.values() if p.duty}
+    for p in plans.values():
+        duties.update(p.duties)
     code = _emit(
         ctx, fs, thermo, thermo_packages, list(plans.values()), arcs, feeds, streams,
         duties, key_of, closures, controller_lines,
@@ -1319,7 +1360,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         code=code, flowsheet=fs, thermo=thermo, streams=streams,
         units=list(plans.values()), notes=ctx.notes,
         cut_units=[u.tag for u in unsupported], ignored_units=[u.tag for u in ignored],
-        thermo_packages=thermo_packages, reactions=ctx.reactions,
+        thermo_packages=thermo_packages, reactions=ctx.reactions, columns=ctx.columns,
         reference_imbalance=imbalance,
     )
 
@@ -1385,6 +1426,8 @@ _IMPORT_LINES = {
     "StoichiometricReactor": "from idaes.models.unit_models import StoichiometricReactor",
     "GenericReactionParameterBlock":
         "from idaes.models.properties.modular_properties import GenericReactionParameterBlock",
+    "MeshColumn": "from dwsim2idaes.column import (\n    MeshColumn, column_property_config, format_profile_deviations, "
+                  "mark_held_streams,\n    profile_deviations, solve_with_columns)",
 }
 
 
@@ -1440,6 +1483,11 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     if ctx.reactions:
         a("# Stoichiometric reaction sets read from the DWSIM file.")
         a(_literal("REACTIONS", ctx.reactions))
+        a("")
+    if ctx.columns:
+        a("# Columns: specifications and the stage profile stored in the file, which is the starting")
+        a("# point of the solution and the reference for validation. Stage 1 is the top.")
+        a(_literal("COLUMNS", ctx.columns))
         a("")
     a("# Converged DWSIM stream results: used as the initial guess and as the reference")
     a("# for validation. 'ports' is where the stream lives in the IDAES flowsheet")
@@ -1533,14 +1581,24 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a("    set_specifications(m)")
     a("    rt.check_dof(m)")
     a("    initialize(m)")
-    a("    results = rt.solve(m, tee=tee)")
+    if ctx.columns:
+        a("    # holds a column at its DWSIM products if the flowsheet does not converge with it")
+        a("    results = solve_with_columns(m, COLUMNS, tee=tee)")
+    else:
+        a("    results = rt.solve(m, tee=tee)")
     a("    return m, results")
     a("")
     a("")
     a('if __name__ == "__main__":')
     a("    m, results = build_and_solve()")
     a('    print("solver:", results.solver.termination_condition)')
-    a("    print(rt.format_comparison(rt.compare(m, STREAMS)))")
+    if ctx.columns:
+        a("    rows = mark_held_streams(rt.compare(m, STREAMS), m, COLUMNS, STREAMS)")
+        a("    print(rt.format_comparison(rows))")
+        a("    print()")
+        a("    print(format_profile_deviations(profile_deviations(m, COLUMNS)))")
+    else:
+        a("    print(rt.format_comparison(rt.compare(m, STREAMS)))")
     a("    print()")
     a("    print(rt.format_duties(rt.unit_duties(m, DUTIES)))")
     return "\n".join(L) + "\n"

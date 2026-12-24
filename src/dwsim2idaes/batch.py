@@ -29,6 +29,7 @@ def case_record(path, conversion, validation, limits):
         "summary": v.summary,
         "streams": v.streams,
         "duties": v.duties,
+        "columns": v.columns,
         "assessment": v.assess(**limits),
         "models": {k: spec["model"] for k, spec in c.thermo_packages.items()},
         "compounds": len(c.thermo["components"]),

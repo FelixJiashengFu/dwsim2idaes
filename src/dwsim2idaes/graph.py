@@ -5,7 +5,7 @@ import html
 import math
 from typing import Dict, Optional
 
-from .codegen import Conversion, HANDLERS, LOGICAL, PASSTHROUGH, PHASE_TOL
+from .codegen import COLUMN_KINDS, Conversion, LOGICAL, PASSTHROUGH, PHASE_TOL, has_handler
 from .ir import Flowsheet, Stream
 
 
@@ -39,6 +39,7 @@ def to_mermaid(fs: Flowsheet, conversion: Optional[Conversion] = None, direction
         "    classDef unit fill:#0f172a,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc;",
         "    classDef reactor fill:#1e1b4b,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc;",
         "    classDef hx fill:#082f49,stroke:#22d3ee,stroke-width:1.5px,color:#f8fafc;",
+        "    classDef column fill:#172554,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc;",
         "    classDef cut fill:#292524,stroke:#f97316,stroke-width:1.5px,stroke-dasharray:5 3,color:#fed7aa;",
         "    classDef recycle fill:#1e293b,stroke:#facc15,stroke-width:1.5px,stroke-dasharray:4 3,color:#fef08a;",
         "    classDef terminal fill:#064e3b,stroke:#34d399,stroke-width:1.5px,color:#ecfdf5;",
@@ -52,8 +53,10 @@ def to_mermaid(fs: Flowsheet, conversion: Optional[Conversion] = None, direction
         lbl = f"{u.tag}<br/><i>{u.kind}</i>".replace('"', "'")
         if u.kind in PASSTHROUGH:
             lines.append(f'    {nid}{{{{"{lbl}"}}}}:::recycle')
-        elif u.tag in cut_tags or u.kind not in HANDLERS:
+        elif u.tag in cut_tags or not has_handler(fs, u):
             lines.append(f'    {nid}["{lbl} (cut)"]:::cut')
+        elif u.kind in COLUMN_KINDS:
+            lines.append(f'    {nid}[("{lbl}")]:::column')
         elif u.kind.startswith("Reactor"):
             lines.append(f'    {nid}[["{lbl}"]]:::reactor')
         elif u.kind in ("HeatExchanger", "Heater", "Cooler"):
@@ -104,7 +107,7 @@ def to_dot(fs: Flowsheet, conversion: Optional[Conversion] = None) -> str:
         extra = ""
         if u.kind in PASSTHROUGH:
             extra = ', style="dashed,filled", color="#facc15", fillcolor="#1e293b"'
-        elif u.tag in cut_tags or u.kind not in HANDLERS:
+        elif u.tag in cut_tags or not has_handler(fs, u):
             extra = ', style="dashed,filled", color="#f97316", fillcolor="#292524"'
         lines.append(f'  "{nid}" [label="{label}"{extra}];')
 
