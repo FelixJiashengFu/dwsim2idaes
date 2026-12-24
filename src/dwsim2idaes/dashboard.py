@@ -28,11 +28,12 @@ def _table(labels, rows):
 
 
 def _equilibrium_lines(row):
-    """The flash check in the words of the text report, plus the warnings about feeds."""
+    """The flash check and the reference K-values in the words of the text report, plus
+    the warnings about feeds."""
     if not row["optimal"]:
         return []
     from .equilibrium import format_equilibrium
-    from .runtime import feed_warnings
+    from .runtime import feed_warnings, format_reference_vle
     check = {
         "checked": row.get("equilibrium_checked", 0),
         "false_equilibrium": row.get("false_equilibrium", []),
@@ -40,7 +41,8 @@ def _equilibrium_lines(row):
         "root_condition_dropped": row.get("root_condition_dropped", []),
     }
     streams = [r for r in row["streams"] if r["dvf"] is not None]
-    return [line.strip() for line in format_equilibrium(check) + feed_warnings(streams)]
+    return [line.strip() for line in format_equilibrium(check) + feed_warnings(streams)
+            + format_reference_vle(row.get("reference_vle", []))]
 
 
 def _details(row):

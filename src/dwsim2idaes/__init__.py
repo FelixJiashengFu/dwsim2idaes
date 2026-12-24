@@ -15,6 +15,7 @@ from .analysis import (  # noqa: E402
     parametric_sweep,
     sensitivity_analysis,
 )
+from .audit import Audit, audit_file, audit_flowsheet  # noqa: E402
 from .graph import to_dot, to_html_report, to_mermaid  # noqa: E402
 
 __all__ = [
@@ -30,6 +31,9 @@ __all__ = [
     "load_module",
     "validate",
     "Validation",
+    "Audit",
+    "audit_file",
+    "audit_flowsheet",
     "grid_sweep",
     "GridResult",
     "parametric_sweep",

@@ -34,6 +34,9 @@ T_TOL = 0.1
 NEGLIGIBLE_FLOW = 1e-6
 # ln K below this for every compound: both phases are the same fluid
 TRIVIAL_LNK = 1e-3
+# K-values of compounds below this mole fraction in either phase are not compared:
+# they carry no material and are the least converged numbers of a flash
+TRACE = 1e-5
 _TINY = 1e-60
 _SLACK = 1e-6
 
@@ -475,6 +478,71 @@ def vle_states(m):
                     yield sb
 
 
+def compare_split(model, T: float, z: np.ndarray, vapor_fraction: float,
+                  x: Optional[np.ndarray] = None, y: Optional[np.ndarray] = None,
+                  tol: float = VF_TOL, t_tol: float = T_TOL):
+    """``(flash, True if it agrees)`` for a given phase split at ``T``.
+
+    ``x`` and ``y`` are the compositions of that split if it has two phases. It agrees
+    if the vapour fraction of a flash is within ``tol``, or lies within ``tol`` of the
+    range the flash covers when ``T`` moves by ``t_tol``.
+    """
+    two_phase = tol < vapor_fraction < 1.0 - tol and x is not None and y is not None
+    own_k = np.log(np.maximum(y, _TINY) / np.maximum(x, _TINY)) if two_phase else None
+    homogeneous = two_phase and np.abs(y - x).max() < 1e-4
+
+    def agrees(found: Flash) -> bool:
+        if found.phase == "fluid":
+            return not two_phase or homogeneous
+        return abs(found.vapor_fraction - vapor_fraction) <= tol
+
+    found = flash(model, T, z, own_k)
+    if not agrees(found):
+        found = flash(model, T, z)      # its own composition may lead nowhere
+    if agrees(found):
+        return found, True
+    near = [flash(model, T + dt, z) for dt in (-t_tol, t_tol)]
+    split = [f.vapor_fraction for f in near + [found] if f.phase != "fluid"]
+    return found, (any(agrees(f) for f in near)
+                   or bool(split) and min(split) - tol <= vapor_fraction <= max(split) + tol)
+
+
+def k_value_gap(model, T: float, x: np.ndarray, y: np.ndarray) -> Optional[dict]:
+    """Largest difference between given phase compositions and the K-values of a model.
+
+    Compares y/x with the ratio of the fugacity coefficients at these compositions;
+    ``deviation`` is ln(K_model / K_given). None if there is nothing to compare.
+    """
+    main = [i for i in range(len(model.comps)) if x[i] > TRACE and y[i] > TRACE]
+    if not main or max(abs(math.log(y[i] / x[i])) for i in main) < 1e-6:
+        return None                 # the same composition twice: no split was saved
+    ln_k = model.ln_phi(T, "Liq", x) - model.ln_phi(T, "Vap", y)
+    worst = max(main, key=lambda i: abs(ln_k[i] - math.log(y[i] / x[i])))
+    given = float(y[worst] / x[worst])
+    return {"compound": model.comps[worst], "stored": given,
+            "found": math.exp(min(ln_k[worst], 700.0)),
+            "deviation": float(ln_k[worst] - math.log(given))}
+
+
+def stored_k_values(sb, ref: dict) -> Optional[dict]:
+    """:func:`k_value_gap` of a state block for a stored state: ``ref`` has temperature,
+    pressure and the compositions ``xl`` and ``y`` of the phases."""
+    before = sb.pressure.value
+    try:
+        sb.pressure.set_value(ref["pressure"], skip_validation=True)
+        model = fugacity_model(sb)
+        x, y = (np.array([max(ref[p].get(j, 0.0), 0.0) for j in model.comps]) for p in ("xl", "y"))
+        if min(x.sum(), y.sum()) < 0.5:
+            return None
+        with _untouched(sb):
+            return k_value_gap(model, ref["temperature"], x / x.sum(), y / y.sum())
+    except Exception as err:            # information about the reference, never worth a failure
+        _log.debug("K-values of %s not compared: %s", sb.name, str(err)[:120])
+        return None
+    finally:
+        sb.pressure.set_value(before, skip_validation=True)
+
+
 def _check_block(sb, tol: float, t_tol: float) -> dict:
     """Compare one solved state block with a flash at its temperature and pressure."""
     model = fugacity_model(sb)
@@ -486,25 +554,8 @@ def _check_block(sb, tol: float, t_tol: float) -> dict:
     z = np.array([max(pyo.value(sb.mole_frac_comp[j]), _TINY) for j in model.comps])
     x, y = (np.array([max(pyo.value(sb.mole_frac_phase_comp[p, j]), _TINY) for j in model.comps])
             for p in ("Liq", "Vap"))
-    vf = row["vapor_fraction"]
-    two_phase = tol < vf < 1.0 - tol
-    own_k = np.log(y / x) if two_phase else None
-    homogeneous = np.abs(y - x).max() < 1e-4
-
-    def agrees(found: Flash) -> bool:
-        if found.phase == "fluid":
-            return not two_phase or homogeneous
-        return abs(found.vapor_fraction - vf) <= tol
-
     with _untouched(sb):
-        found = flash(model, T, z, own_k)
-        if not agrees(found):
-            found = flash(model, T, z)      # its own composition may lead nowhere
-        ok = agrees(found)
-        if not ok:
-            near = [flash(model, T + dt, z) for dt in (-t_tol, t_tol)]
-            split = [f.vapor_fraction for f in near + [found] if f.phase != "fluid"]
-            ok = any(agrees(f) for f in near) or bool(split) and min(split) - tol <= vf <= max(split) + tol
+        found, ok = compare_split(model, T, z, row["vapor_fraction"], x, y, tol, t_tol)
     row["flash_vapor_fraction"] = found.vapor_fraction
     row["false"] = not ok
     return row
@@ -515,7 +566,7 @@ def check_equilibrium(m, tol: float = VF_TOL, t_tol: float = T_TOL) -> dict:
 
     Returns ``checked`` (number of states compared), ``false_equilibrium`` (rows with
     the state block, its T, P, equilibrium temperature, its vapour fraction and the one
-    of the flash) and ``unknown`` (states where the flash gave no answer, with the
+    of the flash), ``unknown`` (states where the flash gave no answer, with the
     reason) and ``root_condition_dropped`` (see :func:`drop_excluded_root_conditions`).
     The model is left as it was.
     """

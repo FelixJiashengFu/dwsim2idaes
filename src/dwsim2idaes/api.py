@@ -44,6 +44,8 @@ class Validation:
     model: Optional[object] = None
     # independent flash of every vapour-liquid state, see equilibrium.check_equilibrium()
     equilibrium: dict = field(default_factory=dict)
+    # stored K-values against the converted property model, see runtime.reference_vle()
+    reference_vle: List[dict] = field(default_factory=list)
 
     @property
     def false_equilibrium(self) -> List[dict]:
@@ -70,6 +72,9 @@ class Validation:
         check = rt.format_equilibrium(self.equilibrium)
         if check:
             lines += [""] + check
+        reference = rt.format_reference_vle(self.reference_vle)
+        if reference:
+            lines += [""] + reference
         return "\n".join(lines)
 
     def to_html(self, conversion: Conversion, **limits) -> str:
@@ -107,6 +112,10 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         # this starts over, initialising every unit at the DWSIM feed temperatures
         m, dof, failed, status, optimal, check = attempt(False)
     rows = rt.compare(m, mod.STREAMS) if optimal else []
+    # a split with a second liquid or a solid is no vapour-liquid equilibrium
+    other = {s.tag for s in conversion.flowsheet.streams.values()
+             if s.liquid2_fraction > 1e-6 or s.solid_fraction > 1e-6}
+    reference = {tag: ref for tag, ref in mod.STREAMS.items() if tag.rstrip("'") not in other}
     return Validation(
         status=status,
         optimal=optimal,
@@ -118,4 +127,5 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         summary=rt.summarize(rows) if optimal else {},
         model=m if keep_model else None,
         equilibrium=rt.name_streams(check, m, mod.STREAMS) if optimal and check else {},
+        reference_vle=rt.reference_vle(m, reference) if optimal else [],
     )

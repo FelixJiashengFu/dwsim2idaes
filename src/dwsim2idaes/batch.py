@@ -33,6 +33,7 @@ def case_record(path, conversion, validation, limits):
         "false_equilibrium": v.false_equilibrium,
         "equilibrium_unknown": v.equilibrium.get("unknown", []),
         "root_condition_dropped": v.equilibrium.get("root_condition_dropped", []),
+        "reference_vle": v.reference_vle,
         "assessment": v.assess(**limits),
         "models": {k: spec["model"] for k, spec in c.thermo_packages.items()},
         "compounds": len(c.thermo["components"]),

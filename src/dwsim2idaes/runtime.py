@@ -24,7 +24,7 @@ from idaes.core.util.model_statistics import degrees_of_freedom
 
 from .equilibrium import (
     check_equilibrium, drop_excluded_root_conditions, format_equilibrium, seed_from_flash,
-    temperature_of_split, vle_states)
+    stored_k_values, temperature_of_split, vle_states)
 
 _log = logging.getLogger("dwsim2idaes")
 
@@ -1051,6 +1051,40 @@ def name_streams(check: dict, m, streams: Dict[str, dict]) -> dict:
     for row in check["false_equilibrium"] + check["unknown"]:
         row["stream"] = tags.get(row["block"])
     return check
+
+
+def reference_vle(m, streams: Dict[str, dict]) -> List[dict]:
+    """How well the property model reproduces the K-values DWSIM saved.
+
+    One row per two-phase stream of the reference table, evaluated at the temperature,
+    pressure and phase compositions of DWSIM, so it does not depend on the solution.
+    A large ``deviation`` (ln K) means that results around the stream differ because
+    of the property data, whatever the unit models do. The model is left as it was.
+    """
+    t = _t0(m)
+    rows = []
+    for tag, ref in streams.items():
+        if not (ref.get("y") and ref.get("xl") and ref["flow_mol"] > 0.0):
+            continue
+        blocks = [get(m, ref["block"])[t]] if ref.get("block") else \
+            [state_block(get(m, p), t) for p in ref["ports"]]
+        sb = next((b for b in blocks if b is not None and b.component("_teq") is not None), None)
+        gap = stored_k_values(sb, ref) if sb is not None else None
+        if gap is not None:
+            rows.append({"stream": tag, **gap})
+    return rows
+
+
+def format_reference_vle(rows: List[dict], tol: float = 0.05) -> List[str]:
+    """Lines for a text report about the K-values that differ by more than ``tol``."""
+    bad = [r for r in rows if abs(r["deviation"]) > tol]
+    if not bad:
+        return []
+    lines = [f"the property model does not reproduce the K-values saved in the DWSIM file for "
+             f"{len(bad)} of {len(rows)} two-phase stream(s); deviations around them come from the "
+             "property data, not from the solution:"]
+    return lines + [f"  {r['stream']}: K of {r['compound']} {r['stored']:.4g} in the file, {r['found']:.4g} "
+                    f"with the model at the same compositions" for r in bad]
 
 
 def format_comparison(rows: List[dict]) -> str:
