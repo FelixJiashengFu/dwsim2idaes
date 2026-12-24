@@ -10,7 +10,7 @@ import math
 from typing import Sequence, Tuple
 
 import numpy as np
-from pyomo.environ import exp, log
+from pyomo.environ import exp, log, tanh
 
 R_GAS = 8.314462618  # J/mol/K
 
@@ -299,6 +299,30 @@ def psat_value(spec: dict, T, tc: float, pc: float, omega: float):
     return pc * exp(f0 + omega * f1)
 
 
+def ln_psat_value(spec: dict, T, tc: float, pc: float, omega: float):
+    """``ln(Psat / Pa)``; the direct forms avoid exp() overflow and underflow."""
+    if spec["form"] == "eq":
+        n = int(spec["eq"])
+        A, B, C, D, E = spec["c"]
+        s = math.log(spec["scale"]) if spec["scale"] != 1.0 else 0.0
+        if n == 101:
+            return s + A + B / T + C * log(T) + D * T**E
+        if n in (10, 207):
+            return s + A - B / (T + C)
+        if n == 115:
+            return s + A + B / T + C * log(T) + D * T**2 + E / T**2
+        if n == 119:
+            return s + A / T + B + C * T + D * T**2 + E * log(T)
+        if n == 208:
+            return s + math.log(10.0) * (A - B / (T + C))
+    elif spec["form"] == "lee_kesler":
+        Tr = T / tc
+        f0 = 5.92714 - 6.09648 / Tr - 1.28862 * log(Tr) + 0.169347 * Tr**6
+        f1 = 15.2518 - 15.6875 / Tr - 13.4721 * log(Tr) + 0.43577 * Tr**6
+        return math.log(pc) + f0 + omega * f1
+    return log(psat_value(spec, T, tc, pc, omega))
+
+
 def dpsat_dT_value(spec: dict, T, tc: float, pc: float, omega: float):
     """Exact analytic derivative ``dPsat/dT`` in Pa/K (floats or Pyomo expr)."""
     if spec["form"] == "eq":
@@ -400,3 +424,123 @@ def ln_poynting_value(psat_spec: dict, dens_spec: dict, P, T, tc: float, pc: flo
     ps = psat_value(psat_spec, smooth_min(T, 0.98 * tc), tc, pc, omega)
     rho = dens_liq_value(dens_spec, T, tc, pc)
     return ((P - ps) ** 2 + POYNTING_EPS_PA ** 2) ** 0.5 / (rho * R_GAS * T)
+
+
+# --------------------------------------------------------------------------
+# Henry's law for compounds above their critical temperature
+# --------------------------------------------------------------------------
+# Solubility constant Hcp in water at 298.15 K, mol/(m3 Pa), and its temperature
+# coefficient C = -d ln(Hcp)/d(1/T), K, by CAS number.  Selected values from
+# R. Sander, "Compilation of Henry's law constants (version 5.0.0) for water as
+# solvent", Atmos. Chem. Phys. 23, 10901-12440 (2023), doi:10.5194/acp-23-10901-2023,
+# CC BY 4.0.  The compilation lists several measurements per compound; these are the
+# ones whose values DWSIM uses.
+HENRY_SANDER = {
+    "1333-74-0": (7.8e-6, 530.0),       # hydrogen
+    "7440-59-7": (3.9e-6, 15.0),        # helium
+    "7440-01-9": (4.5e-6, 430.0),       # neon
+    "7440-37-1": (1.4e-5, 1700.0),      # argon
+    "7439-90-9": (2.5e-5, 1700.0),      # krypton
+    "7440-63-3": (4.4e-5, 2200.0),      # xenon
+    "7727-37-9": (6.4e-6, 1600.0),      # nitrogen
+    "7782-44-7": (1.3e-5, 1500.0),      # oxygen
+    "10028-15-6": (1.0e-4, 2800.0),     # ozone
+    "630-08-0": (9.7e-6, 1300.0),       # carbon monoxide
+    "124-38-9": (3.3e-4, 2400.0),       # carbon dioxide
+    "74-82-8": (1.4e-5, 1900.0),        # methane
+    "74-84-0": (1.9e-5, 2400.0),        # ethane
+    "74-98-6": (1.5e-5, 2700.0),        # propane
+    "106-97-8": (1.2e-5, 3100.0),       # n-butane
+    "75-28-5": (9.1e-6, 2700.0),        # isobutane
+    "74-85-1": (5.9e-5, 2200.0),        # ethylene
+    "115-07-1": (7.3e-5, 3400.0),       # propylene
+    "106-98-9": (1.3e-4, 6400.0),       # 1-butene
+    "115-11-7": (5.6e-5, 3000.0),       # isobutene
+    "106-99-0": (1.4e-4, 4500.0),       # 1,3-butadiene
+    "74-86-2": (4.1e-4, 1700.0),        # acetylene
+    "7783-06-4": (1.0e-3, 2100.0),      # hydrogen sulfide
+    "463-58-1": (2.1e-4, 3300.0),       # carbonyl sulfide
+    "7446-09-5": (1.3e-2, 2900.0),      # sulfur dioxide
+    "10102-43-9": (1.9e-5, 1600.0),     # nitric oxide
+    "10024-97-2": (2.4e-4, 2700.0),     # nitrous oxide
+    "7664-41-7": (5.9e-1, 4200.0),      # ammonia
+    "7782-50-5": (9.2e-4, 2000.0),      # chlorine
+    "50-00-0": (3.2e-1, 6800.0),        # formaldehyde
+    "74-87-3": (1.3e-3, 3300.0),        # methyl chloride
+    "75-01-4": (3.8e-4, 3100.0),        # vinyl chloride
+    "75-00-3": (8.3e-4, 2800.0),        # ethyl chloride
+    "7783-54-2": (7.9e-6, 1900.0),      # nitrogen trifluoride
+    "2551-62-4": (2.4e-6, 3100.0),      # sulfur hexafluoride
+    "75-73-0": (2.1e-6, 2300.0),        # carbon tetrafluoride
+}
+# The compounds of the list that DWSIM files up to 8.6 use.  Those files give CO, CO2,
+# ethylene and 1-butene the default below; the longer list came later.
+HENRY_SHORT_LIST = {
+    "1333-74-0", "7440-59-7", "7440-01-9", "7440-37-1", "7439-90-9", "7440-63-3", "7727-37-9",
+    "7782-44-7", "10028-15-6", "74-82-8", "7783-06-4", "7446-09-5", "10102-43-9", "10024-97-2",
+    "7664-41-7", "7782-50-5", "7783-54-2", "2551-62-4",
+}
+HENRY_OXYGEN_DWSIM6 = (1.2e-5, 1700.0)  # another measurement of the compilation, used up to DWSIM 6
+HENRY_DEFAULT = (6.4e-6, 1600.0)        # DWSIM's fallback for any other compound: nitrogen
+
+# reduced temperatures between which each kind of switch acts
+HENRY_WINDOW = {"blend": (0.98, 1.02), "tc": (1.0, 1.0)}
+
+# DWSIM divides by the molar density of water, 996 kg/m3 / 18 g/mol
+_LN_C_WATER = math.log(996.0 * 1000.0 / 18.0)
+
+
+def ln_henry_value(henry: dict, T):
+    """``ln`` of Henry's constant in Pa (partial pressure over mole fraction in the liquid).
+
+    Below ``t_ext``, a temperature well under every stream that contains the compound,
+    the constant is bent downwards.  The smooth VLE formulation solves a bubble-point
+    equation for every stream, and Henry's constant alone puts the bubble point of a
+    gas near 100 K, outside the temperature bounds and where the mole fractions of
+    heavy compounds underflow.  All that matters of that number is that it lies below
+    the stream temperature; the bend moves it to 40 K or less below ``t_ext``.
+    """
+    ln_h = _LN_C_WATER - math.log(henry["hcp"]) - henry["c"] * (1.0 / T - 1.0 / 298.15)
+    if henry.get("t_ext"):
+        ln_h = ln_h - (smooth_max(henry["t_ext"] - T, 0.0) / 10.0) ** 2
+    return ln_h
+
+
+def always_henry(henry) -> bool:
+    return bool(henry) and henry["switch"] is None
+
+
+def henry_weight(henry: dict, T, tc: float):
+    """Share of Henry's law in the liquid reference fugacity, 0 far below and 1 far above Tc.
+
+    ``switch="blend"`` is DWSIM >= 5.8, which interpolates linearly from 0.98 Tc to
+    1.02 Tc; ``switch="tc"`` is older versions, which change over at Tc.  Henry's
+    constant is often 1000 times the vapour pressure, so the share must vanish
+    exponentially below the window or it would spoil the subcritical K-values;
+    that is what the tanh terms do.  They blur the lower end over about 0.0002 Tc
+    and round the upper end by up to 4 %.
+    """
+    if henry["switch"] == "tc":
+        return 0.5 * (1.0 + tanh((T / tc - 1.0) / 0.001))
+    u = (T / tc - 0.98) / 0.04
+    d = 0.005
+    ramp = 0.5 * (1.0 + tanh(u / (2.0 * d))) * (u**2 + d**2) ** 0.5
+    return ramp / (1.0 + ramp**16) ** (1.0 / 16.0)
+
+
+def ln_liquid_reference_value(psat_spec: dict, henry, T, tc: float, pc: float, omega: float, ln_factor=0.0):
+    """``ln(f_i / x_i)`` in Pa of a dissolved compound, for floats and Pyomo expressions.
+
+    Below Tc this is the vapour pressure times ``exp(ln_factor)`` (activity
+    coefficient and Poynting factor), above Tc Henry's constant alone, as in DWSIM.
+    ``henry`` is ``None`` for a compound that stays subcritical, or a dict with
+    ``hcp``, ``c`` and ``switch`` (``None``: always above Tc).
+    """
+    if not henry:
+        return ln_factor + ln_psat_value(psat_spec, T, tc, pc, omega)
+    if always_henry(henry):
+        return ln_henry_value(henry, T)
+    lo, hi = HENRY_WINDOW[henry["switch"]]
+    w = henry_weight(henry, T, tc)
+    sub = exp(ln_factor + ln_psat_value(psat_spec, smooth_min(T, lo * tc, 1e-4), tc, pc, omega))
+    return log((1.0 - w) * sub + w * exp(ln_henry_value(henry, smooth_max(T, hi * tc, 1e-4))))

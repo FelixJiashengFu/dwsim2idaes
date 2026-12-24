@@ -142,6 +142,11 @@ def _dw(cobj) -> dict:
     return cobj.config.parameter_data["dwsim"]
 
 
+def _ln_liquid_ref(d: dict, Tk, ln_factor=0.0):
+    return corr.ln_liquid_reference_value(
+        d["psat"], d.get("henry"), Tk, d["tc"], d["pc"], d["omega"], ln_factor)
+
+
 class DwsimPure:
     """DWSIM/ChemSep correlations for ideal gas Cp, Psat, Hvap and liquid density.
 
@@ -180,6 +185,12 @@ class DwsimPure:
             return pyunits.convert(s, b.params.get_metadata().derived_units.ENTROPY_MOLE)
 
     class pressure_sat_comp:
+        """Vapour pressure, or Henry's constant for a compound above its critical temperature.
+
+        A compound whose spec entry has ``henry`` follows
+        :func:`correlations.ln_liquid_reference_value`; see there for the switch.
+        """
+
         @staticmethod
         def build_parameters(cobj):
             pass
@@ -189,6 +200,12 @@ class DwsimPure:
             d = _dw(cobj)
             du = b.params.get_metadata().derived_units
             Tk = _T(b, T)
+            if d.get("henry"):
+                if dT:
+                    # only IDAES' bubble and dew temperature estimates ask for the slope
+                    hi, lo = (exp(_ln_liquid_ref(d, Tk + h)) for h in (0.01, -0.01))
+                    return pyunits.convert((hi - lo) / 0.02 * pyunits.Pa / pyunits.K, du.PRESSURE / du.TEMPERATURE)
+                return pyunits.convert(exp(_ln_liquid_ref(d, Tk)) * pyunits.Pa, du.PRESSURE)
             if dT:
                 dp = corr.dpsat_dT_value(d["psat"], Tk, d["tc"], d["pc"], d["omega"])
                 return pyunits.convert(dp * pyunits.Pa / pyunits.K, du.PRESSURE / du.TEMPERATURE)
@@ -197,30 +214,7 @@ class DwsimPure:
 
         @staticmethod
         def return_log_expression(b, cobj, T):
-            d = _dw(cobj)
-            Tk = _T(b, T)
-            spec = d["psat"]
-            # Direct log-space forms avoid exp() overflow/underflow in LogBubbleDew
-            if spec["form"] == "eq":
-                n = int(spec["eq"])
-                A, B, C, D, E = spec["c"]
-                s = math.log(spec["scale"]) if spec["scale"] != 1.0 else 0.0
-                if n == 101:
-                    return s + A + B / Tk + C * log(Tk) + D * Tk**E
-                if n in (10, 207):
-                    return s + A - B / (Tk + C)
-                if n == 115:
-                    return s + A + B / Tk + C * log(Tk) + D * Tk**2 + E / Tk**2
-                if n == 119:
-                    return s + A / Tk + B + C * Tk + D * Tk**2 + E * log(Tk)
-                if n == 208:
-                    return s + math.log(10.0) * (A - B / (Tk + C))
-            elif spec["form"] == "lee_kesler":
-                Tr = Tk / d["tc"]
-                f0 = 5.92714 - 6.09648 / Tr - 1.28862 * log(Tr) + 0.169347 * Tr**6
-                f1 = 15.2518 - 15.6875 / Tr - 13.4721 * log(Tr) + 0.43577 * Tr**6
-                return math.log(d["pc"]) + f0 + d["omega"] * f1
-            return log(corr.psat_value(spec, Tk, d["tc"], d["pc"], d["omega"]))
+            return _ln_liquid_ref(_dw(cobj), _T(b, T))
 
     class dens_mol_liq_comp:
         @staticmethod
@@ -259,9 +253,8 @@ class DwsimPure:
             d = _dw(cobj)
             Tk = _T(b, T)
             hv = corr.hvap_value(d["hvap"], Tk, d["tc"])
-            ps = corr.psat_value(d["psat"], Tk, d["tc"], d["pc"], d["omega"])
-            pref = pyunits.convert(b.params.pressure_ref, to_units=pyunits.Pa) / pyunits.Pa
-            ds = (-hv / Tk - corr.R_GAS * log(ps / pref)) * pyunits.J / pyunits.mol / pyunits.K
+            pref = value(pyunits.convert(b.params.pressure_ref, to_units=pyunits.Pa))
+            ds = (-hv / Tk - corr.R_GAS * (_ln_liquid_ref(d, Tk) - math.log(pref))) * pyunits.J / pyunits.mol / pyunits.K
             s = DwsimPure.entr_mol_ig_comp.return_expression(b, cobj, T)
             return s + pyunits.convert(ds, b.params.get_metadata().derived_units.ENTROPY_MOLE)
 
@@ -550,16 +543,15 @@ class _ActivityLiquidBase(Ideal):
 
         Every fugacity expression below goes through this method, so all
         activity-coefficient models share DWSIM's reference fugacity: vapour
-        pressure times Poynting factor.
+        pressure times Poynting factor, or Henry's constant (without activity
+        coefficient) for a compound above its critical temperature.
         """
-        c = b.params.get_component(j)
-        ln_f = ln_g + DwsimPure.pressure_sat_comp.return_log_expression(b, c, T)
-        if cls._option(b, "poynting"):
-            d = _dw(c)
+        d = _dw(b.params.get_component(j))
+        Tk = _T(b, T)
+        if cls._option(b, "poynting") and not corr.always_henry(d.get("henry")):
             Pa = pyunits.convert(P, to_units=pyunits.Pa) / pyunits.Pa
-            ln_f = ln_f + corr.ln_poynting_value(
-                d["psat"], d["dens_liq"], Pa, _T(b, T), d["tc"], d["pc"], d["omega"])
-        return ln_f
+            ln_g = ln_g + corr.ln_poynting_value(d["psat"], d["dens_liq"], Pa, Tk, d["tc"], d["pc"], d["omega"])
+        return _ln_liquid_ref(d, Tk, ln_g)
 
     @classmethod
     def act_coeff_phase_comp(cls, b, p, j):
@@ -762,6 +754,90 @@ def _conflicting_pairs(pkg: PropertyPackage, model: str, names) -> list:
     return out
 
 
+def _version(fs: Flowsheet) -> tuple:
+    try:
+        return tuple(int(v) for v in fs.dwsim_version.split(".")[:2])
+    except ValueError:
+        return ()
+
+
+def _henry_candidates(cas: str, version: tuple) -> list:
+    """``(origin, (Hcp, C))`` pairs DWSIM may have used, the likeliest for this version first."""
+    table = [("tabulated", corr.HENRY_SANDER[cas])] if cas in corr.HENRY_SANDER else []
+    if cas == "7782-44-7":
+        table.insert(0 if version and version < (7, 0) else 1, ("tabulated", corr.HENRY_OXYGEN_DWSIM6))
+    default = [("DWSIM's default, which is nitrogen's", corr.HENRY_DEFAULT)]
+    if version and version <= (8, 6) and cas not in corr.HENRY_SHORT_LIST:
+        return default + table
+    return table + default
+
+
+# package kinds that use Henry's law; UNIFAC and its variants share DWSIM's activity base class
+_HENRY_KINDS = {"Raoult", "NRTL", "UNIQUAC", "Wilson", "UNIFAC", "UNIFACLL", "MODFAC", "NISTMFAC"}
+
+
+HENRY_T_MARGIN = 50.0       # K below the coldest stream with the compound; see correlations.ln_henry_value
+
+
+def _henry_entries(fs: Flowsheet, names: Iterable[str]):
+    """Henry's law data for the compounds that dissolve above their critical temperature.
+
+    Returns ``({name: entry}, notes)``.  DWSIM's Raoult and activity-coefficient
+    packages replace the vapour pressure by Henry's constant there.  Which compounds
+    are concerned is read from the temperatures of the file's streams that contain
+    liquid; a compound that occurs in vapour only is judged by those streams.
+    Which constants the DWSIM version of the file used is checked against the phase
+    compositions it stored, because the version alone does not tell for every compound.
+    """
+    version = _version(fs)
+    # 5.1 changes over at Tc, 5.8 and later interpolate from 0.98 Tc to 1.02 Tc; the
+    # samples hold no stream that dates the change more closely
+    switch = "tc" if version and version < (5, 8) else "blend"
+    lo, hi = corr.HENRY_WINDOW[switch]
+    # all such streams of the file, not only this package's, so that equal packages stay equal
+    streams = [s for s in fs.streams.values()
+               if s.flow_mol > 0 and s.temperature > 0 and s.pressure > 0
+               and (s.package_id not in fs.packages or fs.packages[s.package_id].kind in _HENRY_KINDS)]
+    entries, notes = {}, []
+    for n in names:
+        c = fs.compounds[n]
+        with_n = [s for s in streams if s.z.get(n, 0.0) > 1e-9]
+        wet = [s for s in with_n if s.vapor_fraction < 1.0 - 1e-6]
+        tr = [s.temperature / c.tc for s in (wet or with_n)]
+        if not tr or max(tr) <= lo or (not wet and min(tr) < hi):
+            continue
+        candidates = _henry_candidates(c.cas, version)
+        origin, (hcp, cc) = candidates[0]
+        # y*P/x of the stored two-phase streams is Henry's constant itself
+        stored = [(s.temperature, math.log(s.vapor.x[n] * s.pressure / s.liquid.x[n])) for s in wet
+                  if 1e-6 < s.vapor_fraction and s.temperature >= max(hi, 1.0) * c.tc
+                  and s.liquid2_fraction < 1e-9 and s.solid_fraction < 1e-9
+                  and s.liquid.x.get(n, 0.0) > 1e-9 and s.vapor.x.get(n, 0.0) > 1e-9]
+        check = ""
+        if stored:
+            # count matches instead of averaging: some files hold snapshots of a dynamic run,
+            # whose streams are partly out of equilibrium
+            def matches(cand):
+                h = {"hcp": cand[1][0], "c": cand[1][1]}
+                return sum(abs(ln_h - corr.ln_henry_value(h, T)) < 0.02 for T, ln_h in stored)
+            best = max(candidates, key=matches)
+            k = matches(best)
+            if k:
+                origin, (hcp, cc) = best
+            check = f"; {'reproduces' if k else 'does not reproduce'} the stored equilibrium of {k or len(stored)}" \
+                    f"{f' of {len(stored)}' if k and k < len(stored) else ''} stream(s)"
+        crosses = min(tr) < hi
+        entries[n] = {"hcp": hcp, "c": cc, "switch": switch if crosses else None}
+        if not crosses:
+            entries[n]["t_ext"] = round(min(s.temperature for s in with_n) - HENRY_T_MARGIN, 2)
+        notes.append(
+            f"{n} is above its critical temperature{' in part of the flowsheet' if crosses else ''}; as in DWSIM "
+            f"it dissolves by Henry's law {'there ' if crosses else ''}instead of an extrapolated vapour pressure "
+            f"(Hcp = {hcp:g} mol/(m3 Pa), C = {cc:g} K, {origin}{check})"
+        )
+    return entries, notes
+
+
 def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterable[str]] = None,
                 t_range=None, p_range=None, flow_max=None) -> dict:
     """Collect everything the IDAES property package needs, as plain data."""
@@ -782,6 +858,10 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
 
     comps, notes = {}, []
     needs_hvap = model not in CUBIC_MODELS
+    henry = {}
+    if model not in CUBIC_MODELS:
+        henry, henry_notes = _henry_entries(fs, names)
+        notes.extend(henry_notes)
     for n in names:
         c = fs.compounds[n]
         if c.is_petroleum_fraction:
@@ -808,6 +888,8 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
                     "correlation is used for liquid enthalpy"
                 )
             entry["hvap"] = hv
+        if n in henry:
+            entry["henry"] = henry[n]
         if model == "UNIQUAC":
             if not (c.uniquac_r > 0 and c.uniquac_q > 0):
                 raise ThermoError(f"compound '{n}' has no UNIQUAC structural parameters (UNIQUAC_R / UNIQUAC_Q)")
@@ -934,7 +1016,7 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
             "omega": c["omega"],
             "dwsim": {
                 k: c.get(k)
-                for k in ("tc", "pc", "omega", "cp_ig", "psat", "hvap", "dens_liq",
+                for k in ("tc", "pc", "omega", "cp_ig", "psat", "henry", "hvap", "dens_liq",
                           "uniquac_r", "uniquac_q", "v_liq_ref")
             },
         }

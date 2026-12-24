@@ -13,6 +13,7 @@ from idaes.models.properties.modular_properties import GenericParameterBlock
 
 import fixture
 from dwsim2idaes import correlations as corr
+from dwsim2idaes import runtime as rt
 from dwsim2idaes import thermo as th
 from dwsim2idaes.reader import read_flowsheet
 from dwsim2idaes.thermo import build_property_config, enthalpy_mode, thermo_spec
@@ -368,3 +369,144 @@ def test_chedl_correlations_are_per_kilogram():
     h = corr.hvap_spec("ChEDL Thermo", "5", [654.212783017248, -1.14879110987162, 0.000835124092619204,
                                              3.79071974857846e-06, -1.32889840049275e-08], mw=mw, nbp=274.03, tc=tc)
     assert pyo.value(corr.hvap_value(h, 274.03, tc)) == pytest.approx(22.7e3, rel=0.05)   # J/mol
+
+
+# ---------------------------------------------------------------------------
+# Henry's law above the critical temperature (Raoult and activity packages)
+# ---------------------------------------------------------------------------
+def _henry_pa(hcp, c, T):
+    return 996.0 * 1000.0 / 18.0 / (hcp * math.exp(c * (1.0 / T - 1.0 / 298.15)))
+
+
+def _with_gas(path, gas, T, x_gas, y_gas, *, P=1e6, package="Raoult", version=None, extra=()):
+    """Water with a dissolved gas at a stored two-phase state, plus liquid streams at other temperatures."""
+    z = {gas: 0.5 * (x_gas + y_gas), "Water": 1.0 - 0.5 * (x_gas + y_gas)}
+    kw = dict(compounds=(gas, "Water"), package=package)
+    if package == "NRTL":
+        kw["nrtl"] = {(gas, "Water"): dict(A12=500.0, A21=300.0, alpha12=0.3)}
+    streams = [fixture.stream("MAT-in", "FEED", T, P, 10.0, z, 0.5, x={gas: x_gas, "Water": 1 - x_gas},
+                              y={gas: y_gas, "Water": 1 - y_gas})]
+    streams += [fixture.stream(f"MAT-{i}", f"S{i}", t, P, 1.0, z, 0.0) for i, t in enumerate(extra)]
+    tree = fixture.build_xml(streams, [], **kw)
+    if version:
+        tree.getroot().find("GeneralInfo/BuildVersion").text = version
+    tree.write(path)
+    return path
+
+
+def _entry(spec, key):
+    return spec["components"][key].get("henry")
+
+
+@pytest.mark.parametrize("package", ["Raoult", "NRTL"])
+def test_supercritical_gas_dissolves_by_henrys_law(tmp_path, package):
+    """Hydrogen at 341.3 K: DWSIM stored y*P/x = 8.882e9 Pa; the vapour pressure equation gives 1e24 Pa."""
+    T = 341.3
+    H = _henry_pa(7.8e-6, 530.0, T)
+    assert H == pytest.approx(8.882e9, rel=1e-3)
+    P, y = 1e6, 0.94
+    path = _with_gas(tmp_path / "h.dwxml", "Hydrogen", T, y * P / H, y, P=P, package=package)
+    spec, _ = _spec(path)
+    e = _entry(spec, "Hydrogen")
+    assert (e["hcp"], e["c"], e["switch"]) == (7.8e-6, 530.0, None)
+    assert _entry(spec, "Water") is None
+    assert any("Henry's law" in n and "Hydrogen" in n and "reproduces" in n for n in spec["notes"])
+    x = {"Hydrogen": 1e-4, "Water": 1.0 - 1e-4}
+    _, b = _state(spec, T, P, x)
+    _set_phases(b, x, x)
+    # neither activity coefficient nor Poynting factor: DWSIM uses H alone
+    assert pyo.value(b.fug_phase_comp["Liq", "Hydrogen"]) == pytest.approx(1e-4 * H, rel=1e-6)
+
+
+def test_cubic_packages_do_not_use_henrys_law(tmp_path):
+    spec, _ = _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94, package="PengRobinson"))
+    assert _entry(spec, "Hydrogen") is None
+
+
+@pytest.mark.parametrize("cas, version, stored, expected", [
+    ("124-38-9", "8.8.0.0", None, (3.3e-4, 2400.0)),                 # tabulated
+    ("124-38-9", "6.0.7455.36137", None, (6.4e-6, 1600.0)),          # older versions: nitrogen's constants
+    ("124-38-9", "8.8.0.0", (6.4e-6, 1600.0), (6.4e-6, 1600.0)),     # the stored equilibrium decides
+    ("7782-44-7", "5.2.6681.1", None, (1.2e-5, 1700.0)),
+    ("7782-44-7", "8.6.0.0", None, (1.3e-5, 1500.0)),
+    ("1-23-4", "8.8.0.0", None, (6.4e-6, 1600.0)),                   # not in the list
+])
+def test_choice_of_henry_constants(tmp_path, compounds, cas, version, stored, expected):
+    T, P, y = 330.0, 1e6, 0.9
+    compounds(Gas=_compound(cas, 40.0, 304.21, 7383000.0, 0.22))
+    x = y * P / _henry_pa(*stored, T) if stored else 1e-12           # too small a value to be evidence
+    spec, _ = _spec(_with_gas(tmp_path / "g.dwxml", "Gas", T, x, y, version=version))
+    e = _entry(spec, "Gas")
+    assert (e["hcp"], e["c"]) == expected
+
+
+def test_compound_that_crosses_its_critical_temperature(tmp_path, compounds):
+    """Dimethyl ether is liquid at 320 K and dissolved gas at 400.9 K (DWSIM: y*P/x = 3.421e10 Pa)."""
+    psat = dict(VaporPressureEquation=101, Vapor_Pressure_Constant_A=44.704, Vapor_Pressure_Constant_B=-3525.6,
+                Vapor_Pressure_Constant_C=-3.4444, Vapor_Pressure_Constant_D=5.4574e-17,
+                Vapor_Pressure_Constant_E=6)
+    tc = 400.1
+    compounds(DME=_compound("115-10-6", 46.07, tc, 5.37e6, 0.2, **psat))
+    out = {}
+    for version, mode in (("5.1.0.0", "tc"), ("8.8.0.0", "blend")):
+        spec, _ = _spec(_with_gas(tmp_path / f"{mode}.dwxml", "DME", 430.0, 1e-5, 0.6, version=version, extra=(320.0,)))
+        c = spec["components"]["DME"]
+        assert c["henry"]["switch"] == mode
+        assert any("in part of the flowsheet" in n for n in spec["notes"])
+        out[mode] = lambda T, c=c: math.exp(pyo.value(
+            corr.ln_liquid_reference_value(c["psat"], c["henry"], T, c["tc"], c["pc"], c["omega"])))
+        ps = lambda T, c=c: pyo.value(corr.psat_value(c["psat"], T, c["tc"], c["pc"], c["omega"]))
+        for T in (200.0, 320.0, 0.97 * tc):
+            assert out[mode](T) == pytest.approx(ps(T), rel=1e-5)
+        for T in (1.03 * tc, 500.0, 900.0):
+            assert out[mode](T) == pytest.approx(_henry_pa(6.4e-6, 1600.0, T), rel=0.01)
+    # old versions change over at Tc
+    assert out["tc"](0.99 * tc) == pytest.approx(ps(0.99 * tc), rel=1e-4)
+    assert out["tc"](1.01 * tc) == pytest.approx(_henry_pa(6.4e-6, 1600.0, 1.01 * tc), rel=1e-3)
+    # newer ones interpolate linearly in between
+    lo, hi = ps(0.98 * tc), _henry_pa(6.4e-6, 1600.0, 1.02 * tc)
+    for tr in (0.985, 0.99, 1.0, 1.01):
+        assert out["blend"](tr * tc) == pytest.approx(lo + (tr - 0.98) / 0.04 * (hi - lo), rel=0.02)
+    for f in out.values():                                            # monotonic, no overflow
+        v = [f(T) for T in range(60, 1500, 2)]
+        assert all(a < b for a, b in zip(v, v[1:]))
+
+
+def test_reference_slope_matches_the_value_for_bubble_point_estimates(tmp_path):
+    spec, _ = _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94))
+    _, b = _state(spec, 341.3, 1e6, {"Hydrogen": 0.5, "Water": 0.5})
+    c = b.params.get_component("Hydrogen")
+    f = lambda T, **k: pyo.value(th.DwsimPure.pressure_sat_comp.return_expression(b, c, T * pyo.units.K, **k))
+    assert f(300.0, dT=True) == pytest.approx((f(300.1) - f(299.9)) / 0.2, rel=1e-5)
+
+
+def test_bubble_point_of_a_gas_stays_inside_the_temperature_bounds(tmp_path):
+    """Henry's constant alone puts it near 40 K for hydrogen, below the bounds of the state variables."""
+    path = _with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94, extra=(300.0,))
+    spec, _ = _spec(path)
+    e, t_lo = _entry(spec, "Hydrogen"), spec["bounds"]["temperature"][0]
+    ln_h = lambda T: pyo.value(corr.ln_henry_value(e, T))
+    assert ln_h(t_lo) < math.log(1e4)                                 # below any pressure of the file
+    for T in (270.0, 300.0, 400.0):                                   # untouched where streams are
+        assert ln_h(T) == pytest.approx(math.log(_henry_pa(7.8e-6, 530.0, T)), abs=1e-6)
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_flash_with_a_dissolved_gas_solves(tmp_path):
+    T, P, y = 341.3, 1e6, 0.97
+    H = _henry_pa(7.8e-6, 530.0, T)
+    spec, _ = _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", T, y * P / H, y, P=P, extra=(300.0,)))
+    m, b = _state(spec, T, P, {"Hydrogen": 0.4, "Water": 0.6})
+    m.fs.s.initialize()
+    rt.set_vle_smoothing(m)
+    b.temperature.fix(T)
+    assert pyo.check_optimal_termination(get_solver().solve(m))
+    k = pyo.value(b.mole_frac_phase_comp["Vap", "Hydrogen"] / b.mole_frac_phase_comp["Liq", "Hydrogen"])
+    assert k == pytest.approx(H / P, rel=1e-4)
+    assert t_bub_ok(b)
+
+
+def t_bub_ok(b):
+    v = b.temperature_bubble["Vap", "Liq"]
+    return v.lb < pyo.value(v) < pyo.value(b.temperature)
