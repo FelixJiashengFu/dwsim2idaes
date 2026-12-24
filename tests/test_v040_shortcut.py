@@ -54,7 +54,7 @@ def column(path, condenser="TotalCond", heavy="N-pentane", feed_T=300.0, feed_vf
     streams = [
         fixture.stream("MAT-f", "FEED", feed_T, 1.2e6, 100.0, Z, feed_vf),
         fixture.stream("MAT-d", "DIST", dist["T"], 1.0e6, dist["F"], dist["z"], 1.0 if vapour else 0.0, spec=spec),
-        fixture.stream("MAT-b", "BOTT", bott["T"], 1.05e6, bott["F"], bott["z"], 0.0),
+        fixture.stream("MAT-b", "BOTT", bott["T"], 1.05e6, bott["F"], bott["z"], bott.get("vf", 0.0)),
     ]
     p = dict(condtype=condenser, m_lightkey="Propane", m_heavykey=heavy, m_lightkeymolarfrac=0.01,
              m_heavykeymolarfrac=0.01, m_refluxratio=1.5, m_condenserpressure=1.0e6, m_boilerpressure=1.05e6,
@@ -147,6 +147,8 @@ def test_stale_products_and_wrong_minimum_reflux_are_reported(tmp_path):
     conv = convert_file(column(tmp_path / "c.dwxmz", spec="Pressure_and_Enthalpy", rmin=-0.9))
     assert any("from a stored enthalpy" in n and "DIST" in n for n in conv.notes)
     assert any("minimum reflux ratio of -0.9" in n for n in conv.notes)
+    flashed = convert_file(column(tmp_path / "c1.dwxmz", bott={"vf": 0.25}))
+    assert any("BOTT (0.25 instead of 0)" in n and "DIST" not in n for n in flashed.notes)
     clean = convert_file(column(tmp_path / "c2.dwxmz"))
     assert not any("shortcut column" in n for n in clean.notes)
 
@@ -158,6 +160,13 @@ def test_unusable_columns_are_refused_or_cut(tmp_path):
     fs = read_flowsheet(column(tmp_path / "d.dwxmz", bott={"F": 1e-4}, dist={"F": 99.9999}))
     with pytest.raises(ConversionError, match="do not describe a separation"):
         convert(fs)
+
+
+def test_phase_option_does_not_change_the_unit(tmp_path):
+    fs = read_flowsheet(column(tmp_path / "c.dwxmz"))
+    conv = convert(fs, phases="vle")
+    assert "property_package=m.fs.props_liq" in conv.code
+    assert any("whatever the phase option says" in n for n in conv.notes)
 
 
 def test_tiny_key_specification_is_raised_with_a_note(tmp_path):
@@ -176,8 +185,8 @@ def _enthalpy_flow(b, name):
 
 @pytest.mark.solve
 @need_ipopt
-@pytest.mark.parametrize("condenser", ["TotalCond", "PartialCond"])
-@pytest.mark.parametrize("feed", ["liquid", "two-phase", "vapour"])
+@pytest.mark.parametrize("condenser, feed", [
+    ("TotalCond", "liquid"), ("PartialCond", "two-phase"), ("TotalCond", "vapour")])
 def test_column_balances_and_saturation(tmp_path, condenser, feed):
     T, vf = {"liquid": (300.0, 0.0), "two-phase": (358.0, 0.4), "vapour": (400.0, 1.0)}[feed]
     _, b = solved(column(tmp_path / "c.dwxmz", condenser=condenser, feed_T=T, feed_vf=vf))

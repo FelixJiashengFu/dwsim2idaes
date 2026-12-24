@@ -863,6 +863,9 @@ def shortcut_column(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
             p.more_duties[f"{u.tag} ({name})"] = {
                 "unit": u.key, "var": name + "_duty", "dwsim": duty * 1000.0, "sign": sign}
 
+    if ctx.phase_mode == "vle":
+        ctx.note(f"shortcut column '{u.tag}' pairs single-phase states whatever the phase option says: a saturated "
+                 "product is not blurred by the smoothed phase split of a vapour-liquid state")
     _reference_notes(ctx, u, feed, dist, bott, light, heavy, reflux, q_stored if q_line else q,
                      split, between if minimum_reflux else None)
     return p
@@ -871,12 +874,23 @@ def shortcut_column(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
 def _reference_notes(ctx, u, feed, dist, bott, light: str, heavy: str, reflux: float, q: float,
                      split: Dict[str, float], between: Optional[List[str]]):
     """Say where DWSIM's saved numbers are not a solution of the method's own equations."""
+    from .codegen import PHASE_TOL
+
     stale = [s.tag for s in (dist, bott) if s.spec_type != "Temperature_and_Pressure"]
     if stale:
         ctx.note(f"shortcut column '{u.tag}': DWSIM recalculated its product stream(s) {', '.join(stale)} from a stored "
                  "enthalpy after the column had set the saturation temperature, so the saved temperature is not the "
                  "one of a saturated product; the converted model uses the saturated state, and the reboiler duty "
                  "differs accordingly")
+    top_vf = 1.0 if ctx.s(u, "condtype", "TotalCond") == "PartialCond" else 0.0
+    off = [f"{s.tag} ({s.vapor_fraction:.3g} instead of {vf:g})" for s, vf in ((dist, top_vf), (bott, 0.0))
+           if s.tag not in stale and abs(s.vapor_fraction - vf) > PHASE_TOL]
+    if off:
+        # DWSIM flashes the product once more at the saturation temperature it found, and that
+        # temperature is the one of a small vapour fraction (0.001) rather than of the first bubble
+        ctx.note(f"shortcut column '{u.tag}': DWSIM saved the vapour fraction of saturated product(s) as {', '.join(off)}; "
+                 "the converted model uses the exact bubble or dew point, so the temperature of the product and the "
+                 "reboiler duty differ, most for a product with dissolved gas")
     nmin, rmin = ctx.f(u, "m_Nmin"), ctx.f(u, "m_Rmin")
     if between is None or not (nmin > 0.0 and math.isfinite(rmin)):
         return
