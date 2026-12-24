@@ -172,6 +172,24 @@ def fix_temperature_change(unit, delta_t: float):
         == delta_t * pyo.units.K)
 
 
+def scale_pump_volume(unit, ratio: float):
+    """Multiply the liquid volume a Pump uses for its fluid work by ``ratio``.
+
+    IDAES takes the volume of the property package. ``ratio`` is the volume behind
+    DWSIM's pump power over that volume, at the DWSIM state. It is a mutable
+    parameter of the unit (``dwsim_volume_ratio``); 1 gives the package's volume back.
+    """
+    unit.dwsim_volume_ratio = pyo.Param(initialize=float(ratio), mutable=True)
+    unit.fluid_work_calculation.deactivate()
+    cv = unit.control_volume
+
+    def rule(b, t):
+        return b.work_fluid[t] == ((cv.properties_out[t].pressure - cv.properties_in[t].pressure)
+                                   * cv.properties_out[t].flow_vol * b.dwsim_volume_ratio)
+
+    unit.dwsim_fluid_work = pyo.Constraint(unit.flowsheet().time, rule=rule)
+
+
 def fix_outlet_mass_flow(unit, outlet: str, flow_mass: float):
     """Specify the mass flow (kg/s) of one outlet of a splitter."""
     t = unit.flowsheet().time.first()

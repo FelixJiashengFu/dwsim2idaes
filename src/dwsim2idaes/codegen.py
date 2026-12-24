@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import __version__
+from .density import liquid_molar_volume
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
 
@@ -30,6 +31,12 @@ PHASE_TOL = 1e-4
 # Not when DWSIM found a second liquid or a solid: that vapour fraction is not
 # one a vapour-liquid model can reproduce.
 TWO_PHASE_FEED_VF = 1e-6
+# A pump keeps the liquid volume of the converted property package when that agrees
+# with the density DWSIM saved to within this relative difference.
+PUMP_DENSITY_TOL = 0.01
+# DWSIM's simplex search returns a conversion that no reactant limits as the
+# requested value to rounding error; a larger gap means it was lowered.
+CONVERSION_TOL = 1e-6
 
 
 class ConversionError(Exception):
@@ -105,6 +112,7 @@ class _Ctx:
         self.pkg_key_of = pkg_key_of or {}
         self.default_pkg_key = default_pkg_key
         self.key_of = key_of or {n: c.key for n, c in fs.compounds.items()}
+        self.thermo_packages: Dict[str, dict] = {}      # set by convert() before the handlers run
         # set of (pkg_key, phase_mode) tuples needed in build_model()
         self.phase_sets: set = set()
         self.reactions: Dict[str, dict] = {}
@@ -171,6 +179,21 @@ class _Ctx:
         ss = [self.fs.streams[i] for i in list(u.inlets.values()) + list(u.outlets.values())]
         return self.props(ss, force_vle, package_id=u.package_id)
 
+    def unit_thermo(self, u: Unit) -> Optional[dict]:
+        """Translated property data of the package ``unit_props`` picks for a unit."""
+        ids = [u.package_id] + [self.fs.streams[i].package_id
+                                for i in list(u.inlets.values()) + list(u.outlets.values())]
+        pid = next((i for i in ids if i in self.pkg_key_of), "")
+        return self.thermo_packages.get(self.pkg_key_for(pid) or "default")
+
+    def efficiency(self, u: Unit, name: str, default: float) -> float:
+        """An efficiency stored in percent, as a fraction."""
+        pct = self.f(u, name)
+        if math.isfinite(pct) and pct > 0.0:
+            return pct / 100.0
+        self.note(f"{u.kind} '{u.tag}': the file has no usable efficiency ({name}); {default:g} % is assumed")
+        return default / 100.0
+
     def note(self, msg: str):
         if msg not in self.notes:
             self.notes.append(msg)
@@ -229,7 +252,7 @@ def _heater(ctx: _Ctx, u: Unit, cooler: bool = False) -> UnitPlan:
     props = ctx.unit_props(u, force_vle=(mode == "OutletVaporFraction" and vf_ok))
     p.build.append(f"m.fs.{u.key} = Heater(property_package={props}, has_pressure_change=True)")
     p.in_ports, p.out_ports, p.init = {0: f"{u.key}.inlet"}, {0: f"{u.key}.outlet"}, [u.key]
-    eff = ctx.f(u, "Eficiencia", 100.0) / 100.0 or 1.0
+    eff = ctx.efficiency(u, "Eficiencia", 100.0)
     sign = -1.0 if cooler else 1.0
     dp = ctx.f(u, "DeltaP", 0.0)
     sp = p.specs
@@ -328,7 +351,7 @@ def _pump(ctx: _Ctx, u: Unit) -> UnitPlan:
     p = UnitPlan(u.key, u.tag, u.kind, idaes="Pump")
     p.build.append(f"m.fs.{u.key} = Pump(property_package={ctx.unit_props(u)})")
     p.in_ports, p.out_ports, p.init = {0: f"{u.key}.inlet"}, {0: f"{u.key}.outlet"}, [u.key]
-    eff = ctx.f(u, "Eficiencia", 75.0) / 100.0 or 0.75
+    eff = ctx.efficiency(u, "Eficiencia", 75.0)
     mode = ctx.s(u, "CalcMode", "Delta_P")
     out, inl = ctx.out_stream(u), ctx.in_stream(u)
     p.specs.append(f"u.efficiency_pump.fix({_num(eff)})")
@@ -340,10 +363,54 @@ def _pump(ctx: _Ctx, u: Unit) -> UnitPlan:
         p.specs.append(f"u.outlet.pressure.fix({_num(out.pressure)})  # Pa")
         ctx.note(f"pump '{u.tag}' is specified by {mode}; the outlet pressure is fixed at the DWSIM "
                  "result instead")
+    _pump_volume(ctx, u, p, eff)
     dq = ctx.f(u, "DeltaQ")
     if math.isfinite(dq):
         p.duty = {"unit": u.key, "var": "work_mechanical", "dwsim": dq * 1000.0}
     return p
+
+
+def _pump_volume(ctx: _Ctx, u: Unit, p: UnitPlan, eff: float) -> None:
+    """Let the pump use the liquid density DWSIM used for its power.
+
+    DWSIM: power = dP * mass flow / (rho * efficiency), where rho is the density
+    saved for the liquid phase of the inlet stream. Depending on the package
+    options that is a cubic-EoS, Rackett, COSTALD or correlation value, so no
+    single formula reproduces it, while the file holds the number itself. The
+    model's own volume is scaled by the ratio at the DWSIM state, which keeps its
+    dependence on temperature, pressure and composition for other operating points.
+    """
+    inl, out = ctx.in_stream(u), ctx.out_stream(u)
+    spec = ctx.unit_thermo(u)
+    rho = inl.liquid_density
+    mw = sum(x * ctx.fs.compounds[n].mw for n, x in inl.z.items() if n in ctx.fs.compounds) / 1000.0
+    if spec is None or not ctx.label(inl) or not mw > 0.0:
+        return
+    # the IDAES pump takes the volume at its outlet
+    v = liquid_molar_volume(spec, {ctx.key_of[n]: x for n, x in inl.z.items() if n in ctx.key_of},
+                            out.temperature, out.pressure)
+    if v is None:
+        ctx.note(f"pump '{u.tag}': the liquid volume of the {spec['model']} model could not be compared with the "
+                 "density DWSIM saved, so the power can differ from DWSIM")
+        return
+    if not (math.isfinite(rho) and rho > 0.0):
+        ctx.note(f"pump '{u.tag}': the file holds no liquid density for its inlet; the power follows the "
+                 f"{spec['model']} liquid volume ({mw / v:.4g} kg/m3) and can differ from DWSIM")
+        return
+    power = ctx.f(u, "DeltaQ") * 1000.0 * eff
+    implied = (out.pressure - inl.pressure) * inl.flow_mass / power if power > 0.0 else rho
+    if abs(implied / rho - 1.0) > PUMP_DENSITY_TOL:
+        # seen in files of older versions, mostly with some vapour in the inlet
+        ctx.note(f"pump '{u.tag}': the saved power belongs to a density of {implied:.4g} kg/m3, not to the "
+                 f"{rho:.4g} kg/m3 saved for the liquid of its inlet; the converted model follows the saved "
+                 "density, so its power deviates from the saved one")
+    ratio = (mw / rho) / v
+    if abs(ratio - 1.0) <= PUMP_DENSITY_TOL:
+        return
+    p.specs.append(f"rt.scale_pump_volume(u, {_num(ratio)})  # DWSIM: {rho:.6g} kg/m3")
+    ctx.note(f"pump '{u.tag}': DWSIM takes the liquid density of the inlet for the power, {rho:.4g} kg/m3; the "
+             f"{spec['model']} model gives {mw / v:.4g} kg/m3; the pump's liquid volume is scaled by "
+             f"{ratio:.4f} (calibrated on the DWSIM result), so its power check does not test the density")
 
 
 def _compressor(ctx: _Ctx, u: Unit, expander: bool = False) -> UnitPlan:
@@ -355,7 +422,7 @@ def _compressor(ctx: _Ctx, u: Unit, expander: bool = False) -> UnitPlan:
         f"m.fs.{u.key} = PressureChanger(property_package={ctx.unit_props(u)}, compressor={not expander},\n"
         f"        thermodynamic_assumption=ThermodynamicAssumption.isentropic)")
     p.in_ports, p.out_ports, p.init = {0: f"{u.key}.inlet"}, {0: f"{u.key}.outlet"}, [u.key]
-    eff = ctx.f(u, "AdiabaticEfficiency", 75.0) / 100.0 or 0.75
+    eff = ctx.efficiency(u, "AdiabaticEfficiency", 75.0)
     if ctx.s(u, "ProcessPath", "Adiabatic") != "Adiabatic":
         ctx.note(f"{what} '{u.tag}' follows a polytropic path in DWSIM; the converted model uses the "
                  "equivalent adiabatic (isentropic) efficiency stored in the file")
@@ -1190,6 +1257,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
 
     key_of = {n: fs.compounds[n].key for n in present}
     ctx = _Ctx(fs, phases, pkg_key_of=pkg_key_of, default_pkg_key=default_pkg_key, key_of=key_of)
+    ctx.thermo_packages = thermo_packages
     for n in early_notes:
         ctx.note(n)
 
