@@ -120,8 +120,11 @@ def test_impossible_keys_are_refused():
     with pytest.raises(ValueError, match="not more volatile"):
         sc.fenske_split({"L": 0.5, "H": 0.5}, {"L": -0.1, "H": 0.0}, "L", "H", 0.01, 0.01)
     with pytest.raises(ValueError, match="no distillate rate"):
-        # more heavy key allowed in the distillate than the feed holds
+        # the balance closes, but only with the light key enriched at the bottom
         sc.fenske_split({"L": 0.9, "H": 0.1}, {"L": 1.0, "H": 0.0}, "L", "H", 0.95, 0.2)
+    with pytest.raises(ValueError, match="no distillate rate"):
+        # both products hold less light key than the feed
+        sc.fenske_split({"L": 0.9, "H": 0.1}, {"L": 1.0, "H": 0.0}, "L", "H", 0.01, 0.2)
 
 
 # ---------------------------------------------------------------------------

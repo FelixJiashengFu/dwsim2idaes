@@ -114,11 +114,14 @@ def fenske_split(z: Dict[str, float], ln_alpha: Dict[str, float], light: str, he
         if r0 == 0.0 or (r0 > 0.0) != (r1 > 0.0):
             d = d0 if r0 == 0.0 else _bisect(residual, d0, d1, r0)
             a, nmin = line(d)
+            if not nmin > 0.0:                     # the light key would leave at the bottom
+                continue
             u = {j: a + nmin * ln_alpha[j] for j in z}
             return {"D": d, "a": a, "nmin": nmin,
                     "xd": {j: z[j] * _sigmoid(u[j]) / d for j in z},
                     "xb": {j: z[j] * _sigmoid(-u[j]) / (1.0 - d) for j in z}}
-    raise ValueError("the key specifications leave no distillate rate that closes the mass balance")
+    raise ValueError("the key specifications leave no distillate rate that closes the mass balance "
+                     "with a positive number of stages")
 
 
 def _solve_linear(a: List[List[float]], b: List[float]) -> List[float]:
