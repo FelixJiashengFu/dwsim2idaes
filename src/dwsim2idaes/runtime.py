@@ -27,6 +27,8 @@ _log = logging.getLogger("dwsim2idaes")
 MIN_MOLE_FRAC = 1e-8
 # name prefix of the vapour-fraction specs that fix_feed() adds for two-phase feeds
 FEED_VF_PREFIX = "dwsim_feed_vapor_fraction"
+# name prefix of the flash-temperature specs of fix_flash_at_inlet_temperature()
+FLASH_T_PREFIX = "dwsim_flash_temperature_spec"
 # A two-phase feed keeps its vapour-fraction spec only if the temperature that
 # reproduces it lies within this distance of the DWSIM temperature. Over the
 # DWSIM samples the shift is below 0.6 K for 38 of 44 such feeds; the outliers
@@ -172,6 +174,28 @@ def fix_temperature_change(unit, delta_t: float):
         == delta_t * pyo.units.K)
 
 
+def fix_flash_at_inlet_temperature(unit, mixer=None):
+    """Specify the flash temperature as the mass-averaged temperature of the inlets.
+
+    ``mixer`` is the Mixer in front of a flash with several inlets. Its outlet is
+    *not* at that temperature: a mixer averages enthalpy, not temperature.
+    """
+    if mixer is None:
+        fix_temperature_change(unit, 0.0)
+        return
+    t = unit.flowsheet().time.first()
+    tout = unit.control_volume.properties_out[t].temperature
+    ins = [getattr(mixer, n + "_state")[t] for n in mixer.config.inlet_list]
+    # The constraint couples two units, so it lives on the flowsheet; while the
+    # units are initialised one by one, _flash_temperatures_fixed() stands in for it.
+    fs = unit.flowsheet()
+    name = FLASH_T_PREFIX
+    while hasattr(fs, name):
+        name += "_"
+    fs.add_component(name, pyo.Constraint(
+        expr=tout * sum(sb.flow_mass for sb in ins) == sum(sb.flow_mass * sb.temperature for sb in ins)))
+
+
 def scale_pump_volume(unit, ratio: float):
     """Multiply the liquid volume a Pump uses for its fluid work by ``ratio``.
 
@@ -215,10 +239,14 @@ def fix_component_mass_flow(unit, outlet: str, comp: str, flow_mass: float):
             pyo.Constraint(expr=sb.flow_mol * sb.mole_frac_comp[comp] * mw == flow_mass * pyo.units.kg / pyo.units.s))
 
 
-def fix_conversion(unit, rxn_key: str, base_comp: str, conversion: float, stoich_base: float = -1.0):
+def fix_conversion(unit, rxn_key: str, base_comp: str, conversion: float, stoich_base: float = -1.0,
+                   earlier: Optional[Dict[str, float]] = None):
     """Specify fractional conversion X of ``base_comp`` in a StoichiometricReactor.
 
     Enforces ``(-nu_base) * rate_reaction_extent[t, rxn_key] == X * F_in * x_{base, in}``.
+    ``earlier`` maps the reactions that run before this one (a lower rank in the
+    DWSIM reaction set) to their coefficients of ``base_comp``; X then refers to
+    what those reactions leave of it.
     """
     t = unit.flowsheet().time.first()
     cv = unit.control_volume
@@ -227,12 +255,13 @@ def fix_conversion(unit, rxn_key: str, base_comp: str, conversion: float, stoich
     cname = f"dwsim_conversion_{rxn_key}"
     while hasattr(unit, cname):
         cname += "_"
+    available = sb_in.flow_mol * sb_in.mole_frac_comp[base_comp] + sum(
+        float(coeff) * unit.rate_reaction_extent[t, k] for k, coeff in (earlier or {}).items())
     setattr(
         unit,
         cname,
         pyo.Constraint(
-            expr=nu * unit.rate_reaction_extent[t, rxn_key]
-            == float(conversion) * sb_in.flow_mol * sb_in.mole_frac_comp[base_comp]
+            expr=nu * unit.rate_reaction_extent[t, rxn_key] == float(conversion) * available
         ),
     )
 
@@ -567,6 +596,29 @@ def _feed_vf_relaxed(m):
             c.activate()
 
 
+@contextlib.contextmanager
+def _flash_temperatures_fixed(m):
+    """Fix the flash temperatures given by the inlets of a mixer during unit initialisation.
+
+    The value follows from the DWSIM states already loaded into the mixer's inlets.
+    """
+    fixed = []
+    for c in m.component_objects(pyo.Constraint, descend_into=True):
+        if not (c.local_name.startswith(FLASH_T_PREFIX) and c.active):
+            continue
+        for v in identify_variables(c.body, include_fixed=False):
+            if v.parent_block().parent_component().local_name == "properties_out":
+                calculate_variable_from_constraint(v, c)
+                v.fix()
+                fixed.append(v)
+                break
+    try:
+        yield
+    finally:
+        for v in fixed:
+            v.unfix()
+
+
 def _feed_state_block(con):
     """The state block whose vapour fraction a feed spec constrains."""
     for v in identify_variables(con.body, include_fixed=False):
@@ -643,7 +695,7 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
     failed = []
     with fast_statistics():
         _seed_two_phase_feeds(m)
-    with fast_statistics(), _feed_vf_relaxed(m):
+    with fast_statistics(), _feed_vf_relaxed(m), _flash_temperatures_fixed(m):
         for name in units:
             unit = get(m, name)
             snapshot = _snapshot(unit)
