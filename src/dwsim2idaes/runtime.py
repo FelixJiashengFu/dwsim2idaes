@@ -22,6 +22,8 @@ from idaes.core.util.initialization import solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
+from .equilibrium import check_equilibrium, format_equilibrium, seed_from_flash, vle_states
+
 _log = logging.getLogger("dwsim2idaes")
 
 MIN_MOLE_FRAC = 1e-8
@@ -472,6 +474,9 @@ def _seed_isentropic_state(unit, t):
         d = dst.find_component(v.local_name)
         if d is not None and not d.fixed and v.value is not None:
             d.set_value(v.value, skip_validation=True)
+    ratio = getattr(unit, "ratioP", None)
+    if ratio is not None and not ratio[t].fixed and pyo.value(cv.properties_in[t].pressure) > 0.0:
+        ratio[t].set_value(pyo.value(src.pressure / cv.properties_in[t].pressure))
 
 
 def _seed_energy_terms(unit, t):
@@ -490,26 +495,8 @@ def _seed_energy_terms(unit, t):
             return
 
 
-def _direct_unit_init(unit, outlvl) -> bool:
-    """Fallback initialisation: start from the DWSIM state instead of from scratch.
-
-    1. every state block with a fully defined state is solved on its own at the
-       DWSIM temperature, pressure, flow and composition already loaded in it;
-    2. the unit is then solved as a square problem with its inlets fixed.
-    """
-    t = unit.flowsheet().time.first()
-    for sb in unit.component_objects(pyo.Block, descend_into=True):
-        if not isinstance(sb, StateBlock):
-            continue
-        snapshot = _snapshot(sb)
-        try:
-            # fixes the state at its current (DWSIM) value, solves, releases it
-            sb.initialize(outlvl=outlvl)
-        except Exception as err:
-            _restore(snapshot)
-            _log.debug("state block %s not initialised: %s", sb.name, str(err)[:120])
-    _seed_isentropic_state(unit, t)
-    _seed_energy_terms(unit, t)
+def _square_unit_solve(unit) -> bool:
+    """Solve one unit on its own with its inlets fixed at their present values."""
     freed = []
     for port in unit.component_objects(Port, descend_into=False):
         if "inlet" not in port.local_name:
@@ -522,6 +509,46 @@ def _direct_unit_init(unit, outlvl) -> bool:
     finally:
         for v in freed:
             v.unfix()
+
+
+def _unit_init_from_flash(unit) -> bool:
+    """Solve a unit from a flash of every state in it, at the DWSIM values loaded there."""
+    t = unit.flowsheet().time.first()
+    _seed_isentropic_state(unit, t)
+    states = list(vle_states(unit))
+    if not states or not all([seed_from_flash(sb) for sb in states]):
+        return False
+    _seed_energy_terms(unit, t)
+    return _square_unit_solve(unit)
+
+
+def _direct_unit_init(unit, outlvl) -> bool:
+    """Fallback initialisation: start from the DWSIM state instead of from scratch.
+
+    1. the phase split of every state is computed by a flash at the DWSIM temperature,
+       pressure, flow and composition already loaded in it, and the unit is solved as a
+       square problem with its inlets fixed;
+    2. if that fails, every state block with a fully defined state is solved on its own
+       at the DWSIM values by the routine of IDAES, then the unit.
+    """
+    t = unit.flowsheet().time.first()
+    start = _snapshot(unit)
+    if _unit_init_from_flash(unit):
+        return True
+    _restore(start)
+    for sb in unit.component_objects(pyo.Block, descend_into=True):
+        if not isinstance(sb, StateBlock):
+            continue
+        snapshot = _snapshot(sb)
+        try:
+            # fixes the state at its current (DWSIM) value, solves, releases it
+            sb.initialize(outlvl=outlvl)
+        except Exception as err:
+            _restore(snapshot)
+            _log.debug("state block %s not initialised: %s", sb.name, str(err)[:120])
+    _seed_isentropic_state(unit, t)
+    _seed_energy_terms(unit, t)
+    return _square_unit_solve(unit)
 
 
 def _feed_vf_constraints(m) -> List:
@@ -631,6 +658,14 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
             snapshot = _snapshot(unit)
             try:
                 unit.initialize(outlvl=outlvl)
+                if not check_equilibrium(unit)["false_equilibrium"]:
+                    continue
+                # solved, but to a point that is no phase equilibrium: the full solve
+                # would start there and usually stay there
+                false_point = _snapshot(unit)
+                _restore(snapshot)
+                if not (_unit_init_from_flash(unit) and not check_equilibrium(unit)["false_equilibrium"]):
+                    _restore(false_point)
                 continue
             except Exception as err:
                 _restore(snapshot)
@@ -729,7 +764,53 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
     If none of that converges and two-phase feeds are fixed by their vapour
     fraction, everything is tried once more with those feeds fixed at their
     DWSIM temperature (``results.dwsim2idaes_feed_spec`` says which was used).
+
+    The phase split of every vapour-liquid state is then compared with an independent
+    flash (:func:`check_equilibrium`). If the solver ended in a point that is no phase
+    equilibrium, the units around it are started again from a flash and the flowsheet
+    is solved once more. ``results.dwsim2idaes_equilibrium`` holds the final check.
     """
+    start = _snapshot(m)
+    results = _solve_with_feed_fallback(m, tee, solver, options, smoothing)
+    if not _ok(results):
+        return results
+    check = check_equilibrium(m)
+    if check["false_equilibrium"]:
+        found = _snapshot(m)
+        retry = None
+        try:
+            _restore(start)
+            with fast_statistics(), _feed_vf_relaxed(m):
+                restarted = [_unit_init_from_flash(u) for u in _units_of(m, check["false_equilibrium"])]
+            if any(restarted):
+                retry = _solve_with_feed_fallback(m, tee, solver, options, smoothing)
+        except Exception as err:
+            _log.info("solving again from a flash raised %s", str(err)[:120])
+        again = check_equilibrium(m) if retry is not None and _ok(retry) else None
+        if again is not None and len(again["false_equilibrium"]) < len(check["false_equilibrium"]):
+            results, check = retry, again
+        else:
+            _restore(found)
+    for row in check["false_equilibrium"]:
+        _log.warning("the solution is not a phase equilibrium in %s: vapour fraction %.4f at %.2f K, "
+                     "a flash gives %.4f", row["block"], row["vapor_fraction"], row["temperature"],
+                     row["flash_vapor_fraction"])
+    results.dwsim2idaes_equilibrium = check
+    return results
+
+
+def _units_of(m, rows) -> List:
+    """The units (blocks directly on the flowsheet) that contain the given states."""
+    units = {}
+    for row in rows:
+        block = m.find_component("fs." + row["block"])
+        while block.parent_block() is not m.fs:
+            block = block.parent_block()
+        units[id(block)] = block
+    return list(units.values())
+
+
+def _solve_with_feed_fallback(m, tee, solver, options, smoothing):
     vf_specs = any(c.active for c in _feed_vf_constraints(m))
     if not vf_specs:
         results = _solve_ladder(m, tee, solver, options, smoothing)
@@ -894,6 +975,20 @@ def summarize(rows: List[dict]) -> dict:
         "max_abs_dvf": worst("dvf"),
         "max_abs_dx": worst("dx_max"),
     }
+
+
+def name_streams(check: dict, m, streams: Dict[str, dict]) -> dict:
+    """Add the DWSIM stream tag to the rows of :func:`check_equilibrium` where there is one."""
+    t = _t0(m)
+    tags = {}
+    for tag, ref in streams.items():
+        for path in ref.get("ports") or []:
+            sb = state_block(get(m, path), t)
+            if sb is not None:
+                tags[sb.name.replace("fs.", "", 1)] = tag
+    for row in check["false_equilibrium"] + check["unknown"]:
+        row["stream"] = tags.get(row["block"])
+    return check
 
 
 def format_comparison(rows: List[dict]) -> str:
