@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import pprint
 import re
+from copy import copy
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -1260,6 +1261,14 @@ def reference_mass_imbalance(fs: Flowsheet, u: Unit) -> Optional[float]:
     return gap(list(u.inlets.values()), list(u.outlets.values()))
 
 
+def _check_ports(ctx: _Ctx, u: Unit, plan: UnitPlan) -> None:
+    """Every connected stream that carries material needs a port of the converted unit."""
+    for what, streams, ports in (("inlet", u.inlets, plan.in_ports), ("outlet", u.outlets, plan.out_ports)):
+        for idx, sid in sorted(streams.items()):
+            if idx not in ports and (what == "inlet" or ctx.label(ctx.stream(sid))):
+                raise ConversionError([f"{u.kind} '{u.tag}': {what} connector {idx} is not mapped"])
+
+
 def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
             translate_controllers: bool = False) -> Conversion:
     """Convert ``fs``; raise :class:`ConversionError` if that is not possible.
@@ -1288,7 +1297,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         kinds = sorted({u.kind for u in unsupported})
         problems.append("unsupported unit operations: " + ", ".join(
             f"{k} ({', '.join(u.tag for u in unsupported if u.kind == k)})" for k in kinds))
-    early_notes: List[str] = []
+    early_notes: List[str] = list(fs.notes)
     for u in unsupported:
         early_notes.append(f"{u.kind} '{u.tag}' is not supported and was cut out: its outlet streams are "
                            "feeds fixed at the DWSIM values")
@@ -1417,9 +1426,14 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     # ---- units ------------------------------------------------------------
     plans: Dict[str, UnitPlan] = {}
     for uid, u in list(converted.items()):
+        before = {k: copy(v) for k, v in vars(ctx).items() if isinstance(v, (dict, list, set))}
         try:
-            plans[uid] = HANDLERS[u.kind](ctx, u)
+            plan = HANDLERS[u.kind](ctx, u)
+            _check_ports(ctx, u, plan)
+            plans[uid] = plan
         except ConversionError as e:
+            # nothing of a unit that is left out may stay behind in the script
+            vars(ctx).update(before)
             if not cut_unsupported:
                 problems.extend(e.problems)
                 continue
@@ -1432,6 +1446,11 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     if not converted:
         raise ConversionError(["no unit operation is left to convert"])
 
+    def connected_source(s: Stream) -> Optional[Tuple[Unit, int]]:
+        """Like resolve_source, but None for an empty outlet the converted unit does not have."""
+        src = resolve_source(s)
+        return src if src is not None and src[1] in plans[src[0].id].out_ports else None
+
     # ---- connectivity -----------------------------------------------------
     arcs: List[Tuple[str, str, str, str]] = []          # (name, src port, dst port, tag)
     feeds: List[Tuple[str, Stream]] = []                # (dst port, stream)
@@ -1442,11 +1461,13 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         plan = plans[uid]
         for idx, sid in sorted(u.inlets.items()):
             s = fs.streams[sid]
-            dst = plan.in_ports.get(idx)
-            if dst is None:
-                raise ConversionError([f"{u.kind} '{u.tag}': inlet connector {idx} is not mapped"])
-            src = resolve_source(s)
+            dst = plan.in_ports[idx]
+            src = connected_source(s)
             if src is None:
+                empty = resolve_source(s)
+                if empty is not None:
+                    ctx.note(f"stream '{s.tag}' from {empty[0].kind} '{empty[0].tag}' is empty in DWSIM and has "
+                             f"no counterpart in the converted unit; '{u.tag}' gets it as a feed without flow")
                 feeds.append((dst, s))
                 feed_ids.add(sid)
                 stream_ports.setdefault(sid, []).append(dst)
@@ -1455,9 +1476,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                              "model fixes its temperature and pressure at the DWSIM values")
             else:
                 su, sidx = src
-                sp = plans[su.id].out_ports.get(sidx)
-                if sp is None:
-                    raise ConversionError([f"{su.kind} '{su.tag}': outlet connector {sidx} is not mapped"])
+                sp = plans[su.id].out_ports[sidx]
                 name = s.key
                 while name in used_arc:
                     name += "_x"
@@ -1465,12 +1484,10 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 arcs.append((name, sp, dst, s.tag))
                 stream_ports.setdefault(sid, []).append(dst)
     for s in fs.streams.values():
-        src = resolve_source(s)
+        src = connected_source(s)
         if src is not None:
             su, sidx = src
-            sp = plans[su.id].out_ports.get(sidx)
-            if sp is not None:
-                stream_ports.setdefault(s.id, []).insert(0, sp)
+            stream_ports.setdefault(s.id, []).insert(0, plans[su.id].out_ports[sidx])
 
     closures = _close_loops(ctx, converted, plans, arcs, feeds)
     controller_lines = _translate_controllers(ctx, ignored, plans, stream_ports) if translate_controllers else []
@@ -1497,9 +1514,19 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
             entry["xl"] = {key_of[n]: v for n, v in s.liquid.x.items() if n in key_of}
         streams[tag] = entry
 
+    # DWSIM allows several units with the same tag, but results are looked up by tag
+    label: Dict[str, str] = {}
+    for uid, plan in plans.items():
+        tag = plan.tag
+        while tag in label.values():
+            tag += "'"
+        label[uid] = tag
+        if tag != plan.tag:
+            ctx.note(f"more than one unit is called '{plan.tag}'; {plan.key} is reported as \"{tag}\"")
+
     # states inside units (the two-phase mixture in a flash drum)
-    for plan in plans.values():
-        for path, d in plan.internal.items():
+    for uid, plan in plans.items():
+        for k, (path, d) in enumerate(plan.internal.items()):
             ins = [fs.streams[i] for i in d["inlets"]]
             vap = fs.streams[d["vapor"]] if d["vapor"] else None
             liq = fs.streams[d["liquid"]] if d["liquid"] else None
@@ -1523,7 +1550,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     for uid in plans:
         rel = reference_mass_imbalance(fs, fs.units[uid])
         if rel is not None and abs(rel) > REFERENCE_MASS_TOL:
-            imbalance[fs.units[uid].tag] = rel
+            imbalance[label[uid]] = rel
     if imbalance:
         worst = max(imbalance, key=lambda k: abs(imbalance[k]))
         ctx.note(f"the saved DWSIM results do not close the mass balance of {len(imbalance)} unit(s) "
@@ -1531,7 +1558,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                  "steady state there (a dynamic-simulation snapshot or an unconverged recycle), so deviations "
                  "around these units measure the reference, not the conversion")
 
-    duties = {p.tag: p.duty for p in plans.values() if p.duty}
+    duties = {label[uid]: p.duty for uid, p in plans.items() if p.duty}
     code = _emit(
         ctx, fs, thermo, thermo_packages, list(plans.values()), arcs, feeds, streams,
         duties, key_of, closures, controller_lines,
