@@ -313,12 +313,26 @@ def dpsat_dT_value(spec: dict, T, tc: float, pc: float, omega: float):
 
 
 def hvap_spec(db: str, eq: str, coeffs: Sequence[float], allow_pitzer: bool = False,
-              omega: float = 0.0) -> dict:
+              omega: float = 0.0, mw: float = 0.0, nbp: float = 0.0, tc: float = 0.0) -> dict:
+    """Heat of vaporisation as DWSIM evaluates it for this compound database.
+
+    Compounds without an equation carry one number in HVap_A: the heat of
+    vaporisation in kJ/kg at the normal boiling point, which DWSIM extends with
+    Watson's exponent 0.375 (form ``watson``).  ``mw`` (g/mol), ``nbp`` and ``tc``
+    are needed for the forms that are stored per kilogram.
+    """
     A, B, C, D, E = coeffs
     if db in ("DWSIM", "") and any(coeffs):
         return {"form": "eq106", "c": [A / 1000.0, B, C, D, 0.0]}      # J/kmol -> J/mol
-    if db in ("ChemSep", "User", "ChEDL Thermo", "CoolProp") and is_int_eq(eq) and int(eq) == 106 and A != 0:
+    has_eq = is_int_eq(eq) and int(eq) in SUPPORTED_EQS
+    if db in ("ChemSep", "User") and is_int_eq(eq) and int(eq) == 106 and A != 0:
         return {"form": "eq106", "c": [A / 1000.0, B, C, D, E]}
+    if db == "ChEDL Thermo" and has_eq and A != 0 and mw > 0:          # kJ/kg
+        return {"form": "eq", "eq": int(eq), "c": [A, B, C, D, E], "scale": float(mw)}
+    if db in ("User", "CoolProp", "CheResources", "KDB") and A > 0 and not has_eq and mw > 0:
+        tb = B if db == "KDB" else nbp
+        if 0.0 < tb < tc:
+            return {"form": "watson", "c": [A * mw], "tb": float(tb)}
     if allow_pitzer:
         return {"form": "pitzer", "omega": float(omega)}
     raise CorrelationError(f"no usable heat of vaporisation correlation (database '{db}', equation '{eq}')")
@@ -331,15 +345,28 @@ def hvap_value(spec: dict, T, tc: float):
         # Pitzer acentric-factor correlation (Poling, Prausnitz & O'Connell, eq. 7-10.1)
         w = spec["omega"]
         return R_GAS * tc * (7.08 * (1.0 - Tr) ** 0.354 + 10.95 * w * (1.0 - Tr) ** 0.456)
+    if spec["form"] == "watson":
+        return spec["c"][0] * ((1.0 - Tr) / (1.0 - spec["tb"] / tc)) ** 0.375
     A, B, C, D, E = spec["c"]
+    if spec["form"] == "eq":
+        return spec["scale"] * eval_eq(spec["eq"], A, B, C, D, E, Te, tc)
     return A * (1 - Tr) ** (B + C * Tr + D * Tr**2 + E * Tr**3)
 
 
 def dens_liq_spec(db: str, eq: str, coeffs: Sequence[float], tc: float, pc: float,
-                  omega: float, zra: float) -> dict:
+                  omega: float, zra: float, mw: float = 0.0) -> dict:
+    """Saturated liquid density: the file's equation, else Rackett.
+
+    ChemSep equations give kmol/m3; the User, CoolProp and ChEDL Thermo databases
+    of DWSIM give kg/m3, which needs ``mw`` (g/mol).  ``scale`` converts to mol/m3.
+    """
     A, B, C, D, E = coeffs
-    if db in ("ChemSep", "User", "ChEDL Thermo") and is_int_eq(eq) and int(eq) in (105, 106) and A != 0:
-        return {"form": "eq", "eq": int(eq), "c": [A, B, C, D, E]}     # kmol/m3
+    if is_int_eq(eq) and int(eq) in SUPPORTED_EQS and A != 0:
+        n = int(eq)
+        if db in ("User", "CoolProp", "ChEDL Thermo") and mw > 0:
+            return {"form": "eq", "eq": n, "c": [A, B, C, D, E], "scale": 1000.0 / mw}
+        if db == "ChemSep" and n in (105, 106):
+            return {"form": "eq", "eq": n, "c": [A, B, C, D, E]}       # kmol/m3
     z = zra if zra and zra > 0 else 0.29056 - 0.08775 * omega
     return {"form": "rackett", "zra": z}
 
@@ -350,7 +377,7 @@ def dens_liq_value(spec: dict, T, tc: float, pc: float):
         A, B, C, D, E = spec["c"]
         if spec["eq"] == 105:
             Te = smooth_min(Te, 0.999 * C)
-        return 1000.0 * eval_eq(spec["eq"], A, B, C, D, E, Te, tc)
+        return spec.get("scale", 1000.0) * eval_eq(spec["eq"], A, B, C, D, E, Te, tc)
     Tr = Te / tc
     v = R_GAS * tc / pc * spec["zra"] ** (1 + (1 - Tr) ** (2.0 / 7.0))   # m3/mol
     return 1.0 / v

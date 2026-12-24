@@ -269,112 +269,134 @@ class DwsimPure:
 # ---------------------------------------------------------------------------
 # Non-ideal liquid-phase activity-coefficient EoS models (NRTL, UNIQUAC, Wilson)
 # ---------------------------------------------------------------------------
+def _pair_record(params: dict, i: str, j: str, *names: str):
+    """Values of the binary record of ``(i, j)`` as DWSIM looks them up from row ``i``.
+
+    The record stored as ``i|j`` wins; without it ``j|i`` is read with its indices
+    swapped.  Returns ``(forward, reverse)`` lists, e.g. ``A12`` and ``A21`` for
+    ``names=("A",)``, or ``None`` when the pair is not stored.  Forward and reverse
+    come from the *same* record: some DWSIM files hold both ``i|j`` and ``j|i`` with
+    values that do not mirror each other, and DWSIM never mixes the two in one row.
+    """
+    rec, f, r = params.get(f"{i}|{j}"), "12", "21"
+    if rec is None:
+        rec, f, r = params.get(f"{j}|{i}"), "21", "12"
+        if rec is None:
+            return None
+    return [rec[n + f] for n in names], [rec[n + r] for n in names], rec
+
+
+def _nrtl_tau(abc, T):
+    """``tau = (A + B*T + C*T^2) / (R_cal*T)`` and its temperature derivative."""
+    a, b, c = abc
+    if a == 0.0 and b == 0.0 and c == 0.0:
+        return 0.0, 0.0
+    return (a + b * T + c * T**2) / (R_CAL * T), (-a / (T**2) + c) / R_CAL
+
+
 def _nrtl_matrices(comps, params: dict, T):
-    """Return ``(tau, dtau_dT, G, alpha)`` dicts keyed by ``(i, j)`` in DWSIM NRTL convention.
+    """Return ``(fwd, rev)``, each ``{(i, j): (tau, dtau_dT, G, dG_dT)}`` in DWSIM NRTL convention.
 
     DWSIM defines ``tau_ij(T) = (A_ij + B_ij*T + C_ij*T^2) / (R_cal * T)`` and
     ``G_ij(T) = exp(-alpha_ij * tau_ij(T))`` with ``R_cal = 1.98721 cal/(mol*K)``.
+    ``fwd[i, j]`` holds ``tau_ij`` and ``rev[i, j]`` holds ``tau_ji``, both taken from
+    the record that row ``i`` sees; ``rev[i, j] == fwd[j, i]`` unless the file stores
+    the pair twice with conflicting values.
     """
-    tau, dtau, G, alpha = {}, {}, {}, {}
+    fwd, rev = {}, {}
     for i in comps:
         for j in comps:
-            if i == j:
-                tau[(i, j)] = 0.0
-                dtau[(i, j)] = 0.0
-                G[(i, j)] = 1.0
-                alpha[(i, j)] = 0.0
+            rec = None if i == j else _pair_record(params, i, j, "A", "B", "C")
+            if rec is None:
+                fwd[(i, j)] = rev[(i, j)] = (0.0, 0.0, 1.0, 0.0)
                 continue
-            rec = params.get(f"{i}|{j}")
-            if rec is not None:
-                a_ij, b_ij, c_ij, al = rec["A12"], rec["B12"], rec["C12"], rec["alpha12"]
-            else:
-                rev = params.get(f"{j}|{i}")
-                if rev is not None:
-                    a_ij, b_ij, c_ij, al = rev["A21"], rev["B21"], rev["C21"], rev["alpha12"]
-                else:
-                    a_ij = b_ij = c_ij = al = 0.0
-            if a_ij == 0.0 and b_ij == 0.0 and c_ij == 0.0:
-                tau[(i, j)] = 0.0
-                dtau[(i, j)] = 0.0
-                G[(i, j)] = 1.0
-                alpha[(i, j)] = al
-            else:
-                t_ij = (a_ij + b_ij * T + c_ij * T**2) / (R_CAL * T)
-                dt_ij = (-a_ij / (T**2) + c_ij) / R_CAL
-                tau[(i, j)] = t_ij
-                dtau[(i, j)] = dt_ij
-                alpha[(i, j)] = al
-                G[(i, j)] = exp(-al * t_ij) if al != 0.0 else 1.0
-    return tau, dtau, G, alpha
+            al = rec[2]["alpha12"]
+            for out, abc in ((fwd, rec[0]), (rev, rec[1])):
+                t, dt = _nrtl_tau(abc, T)
+                g = exp(-al * t) if al != 0.0 and any(abc) else 1.0
+                out[(i, j)] = (t, dt, g, -al * g * dt if any(abc) else 0.0)
+    return fwd, rev
+
+
+def _nrtl_sums(comps, rev: dict, x: dict):
+    """``S_i``, ``C_i`` and their temperature derivatives."""
+    S = {i: sum(x[j] * rev[(i, j)][2] for j in comps) for i in comps}
+    C = {i: sum(x[j] * rev[(i, j)][2] * rev[(i, j)][0] for j in comps) for i in comps}
+    dS = {i: sum(x[j] * rev[(i, j)][3] for j in comps) for i in comps}
+    dC = {i: sum(x[j] * (rev[(i, j)][3] * rev[(i, j)][0] + rev[(i, j)][2] * rev[(i, j)][1]) for j in comps)
+          for i in comps}
+    return S, C, dS, dC
 
 
 def nrtl_ln_gamma(comps, params: dict, x: dict, T) -> dict:
     """Evaluate NRTL ``ln(gamma_i)`` for every component (floats or Pyomo exprs)."""
-    tau, _, G, _ = _nrtl_matrices(comps, params, T)
-    S = {i: sum(x[j] * G[(j, i)] for j in comps) for i in comps}
-    C = {i: sum(x[j] * G[(j, i)] * tau[(j, i)] for j in comps) for i in comps}
+    fwd, rev = _nrtl_matrices(comps, params, T)
+    S, C, _, _ = _nrtl_sums(comps, rev, x)
     return {
-        i: C[i] / S[i] + sum((x[j] * G[(i, j)] / S[j]) * (tau[(i, j)] - C[j] / S[j]) for j in comps)
+        i: C[i] / S[i] + sum((x[j] * fwd[(i, j)][2] / S[j]) * (fwd[(i, j)][0] - C[j] / S[j]) for j in comps)
         for i in comps
     }
 
 
+def nrtl_dln_gamma_dT(comps, params: dict, x: dict, T) -> dict:
+    """Exact ``d ln(gamma_i)/dT`` at constant composition."""
+    fwd, rev = _nrtl_matrices(comps, params, T)
+    S, C, dS, dC = _nrtl_sums(comps, rev, x)
+    r = {j: C[j] / S[j] for j in comps}
+    dr = {j: (dC[j] - r[j] * dS[j]) / S[j] for j in comps}
+    out = {}
+    for i in comps:
+        out[i] = dr[i]
+        for j in comps:
+            t, dt, g, dg = fwd[(i, j)]
+            out[i] = out[i] + x[j] / S[j] * ((dg - g * dS[j] / S[j]) * (t - r[j]) + g * (dt - dr[j]))
+    return out
+
+
 def nrtl_excess_gh(comps, params: dict, x: dict, T):
     """Return exact analytical ``(g^E, h^E)`` in J/mol via Gibbs-Helmholtz."""
-    tau, dtau, G, alpha = _nrtl_matrices(comps, params, T)
+    _, rev = _nrtl_matrices(comps, params, T)
+    S, C, dS, dC = _nrtl_sums(comps, rev, x)
     gE_RT = 0.0
     dgE_RT_dT = 0.0
     for i in comps:
-        Si = sum(x[j] * G[(j, i)] for j in comps)
-        Ci = sum(x[j] * G[(j, i)] * tau[(j, i)] for j in comps)
-        dSi = sum(-x[j] * alpha[(j, i)] * G[(j, i)] * dtau[(j, i)] for j in comps)
-        dCi = sum(x[j] * G[(j, i)] * dtau[(j, i)] * (1.0 - alpha[(j, i)] * tau[(j, i)]) for j in comps)
-        gE_RT = gE_RT + x[i] * (Ci / Si)
-        dgE_RT_dT = dgE_RT_dT + x[i] * (dCi * Si - Ci * dSi) / (Si**2)
+        gE_RT = gE_RT + x[i] * (C[i] / S[i])
+        dgE_RT_dT = dgE_RT_dT + x[i] * (dC[i] * S[i] - C[i] * dS[i]) / (S[i]**2)
     gE = corr.R_GAS * T * gE_RT
     hE = -corr.R_GAS * (T**2) * dgE_RT_dT
     return gE, hE
 
 
 def _uniquac_matrices(comps, params: dict, T):
-    """Return ``(tau, dtau_dT)`` dicts in DWSIM UNIQUAC convention.
+    """Return ``(fwd, rev)``, each ``{(i, j): (tau, dtau_dT)}`` in DWSIM UNIQUAC convention.
 
     DWSIM defines ``tau_ij(T) = exp((-A_ij + B_ij*T + C_ij*T^2) / (R_cal * T))``.
+    ``fwd`` and ``rev`` as in :func:`_nrtl_matrices`.
     """
-    tau, dtau = {}, {}
+    fwd, rev = {}, {}
     for i in comps:
         for j in comps:
-            if i == j:
-                tau[(i, j)] = 1.0
-                dtau[(i, j)] = 0.0
+            rec = None if i == j else _pair_record(params, i, j, "A", "B", "C")
+            if rec is None:
+                fwd[(i, j)] = rev[(i, j)] = (1.0, 0.0)
                 continue
-            rec = params.get(f"{i}|{j}")
-            if rec is not None:
-                a_ij, b_ij, c_ij = rec["A12"], rec["B12"], rec["C12"]
-            else:
-                rev = params.get(f"{j}|{i}")
-                if rev is not None:
-                    a_ij, b_ij, c_ij = rev["A21"], rev["B21"], rev["C21"]
+            for out, (a, b, c) in ((fwd, rec[0]), (rev, rec[1])):
+                if a == 0.0 and b == 0.0 and c == 0.0:
+                    out[(i, j)] = (1.0, 0.0)
                 else:
-                    a_ij = b_ij = c_ij = 0.0
-            if a_ij == 0.0 and b_ij == 0.0 and c_ij == 0.0:
-                tau[(i, j)] = 1.0
-                dtau[(i, j)] = 0.0
-            else:
-                t_ij = exp((-a_ij + b_ij * T + c_ij * T**2) / (R_CAL * T))
-                tau[(i, j)] = t_ij
-                dtau[(i, j)] = t_ij * (a_ij / (T**2) + c_ij) / R_CAL
-    return tau, dtau
+                    t = exp((-a + b * T + c * T**2) / (R_CAL * T))
+                    out[(i, j)] = (t, t * (a / (T**2) + c) / R_CAL)
+    return fwd, rev
 
 
 def uniquac_ln_gamma(comps, params: dict, r_map: dict, q_map: dict, x: dict, T) -> dict:
     """Evaluate UNIQUAC ``ln(gamma_i) = ln(gamma_i^C) + ln(gamma_i^R)`` (z = 10)."""
     z = 10.0
-    tau, _ = _uniquac_matrices(comps, params, T)
+    fwd, rev = _uniquac_matrices(comps, params, T)
     r_bar = sum(x[k] * r_map[k] for k in comps)
     q_bar = sum(x[k] * q_map[k] for k in comps)
     theta = {k: x[k] * q_map[k] / q_bar for k in comps}
-    S = {i: sum(theta[j] * tau[(j, i)] for j in comps) for i in comps}
+    S = {i: sum(theta[j] * rev[(i, j)][0] for j in comps) for i in comps}
     out = {}
     for i in comps:
         ri_r = r_map[i] / r_bar
@@ -384,15 +406,29 @@ def uniquac_ln_gamma(comps, params: dict, r_map: dict, q_map: dict, x: dict, T) 
             1.0 - ri_r + log(ri_r)
             - 0.5 * z * q_map[i] * (1.0 - phi_over_theta + log(phi_over_theta))
         )
-        lng_r = q_map[i] * (1.0 - log(S[i]) - sum(theta[j] * tau[(i, j)] / S[j] for j in comps))
+        lng_r = q_map[i] * (1.0 - log(S[i]) - sum(theta[j] * fwd[(i, j)][0] / S[j] for j in comps))
         out[i] = lng_c + lng_r
     return out
+
+
+def uniquac_dln_gamma_dT(comps, params: dict, r_map: dict, q_map: dict, x: dict, T) -> dict:
+    """Exact ``d ln(gamma_i)/dT`` at constant composition (only the residual part depends on T)."""
+    fwd, rev = _uniquac_matrices(comps, params, T)
+    q_bar = sum(x[k] * q_map[k] for k in comps)
+    theta = {k: x[k] * q_map[k] / q_bar for k in comps}
+    S = {i: sum(theta[j] * rev[(i, j)][0] for j in comps) for i in comps}
+    dS = {i: sum(theta[j] * rev[(i, j)][1] for j in comps) for i in comps}
+    return {
+        i: -q_map[i] * (dS[i] / S[i] + sum(
+            theta[j] / S[j] * (fwd[(i, j)][1] - fwd[(i, j)][0] * dS[j] / S[j]) for j in comps))
+        for i in comps
+    }
 
 
 def uniquac_excess_gh(comps, params: dict, r_map: dict, q_map: dict, x: dict, T):
     """Return exact analytical ``(g^E, h^E)`` in J/mol for UNIQUAC."""
     z = 10.0
-    tau, dtau = _uniquac_matrices(comps, params, T)
+    _, rev = _uniquac_matrices(comps, params, T)
     r_bar = sum(x[k] * r_map[k] for k in comps)
     q_bar = sum(x[k] * q_map[k] for k in comps)
     theta = {k: x[k] * q_map[k] / q_bar for k in comps}
@@ -403,8 +439,8 @@ def uniquac_excess_gh(comps, params: dict, r_map: dict, q_map: dict, x: dict, T)
     gE_R_RT = 0.0
     hE = 0.0
     for i in comps:
-        Si = sum(theta[j] * tau[(j, i)] for j in comps)
-        dSi = sum(theta[j] * dtau[(j, i)] for j in comps)
+        Si = sum(theta[j] * rev[(i, j)][0] for j in comps)
+        dSi = sum(theta[j] * rev[(i, j)][1] for j in comps)
         gE_R_RT = gE_R_RT - q_map[i] * x[i] * log(Si)
         hE = hE + corr.R_GAS * (T**2) * q_map[i] * x[i] * (dSi / Si)
     gE = corr.R_GAS * T * (gE_C_RT + gE_R_RT)
@@ -420,12 +456,8 @@ def _wilson_matrices(comps, params: dict, v_map: dict, T):
                 lam[(i, j)] = 1.0
                 dlam[(i, j)] = 0.0
                 continue
-            rec = params.get(f"{i}|{j}")
-            if rec is not None:
-                a_ij = rec["A12"]
-            else:
-                rev = params.get(f"{j}|{i}")
-                a_ij = rev["A21"] if rev is not None else 0.0
+            rec = _pair_record(params, i, j, "A")
+            a_ij = rec[0][0] if rec is not None else 0.0
             ratio = v_map[j] / v_map[i]
             if a_ij == 0.0:
                 lam[(i, j)] = ratio
@@ -443,6 +475,17 @@ def wilson_ln_gamma(comps, params: dict, v_map: dict, x: dict, T) -> dict:
     S = {i: sum(x[j] * lam[(i, j)] for j in comps) for i in comps}
     return {
         i: 1.0 - log(S[i]) - sum(x[k] * lam[(k, i)] / S[k] for k in comps)
+        for i in comps
+    }
+
+
+def wilson_dln_gamma_dT(comps, params: dict, v_map: dict, x: dict, T) -> dict:
+    """Exact ``d ln(gamma_i)/dT`` at constant composition."""
+    lam, dlam = _wilson_matrices(comps, params, v_map, T)
+    S = {i: sum(x[j] * lam[(i, j)] for j in comps) for i in comps}
+    dS = {i: sum(x[j] * dlam[(i, j)] for j in comps) for i in comps}
+    return {
+        i: -dS[i] / S[i] - sum(x[k] / S[k] * (dlam[(k, i)] - lam[(k, i)] * dS[k] / S[k]) for k in comps)
         for i in comps
     }
 
@@ -469,7 +512,27 @@ class _ActivityLiquidBase(Ideal):
 
     @classmethod
     def _excess_gh(cls, b, p, x: dict, Tk):
+        """Thermodynamically consistent ``(g^E, h^E)`` in J/mol."""
         raise NotImplementedError
+
+    @classmethod
+    def _dln_gamma_dT_map(cls, b, p, x: dict, Tk):
+        """``d ln(gamma_i)/dT`` per component; ``None`` makes h^E fall back on :meth:`_excess_gh`."""
+        return None
+
+    @classmethod
+    def _excess_enthalpy(cls, b, p, x: dict, Tk):
+        """Excess enthalpy in J/mol as DWSIM computes it: ``-R*T^2 * sum(x_i * d gamma_i/dT)``.
+
+        Gibbs-Helmholtz has ``d ln(gamma_i)/dT`` there, so DWSIM weights each term
+        with gamma_i.  The form is kept because it is what the file's stream
+        enthalpies contain; both agree for an ideal solution.
+        """
+        dlng = cls._dln_gamma_dT_map(b, p, x, Tk)
+        if dlng is None:
+            return cls._excess_gh(b, p, x, Tk)[1]
+        lng = cls._ln_gamma_map(b, p, x, Tk)
+        return -corr.R_GAS * Tk**2 * sum(x[j] * exp(lng[j]) * dlng[j] for j in x)
 
     @staticmethod
     def _phase_x(b, p):
@@ -478,7 +541,7 @@ class _ActivityLiquidBase(Ideal):
 
     @staticmethod
     def _option(b, name: str) -> bool:
-        """Package option written by :func:`thermo_spec` (absent in older generated scripts)."""
+        """Package option written by :func:`thermo_spec`."""
         return bool((b.params.config.parameter_data.get("dwsim_options") or {}).get(name, False))
 
     @classmethod
@@ -559,19 +622,21 @@ class _ActivityLiquidBase(Ideal):
 
     @classmethod
     def enth_mol_phase(cls, b, p):
-        h_id = Ideal.enth_mol_phase(b, p)
-        _, hE = cls._excess_gh(b, p, cls._phase_x(b, p), _T(b, b.temperature))
-        du = b.params.get_metadata().derived_units
-        return h_id + pyunits.convert(hE * pyunits.J / pyunits.mol, du.ENERGY_MOLE)
+        h = Ideal.enth_mol_phase(b, p)
+        if cls._option(b, "excess_enthalpy"):
+            hE = cls._excess_enthalpy(b, p, cls._phase_x(b, p), _T(b, b.temperature))
+            h = h + pyunits.convert(hE * pyunits.J / pyunits.mol, b.params.get_metadata().derived_units.ENERGY_MOLE)
+        return h
 
     @classmethod
     def entr_mol_phase(cls, b, p):
-        s_id = Ideal.entr_mol_phase(b, p)
-        Tk = _T(b, b.temperature)
-        gE, hE = cls._excess_gh(b, p, cls._phase_x(b, p), Tk)
-        sE = (hE - gE) / Tk
-        du = b.params.get_metadata().derived_units
-        return s_id + pyunits.convert(sE * pyunits.J / pyunits.mol / pyunits.K, du.ENTROPY_MOLE)
+        s = Ideal.entr_mol_phase(b, p)
+        if cls._option(b, "excess_enthalpy"):
+            Tk = _T(b, b.temperature)
+            gE, hE = cls._excess_gh(b, p, cls._phase_x(b, p), Tk)
+            sE = (hE - gE) / Tk * pyunits.J / pyunits.mol / pyunits.K
+            s = s + pyunits.convert(sE, b.params.get_metadata().derived_units.ENTROPY_MOLE)
+        return s
 
 
 class DwsimNRTL(_ActivityLiquidBase):
@@ -582,6 +647,12 @@ class DwsimNRTL(_ActivityLiquidBase):
         comps = list(b.components_in_phase(p))
         params = b.params.config.parameter_data.get("dwsim_nrtl", {})
         return nrtl_ln_gamma(comps, params, x, Tk)
+
+    @classmethod
+    def _dln_gamma_dT_map(cls, b, p, x, Tk):
+        comps = list(b.components_in_phase(p))
+        params = b.params.config.parameter_data.get("dwsim_nrtl", {})
+        return nrtl_dln_gamma_dT(comps, params, x, Tk)
 
     @classmethod
     def _excess_gh(cls, b, p, x, Tk):
@@ -607,6 +678,13 @@ class DwsimUNIQUAC(_ActivityLiquidBase):
         return uniquac_ln_gamma(comps, params, r_map, q_map, x, Tk)
 
     @classmethod
+    def _dln_gamma_dT_map(cls, b, p, x, Tk):
+        comps = list(b.components_in_phase(p))
+        params = b.params.config.parameter_data.get("dwsim_uniquac", {})
+        r_map, q_map = cls._rq(b, comps)
+        return uniquac_dln_gamma_dT(comps, params, r_map, q_map, x, Tk)
+
+    @classmethod
     def _excess_gh(cls, b, p, x, Tk):
         comps = list(b.components_in_phase(p))
         params = b.params.config.parameter_data.get("dwsim_uniquac", {})
@@ -628,6 +706,12 @@ class DwsimWilson(_ActivityLiquidBase):
         return wilson_ln_gamma(comps, params, cls._vref(b, comps), x, Tk)
 
     @classmethod
+    def _dln_gamma_dT_map(cls, b, p, x, Tk):
+        comps = list(b.components_in_phase(p))
+        params = b.params.config.parameter_data.get("dwsim_wilson", {})
+        return wilson_dln_gamma_dT(comps, params, cls._vref(b, comps), x, Tk)
+
+    @classmethod
     def _excess_gh(cls, b, p, x, Tk):
         comps = list(b.components_in_phase(p))
         params = b.params.config.parameter_data.get("dwsim_wilson", {})
@@ -637,6 +721,23 @@ class DwsimWilson(_ActivityLiquidBase):
 # ---------------------------------------------------------------------------
 # thermo spec  (Flowsheet + package  ->  JSON-friendly dict)
 # ---------------------------------------------------------------------------
+_ENTHALPY_MODES = {"0": "LeeKesler", "1": "Ideal", "2": "Excess"}
+
+
+def enthalpy_mode(pkg: PropertyPackage) -> str:
+    """DWSIM's enthalpy method for the package: LeeKesler, Ideal, Excess, ExpData or LiqCp_Excess.
+
+    Files saved before DWSIM 5.8 hold it as ``PP_ENTH_CP_CALC_METHOD``.  Some files
+    carry both settings; their stored stream enthalpies follow the older one
+    (Pervaporation: 0.2 J/mol from the ideal form although the newer field says
+    LeeKesler).
+    """
+    old = pkg.options.get("PP_ENTH_CP_CALC_METHOD", "").strip()
+    if old in _ENTHALPY_MODES:
+        return _ENTHALPY_MODES[old]
+    return pkg.options.get("EnthalpyEntropyCpCvCalculationMode", "").strip()
+
+
 def _poynting_enabled(pkg: PropertyPackage) -> bool:
     """DWSIM's Poynting switch: an element of its own since 5.8, before that ``PP_POYNTING``
     in the nested <Parameters>.  On unless the file says otherwise, as in DWSIM."""
@@ -644,6 +745,21 @@ def _poynting_enabled(pkg: PropertyPackage) -> bool:
     if flag is not None:
         return flag.strip().lower() != "false"
     return pkg.options.get("PP_POYNTING", "1").strip() not in ("0", "false", "False")
+
+
+def _conflicting_pairs(pkg: PropertyPackage, model: str, names) -> list:
+    """NRTL/UNIQUAC pairs whose records ``a|b`` and ``b|a`` do not mirror each other."""
+    records = {"NRTL": pkg.nrtl, "UNIQUAC": pkg.uniquac}.get(model, {})
+    out = []
+    for pair, rec in records.items():
+        a, b = pair.split("|")
+        rev = records.get(f"{b}|{a}")
+        if rev is None or a > b or a not in names or b not in names:
+            continue
+        mirror = {k: k[:-2] + {"12": "21", "21": "12"}[k[-2:]] if k != "alpha12" else k for k in rec}
+        if any(abs(rec[k] - rev[m]) > 1e-6 for k, m in mirror.items()):
+            out.append((a, b))
+    return out
 
 
 def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterable[str]] = None,
@@ -676,7 +792,7 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
             cp = corr.cp_ig_spec(c.db, c.cp_ig.eq, c.cp_ig.coeffs, mw=c.mw)
         except corr.CorrelationError as e:
             raise ThermoError(f"compound '{n}': {e}") from e
-        dens = corr.dens_liq_spec(c.db, c.dens_liq.eq, c.dens_liq.coeffs, c.tc, c.pc, c.omega, c.zra)
+        dens = corr.dens_liq_spec(c.db, c.dens_liq.eq, c.dens_liq.coeffs, c.tc, c.pc, c.omega, c.zra, mw=c.mw)
         entry = {
             "name": n, "mw": c.mw, "tc": c.tc, "pc": c.pc, "omega": c.omega,
             "cp_ig": cp,
@@ -684,7 +800,8 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
             "dens_liq": dens,
         }
         if needs_hvap:
-            hv = corr.hvap_spec(c.db, c.hvap.eq, c.hvap.coeffs, allow_pitzer=True, omega=c.omega)
+            hv = corr.hvap_spec(c.db, c.hvap.eq, c.hvap.coeffs, allow_pitzer=True, omega=c.omega,
+                                mw=c.mw, nbp=c.nbp, tc=c.tc)
             if hv["form"] == "pitzer":
                 notes.append(
                     f"compound '{n}' has no Hvap correlation in the file; Pitzer's acentric-factor "
@@ -719,6 +836,11 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
                     "each in the direction in which DWSIM applies it"
                 )
 
+    for a, b in _conflicting_pairs(pkg, model, names):
+        notes.append(
+            f"{model} parameters of {a} / {b} are stored twice with different values; as in DWSIM each compound's "
+            "activity coefficient uses its own record, which is not an exact Gibbs-energy model"
+        )
     nrtl, uniquac, wilson = {}, {}, {}
     if model == "NRTL":
         for pair, rec in pkg.nrtl.items():
@@ -736,17 +858,30 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
             if a in names and b in names:
                 wilson[f"{fs.compounds[a].key}|{fs.compounds[b].key}"] = dict(rec)
 
-    mode = pkg.options.get("EnthalpyEntropyCpCvCalculationMode", "")
-    if model in CUBIC_MODELS and mode == "LeeKesler":
-        notes.append("the DWSIM file asks for Lee-Kesler enthalpy/entropy; the IDAES model uses "
-                     f"{model} departure functions, so duties can differ slightly")
-    if model == "Ideal" and mode in ("Excess", "ExpData"):
+    mode = enthalpy_mode(pkg)
+    excess = model in ACTIVITY_MODELS and mode in ("Excess", "LiqCp_Excess")
+    if model == "Ideal" and mode in ("Excess", "ExpData", "LiqCp_Excess"):
         notes.append(f"DWSIM enthalpy mode '{mode}' is mapped to the ideal form H_liq = H_ig - Hvap")
     if model in ACTIVITY_MODELS:
         notes.append(
             f"{model} uses an ideal-gas vapour phase with modified Raoult's law "
-            "(gamma-phi VLE, analytical Gibbs-Helmholtz excess enthalpy and entropy)"
+            f"(gamma-phi VLE{', Poynting factor' if _poynting_enabled(pkg) else ''}; "
+            f"{'with' if excess else 'without'} excess enthalpy, as the file asks)"
         )
+        if mode == "LeeKesler":
+            notes.append(
+                "the DWSIM file asks for Lee-Kesler enthalpies with this activity-coefficient package; the "
+                "model uses H_liq = H_ig - Hvap, so liquid enthalpies can differ by some kJ/mol and duties with them"
+            )
+        elif mode in ("ExpData", "LiqCp_Excess"):
+            notes.append(f"DWSIM enthalpy mode '{mode}' (liquid heat capacities) is replaced by "
+                         f"H_liq = H_ig - Hvap{' + excess enthalpy' if excess else ''}")
+        if excess:
+            notes.append("the excess enthalpy follows DWSIM, -R*T^2*sum(x*d(gamma)/dT), which weights each term "
+                         "of the Gibbs-Helmholtz equation with gamma")
+        if (pkg.options.get("VaporPhaseFugacityCalculationMode", "Ideal") != "Ideal"
+                or pkg.options.get("PP_IDEAL_VAPOR_PHASE_FUG", "1") == "0"):
+            notes.append("the DWSIM file asks for Peng-Robinson fugacities in the vapour; the model uses an ideal gas")
     spec = {
         "model": model,
         "package": pkg.kind,
@@ -767,6 +902,7 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
         spec["wilson"] = wilson
     if model in ACTIVITY_MODELS:
         spec["poynting"] = _poynting_enabled(pkg)
+        spec["excess_enthalpy"] = excess
     return spec
 
 
@@ -877,8 +1013,11 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
         spec_key = {"NRTL": "nrtl", "UNIQUAC": "uniquac", "Wilson": "wilson"}[model]
         cfg["parameter_data"] = {
             pdata_key: dict(spec.get(spec_key, {})),
-            # specs written before v0.4.0 have no such key and keep their model
-            "dwsim_options": {"poynting": spec.get("poynting", False)},
+            # specs written before v0.4.0 lack these keys and keep the model they had
+            "dwsim_options": {
+                "poynting": spec.get("poynting", False),
+                "excess_enthalpy": spec.get("excess_enthalpy", True),
+            },
         }
     return cfg
 

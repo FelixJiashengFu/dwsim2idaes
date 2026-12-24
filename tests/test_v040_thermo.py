@@ -13,8 +13,9 @@ from idaes.models.properties.modular_properties import GenericParameterBlock
 
 import fixture
 from dwsim2idaes import correlations as corr
+from dwsim2idaes import thermo as th
 from dwsim2idaes.reader import read_flowsheet
-from dwsim2idaes.thermo import build_property_config, thermo_spec
+from dwsim2idaes.thermo import build_property_config, enthalpy_mode, thermo_spec
 
 R = 8.314462618
 
@@ -209,7 +210,7 @@ def test_raoult_package_has_no_poynting_factor(tmp_path):
 def test_spec_of_an_older_script_keeps_its_model(tmp_path):
     """Scripts generated before v0.4.0 carry a spec without the new keys."""
     spec, _ = _spec(fixture.ethanol_water_flash(tmp_path / "f.dwxmz"))
-    old = {k: v for k, v in spec.items() if k != "poynting"}
+    old = {k: v for k, v in spec.items() if k not in ("poynting", "excess_enthalpy")}
     T, x = 350.0, {"Ethanol": 0.3, "Water": 0.7}
     _, b = _state(old, T, 20e5, x)
     _set_phases(b, x, x)
@@ -217,3 +218,153 @@ def test_spec_of_an_older_script_keeps_its_model(tmp_path):
     psat = pyo.value(corr.psat_value(c["psat"], T, c["tc"], c["pc"], c["omega"]))
     gamma = pyo.value(b.act_coeff_phase_comp["Liq", "Water"])
     assert pyo.value(b.fug_phase_comp["Liq", "Water"]) == pytest.approx(0.7 * gamma * psat, rel=1e-10)
+    # v0.3.1 always added the excess enthalpy
+    assert _liquid_enthalpy(old, T, x) == _liquid_enthalpy(dict(spec, excess_enthalpy=True), T, x)
+
+
+# ---------------------------------------------------------------------------
+# excess enthalpy only when the file asks for it
+# ---------------------------------------------------------------------------
+def _liquid_enthalpy(spec, T, x, P=101325.0):
+    _, b = _state(spec, T, P, x)
+    _set_phases(b, x, x)
+    return pyo.value(b.enth_mol_phase["Liq"])
+
+
+@pytest.mark.parametrize("options, mode, excess", [
+    ({}, "", False),
+    ({"PP_ENTH_CP_CALC_METHOD": "1"}, "Ideal", False),                 # every NRTL/UNIQUAC sample before 5.8
+    ({"PP_ENTH_CP_CALC_METHOD": "2"}, "Excess", True),
+    ({"EnthalpyEntropyCpCvCalculationMode": "Ideal"}, "Ideal", False),
+    ({"EnthalpyEntropyCpCvCalculationMode": "Excess"}, "Excess", True),
+    ({"EnthalpyEntropyCpCvCalculationMode": "LeeKesler"}, "LeeKesler", False),
+    # both present: the stored enthalpies of such files follow the older setting
+    ({"EnthalpyEntropyCpCvCalculationMode": "LeeKesler", "PP_ENTH_CP_CALC_METHOD": "1"}, "Ideal", False),
+])
+def test_excess_enthalpy_follows_the_file(tmp_path, options, mode, excess):
+    path = str(fixture.ethanol_water_flash(tmp_path / "f.dwxml"))
+    _edit_package(path, options)
+    spec, fs = _spec(path)
+    (pkg,) = fs.packages.values()
+    assert enthalpy_mode(pkg) == mode and spec["excess_enthalpy"] is excess
+    x = {"Ethanol": 0.3, "Water": 0.7}
+    with_, without = (_liquid_enthalpy(dict(spec, excess_enthalpy=e), 340.0, x) for e in (True, False))
+    assert abs(with_ - without) > 50.0
+    assert _liquid_enthalpy(spec, 340.0, x) == (with_ if excess else without)
+    assert any("Lee-Kesler" in n for n in spec["notes"]) == (mode == "LeeKesler")
+
+
+@pytest.mark.parametrize("package", ["PengRobinson", "SRK", "Raoult"])
+def test_no_lee_kesler_note_where_dwsim_does_not_use_it(tmp_path, package):
+    """DWSIM's cubic enthalpies are plain EoS departures (median 0.03-2.5 J/mol over 242 streams)."""
+    path = str(_flash_file(tmp_path / "f.dwxml", {"Ethanol": 0.35, "Water": 0.65}, package=package))
+    _edit_package(path, {"EnthalpyEntropyCpCvCalculationMode": "LeeKesler"})
+    spec, _ = _spec(path)
+    assert not any("Lee-Kesler" in n for n in spec["notes"])
+
+
+_BINARY = {"a|b": dict(A12=300.0, A21=-120.0, B12=0.5, B21=-0.3, C12=1e-3, C21=0.0, alpha12=0.3),
+           "c|b": dict(A12=900.0, A21=70.0, B12=0.0, B21=0.0, C12=0.0, C21=0.0, alpha12=0.47),
+           "b|c": dict(A12=100.0, A21=650.0, B12=0.0, B21=0.0, C12=0.0, C21=0.0, alpha12=0.45)}
+_RQ = {"a": 1.0, "b": 2.0, "c": 3.0}, {"a": 1.2, "b": 1.9, "c": 2.6}
+
+
+@pytest.mark.parametrize("ln_gamma, dln_gamma", [
+    (lambda T, x: th.nrtl_ln_gamma("abc", _BINARY, x, T), lambda T, x: th.nrtl_dln_gamma_dT("abc", _BINARY, x, T)),
+    (lambda T, x: th.uniquac_ln_gamma("abc", _BINARY, *_RQ, x, T),
+     lambda T, x: th.uniquac_dln_gamma_dT("abc", _BINARY, *_RQ, x, T)),
+    (lambda T, x: th.wilson_ln_gamma("abc", _BINARY, _RQ[0], x, T),
+     lambda T, x: th.wilson_dln_gamma_dT("abc", _BINARY, _RQ[0], x, T)),
+])
+def test_temperature_derivative_of_ln_gamma(ln_gamma, dln_gamma):
+    x, T, d = {"a": 0.2, "b": 0.3, "c": 0.5}, 333.0, 1e-3
+    lo, hi, exact = ln_gamma(T - d, x), ln_gamma(T + d, x), dln_gamma(T, x)
+    for j in x:
+        assert exact[j] == pytest.approx((hi[j] - lo[j]) / (2 * d), rel=1e-7)
+
+
+# ---------------------------------------------------------------------------
+# NRTL / UNIQUAC pairs stored in both directions with different values
+# ---------------------------------------------------------------------------
+def test_conflicting_nrtl_records_reproduce_dwsim(tmp_path, compounds):
+    """Acetone / methanol at 326.6 K: enthalpy DWSIM stored for the LP azeotrope.
+
+    Both records differ in DWSIM's database.  The excess enthalpy depends on which
+    values each row uses, and on DWSIM's weighting with gamma.
+    """
+    compounds(Acetone=_compound("67-64-1", 58.07914, 508.1, 4700000.0, 0.307),
+              Methanol=_compound("67-56-1", 32.04186, 512.64, 8097000.0, 0.565))
+    x = {"Acetone": 0.7762, "Methanol": 0.2238}
+    nrtl = {("Acetone", "Methanol"): dict(A12=184.2662, A21=226.558, alpha12=0.3009),
+            ("Methanol", "Acetone"): dict(A12=296.2432, A21=118.0803, alpha12=0.3003)}
+    path = str(_flash_file(tmp_path / "f.dwxml", x, package="NRTL", nrtl=nrtl))
+    _edit_package(path, {"EnthalpyEntropyCpCvCalculationMode": "Excess"})
+    spec, _ = _spec(path)
+    assert any("stored twice" in n for n in spec["notes"])
+
+    # DWSIM's formula, written out for a binary: row i uses its own record only
+    def ln_gamma(T, rec, x1, x2):
+        t12, t21 = (rec[k] / (1.98721 * T) for k in ("A12", "A21"))
+        other = nrtl["Methanol", "Acetone"] if rec is nrtl["Acetone", "Methanol"] else nrtl["Acetone", "Methanol"]
+        u12, u21 = (other[k] / (1.98721 * T) for k in ("A12", "A21"))       # as row 2 sees them
+        g12, g21 = (math.exp(-rec["alpha12"] * t) for t in (t12, t21))
+        h12, h21 = (math.exp(-other["alpha12"] * t) for t in (u12, u21))
+        s1, s2 = x1 + x2 * g21, x2 + x1 * h21
+        c1, c2 = x2 * g21 * t21, x1 * h21 * u21
+        return c1 / s1 + x1 / s1 * (0.0 - c1 / s1) + x2 * g12 / s2 * (t12 - c2 / s2)
+
+    a, m = nrtl["Acetone", "Methanol"], nrtl["Methanol", "Acetone"]
+    want = {"Acetone": lambda T: ln_gamma(T, a, x["Acetone"], x["Methanol"]),
+            "Methanol": lambda T: ln_gamma(T, m, x["Methanol"], x["Acetone"])}
+    T, d = 326.6, 1e-3
+    got = th.nrtl_ln_gamma(list(x), spec["nrtl"], x, T)
+    for j in x:
+        assert got[j] == pytest.approx(want[j](T), rel=1e-12)
+    hE = -R * T**2 * sum(x[j] * (math.exp(want[j](T + d)) - math.exp(want[j](T - d))) / (2 * d) for j in x)
+    dh = [_liquid_enthalpy(dict(spec, excess_enthalpy=e), T, x) for e in (True, False)]
+    assert dh[0] - dh[1] == pytest.approx(hE, rel=1e-6)
+
+
+def test_mirrored_records_are_not_reported_as_conflicting(tmp_path):
+    z = {"Ethanol": 0.35, "Water": 0.65}
+    nrtl = {("Ethanol", "Water"): dict(A12=-109.63, A21=1332.31, alpha12=0.3031),
+            ("Water", "Ethanol"): dict(A12=1332.31, A21=-109.63, alpha12=0.3031)}
+    spec, _ = _spec(_flash_file(tmp_path / "f.dwxmz", z, package="NRTL", nrtl=nrtl))
+    assert not any("stored twice" in n for n in spec["notes"])
+
+
+# ---------------------------------------------------------------------------
+# heat of vaporisation and liquid density of the User / ChEDL databases
+# ---------------------------------------------------------------------------
+def test_user_compound_uses_the_stored_heat_of_vaporisation(tmp_path, compounds):
+    """Allyl chloride: HVap_A is 334.35 kJ/kg at the normal boiling point."""
+    compounds(**{"Allyl Chloride": _compound(
+        "107-05-1", 76.523, 477.75856, 4760000.0, 0.21, OriginalDB="User", VaporizationEnthalpyEquation="",
+        Normal_Boiling_Point=302.35, HVap_A=334.350287616179)})
+    spec, _ = _spec(_flash_file(tmp_path / "f.dwxmz", {"Allyl Chloride": 0.5, "Water": 0.5}, package="Raoult"))
+    c = spec["components"]["Allyl_Chloride"]
+    hv = {T: pyo.value(corr.hvap_value(c["hvap"], T, c["tc"])) for T in (302.35, 298.15, 477.0, 600.0)}
+    assert hv[302.35] == pytest.approx(334.350287616179 * 76.523, rel=1e-6)
+    assert hv[298.15] == pytest.approx(25814.0, rel=1e-4)            # DWSIM's formula; Pitzer gives 25501
+    assert 0.0 <= hv[600.0] < hv[477.0] < 0.25 * hv[302.35]
+    assert not any("Pitzer" in n for n in spec["notes"])
+
+
+def test_pitzer_is_kept_and_reported_without_a_stored_value(tmp_path, compounds):
+    compounds(X=_compound("1-1-1", 100.0, 500.0, 4e6, 0.2, OriginalDB="User", VaporizationEnthalpyEquation="",
+                          Normal_Boiling_Point=350.0, HVap_A=0))
+    spec, _ = _spec(_flash_file(tmp_path / "f.dwxmz", {"X": 0.5, "Water": 0.5}, package="Raoult"))
+    assert spec["components"]["X"]["hvap"]["form"] == "pitzer"
+    assert any("Pitzer" in n for n in spec["notes"])
+
+
+def test_chedl_correlations_are_per_kilogram():
+    """(E)-2-butene as DWSIM stores it for the ChEDL Thermo database: kg/m3 and kJ/kg."""
+    mw, tc, pc = 56.10632, 428.6, 4.1e6
+    d = corr.dens_liq_spec("ChEDL Thermo", "105", [308.634013748333, 0.583905222177791, 342.41645607169,
+                                                   0.714615357931526, 0.0], tc, pc, 0.21, 0.2735, mw=mw)
+    rho = pyo.value(corr.dens_liq_value(d, 274.03, tc, pc))
+    assert rho * mw / 1000.0 == pytest.approx(626.0, rel=0.05)       # kg/m3 at the boiling point
+    h = corr.hvap_spec("ChEDL Thermo", "5", [654.212783017248, -1.14879110987162, 0.000835124092619204,
+                                             3.79071974857846e-06, -1.32889840049275e-08], mw=mw, nbp=274.03, tc=tc)
+    assert pyo.value(corr.hvap_value(h, 274.03, tc)) == pytest.approx(22.7e3, rel=0.05)   # J/mol
