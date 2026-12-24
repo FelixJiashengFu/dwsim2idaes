@@ -31,10 +31,11 @@ from .ir import Flowsheet, PropertyPackage
 from .unifac import (
     GROUP_MODELS,
     UnifacError,
+    group_contribution_spec,
     ln_wilson_fugacity,
+    unifac_dln_gamma_dT,
     unifac_excess_gh,
     unifac_ln_gamma,
-    unifac_spec,
 )
 
 R_CAL = 1.98721  # cal/(mol*K), exact constant used in DWSIM NRTL/UNIQUAC/Wilson
@@ -634,22 +635,32 @@ class DwsimUNIFAC(_ActivityLiquidBase):
     def _data(cls, b) -> dict:
         return b.params.config.parameter_data["dwsim_unifac"]
 
+    @staticmethod
+    def _ln_wilson(b, j, Tk):
+        d = _dw(b.params.get_component(j))
+        return ln_wilson_fugacity(d["tc"], d["pc"], d["omega"], Tk)
+
     @classmethod
     def _ln_gamma_map(cls, b, p, x, Tk):
-        comps = list(b.components_in_phase(p))
         u = cls._data(b)
-        out = unifac_ln_gamma(comps, u, x, Tk)
+        out = unifac_ln_gamma(list(b.components_in_phase(p)), u, x, Tk)
         for j in u["wilson_k"]:
             # DWSIM finds no gamma for a compound without groups and falls back on
             # Wilson's K-value; this gamma makes gamma * Psat equal to that K * P
-            c = b.params.get_component(j)
-            out[j] = cls._ln_wilson(c, Tk) - DwsimPure.pressure_sat_comp.return_log_expression(b, c, Tk * pyunits.K)
+            out[j] = cls._ln_wilson(b, j, Tk) - DwsimPure.pressure_sat_comp.return_log_expression(
+                b, b.params.get_component(j), Tk * pyunits.K)
         return out
 
-    @staticmethod
-    def _ln_wilson(c, Tk):
-        d = _dw(c)
-        return ln_wilson_fugacity(d["tc"], d["pc"], d["omega"], Tk)
+    @classmethod
+    def _ln_f_over_x(cls, b, j, ln_g, T, P):
+        """Wilson's K-value is the whole K-value: no Poynting factor goes on top of it."""
+        if j in cls._data(b)["wilson_k"]:
+            return cls._ln_wilson(b, j, _T(b, T))
+        return super()._ln_f_over_x(b, j, ln_g, T, P)
+
+    @classmethod
+    def _dln_gamma_dT_map(cls, b, p, x, Tk):
+        return unifac_dln_gamma_dT(list(b.components_in_phase(p)), cls._data(b), x, Tk)
 
     @classmethod
     def _excess_gh(cls, b, p, x, Tk):
@@ -664,40 +675,6 @@ class DwsimMODFAC(DwsimUNIFAC):
 # ---------------------------------------------------------------------------
 # thermo spec  (Flowsheet + package  ->  JSON-friendly dict)
 # ---------------------------------------------------------------------------
-def _group_contribution_spec(fs: Flowsheet, model: str, names) -> tuple:
-    """Return ``(spec, notes)`` of a UNIFAC-type package. Compounds without groups are treated
-    as DWSIM treats them. Its stored flash results show how: K/K_Wilson is 1.000000 for ammonia,
-    nitric and sulfuric acid in 13 streams, and the other gammas need raw mole fractions."""
-    stored = {fs.compounds[n].key: getattr(fs.compounds[n], f"{model.lower()}_groups") for n in names}
-    try:
-        u, notes = unifac_spec(model, stored, {fs.compounds[n].key: n for n in names})
-    except UnifacError as e:
-        raise ThermoError(str(e)) from e
-    u["wilson_k"] = []
-    hot = []
-    for n in names:
-        c = fs.compounds[n]
-        if c.key in u["r"]:
-            continue
-        wet = [s for s in fs.streams.values() if s.z.get(n, 0.0) > 1e-12 and math.isfinite(s.temperature)]
-        # the K-value matters where both phases exist, so those streams decide if there are any
-        wet = [s for s in wet if 1e-4 < s.vapor_fraction < 1.0 - 1e-4] or wet
-        if all(s.temperature < 0.98 * c.tc for s in wet):
-            u["wilson_k"].append(c.key)
-        else:
-            hot.append(n)
-    cold = [n for n in names if fs.compounds[n].key in u["wilson_k"]]
-    if cold:
-        notes.append(
-            f"{model}: DWSIM has no groups for {', '.join(cold)}; as in DWSIM their K-values come from Wilson's "
-            "correlation (Tc, Pc, acentric factor) and they are left out of the group sums")
-    if hot:
-        notes.append(
-            f"{model}: DWSIM has no groups for {', '.join(hot)}, which is above its critical temperature; it is "
-            "left out of the group sums and gets no activity coefficient")
-    return u, notes
-
-
 def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterable[str]] = None,
                 t_range=None, p_range=None, flow_max=None) -> dict:
     """Collect everything the IDAES property package needs, as plain data."""
@@ -802,7 +779,10 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
         "notes": notes,
     }
     if model in GROUP_MODELS:
-        spec["unifac"], group_notes = _group_contribution_spec(fs, model, names)
+        try:
+            spec["unifac"], group_notes = group_contribution_spec(fs, model, names)
+        except UnifacError as e:
+            raise ThermoError(str(e)) from e
         notes.extend(group_notes)
     if nrtl:
         spec["nrtl"] = nrtl
@@ -914,7 +894,10 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
                 kappa[(i, j)] = spec["kij"].get(f"{i}|{j}", spec["kij"].get(f"{j}|{i}", 0.0))
         cfg["parameter_data"] = {kappa_key: kappa}
     elif model in GROUP_MODELS:
-        cfg["parameter_data"] = {"dwsim_unifac": spec["unifac"]}
+        cfg["parameter_data"] = {
+            "dwsim_unifac": spec["unifac"],
+            "dwsim_options": {k: spec[k] for k in ("poynting", "excess_enthalpy") if k in spec},
+        }
     elif activity:
         pdata_key = {"NRTL": "dwsim_nrtl", "UNIQUAC": "dwsim_uniquac", "Wilson": "dwsim_wilson"}[model]
         spec_key = {"NRTL": "nrtl", "UNIQUAC": "uniquac", "Wilson": "wilson"}[model]

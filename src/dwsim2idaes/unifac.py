@@ -19,6 +19,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from pyomo.environ import exp, log
 
 from .correlations import R_GAS
+from .ir import Flowsheet
 
 # exponent of r in the combinatorial part
 GROUP_MODELS = {"UNIFAC": 1.0, "MODFAC": 0.75}
@@ -186,6 +187,40 @@ def unifac_spec(model: str, groups: Dict[str, Optional[Dict[int, int]]],
     return spec, notes
 
 
+def group_contribution_spec(fs: Flowsheet, model: str, names) -> Tuple[dict, List[str]]:
+    """:func:`unifac_spec` for the compounds ``names`` of a flowsheet, plus ``wilson_k``:
+    the compounds without groups that get Wilson's K-value.
+
+    DWSIM's activity coefficient of a compound without groups is not a number,
+    and its flash then falls back on Wilson's correlation. The stored results
+    show it: K / K_Wilson is 1.000000 for ammonia, nitric and sulfuric acid in
+    10 two-phase streams of the samples. Above the critical temperature DWSIM
+    asks for no activity coefficient, so nothing is replaced there.
+    """
+    key = {n: fs.compounds[n].key for n in names}
+    stored = {key[n]: getattr(fs.compounds[n], f"{model.lower()}_groups") for n in names}
+    spec, notes = unifac_spec(model, stored, {k: n for n, k in key.items()})
+    cold, hot = [], []
+    for n in names:
+        if key[n] in spec["r"]:
+            continue
+        seen = [s for s in fs.streams.values() if s.z.get(n, 0.0) > 1e-12 and s.temperature > 0]
+        # the K-value matters where both phases exist, so those streams decide if there are any
+        seen = [s for s in seen if 1e-4 < s.vapor_fraction < 1.0 - 1e-4] or seen
+        supercritical = any(s.temperature >= 0.98 * fs.compounds[n].tc for s in seen)
+        (hot if supercritical else cold).append(n)
+    spec["wilson_k"] = [key[n] for n in cold]
+    if cold:
+        notes.append(
+            f"{model}: DWSIM has no groups for {', '.join(cold)}. As in DWSIM, their K-values come from Wilson's "
+            "correlation (Tc, Pc, acentric factor) and they are left out of the group sums")
+    if hot:
+        notes.append(
+            f"{model}: DWSIM has no groups for {', '.join(hot)}. As they occur above their critical temperature, "
+            "they get no activity coefficient, and as in DWSIM they are left out of the group sums")
+    return spec, notes
+
+
 # ---------------------------------------------------------------------------
 # activity coefficients
 # ---------------------------------------------------------------------------
@@ -205,10 +240,22 @@ def _psi(u: dict, mains, T):
     return psi, dpsi
 
 
-def _residual_sums(theta: dict, psi: dict):
-    """``S_n = sum_m theta_m psi_mn`` and ``W_m = sum_n theta_n psi_mn / S_n``."""
+def _residual(theta: dict, psi: dict) -> dict:
+    """``ln S_m + sum_n theta_n psi_mn / S_n`` per main group, ``S_n = sum_m theta_m psi_mn``.
+
+    Its difference between a pure compound and the mixture is ln(Gamma_k)/Q_k,
+    the same for all subgroups k of main group m.
+    """
     S = {n: sum(theta[m] * psi[m, n] for m in theta) for n in theta}
-    return S, {m: sum(theta[n] * psi[m, n] / S[n] for n in theta) for m in theta}
+    return {m: log(S[m]) + sum(theta[n] * psi[m, n] / S[n] for n in theta) for m in theta}
+
+
+def _residual_dT(theta: dict, psi: dict, dpsi: dict) -> dict:
+    """Temperature derivative of :func:`_residual`."""
+    S = {n: sum(theta[m] * psi[m, n] for m in theta) for n in theta}
+    dS = {n: sum(theta[m] * dpsi[m, n] for m in theta) for n in theta}
+    return {m: dS[m] / S[m] + sum(theta[n] * (dpsi[m, n] - psi[m, n] * dS[n] / S[n]) / S[n] for n in theta)
+            for m in theta}
 
 
 def _surface(u: dict, x: dict):
@@ -238,6 +285,17 @@ def _ln_gamma_comb(u: dict, x: dict, solved, qi, q_mix) -> dict:
     return out
 
 
+def _residual_ln_gamma(u: dict, solved, qi, area, q_mix, per_group) -> dict:
+    """``sum_m q_im * (f_m(pure i) - f_m(mixture))`` with ``f = per_group(theta)``."""
+    mix = per_group({m: a / q_mix for m, a in area.items()})
+    out = {}
+    for i in solved:
+        q = u["q"][i]
+        pure = per_group({m: a / qi[i] for m, a in q.items()})
+        out[i] = sum(a * (pure[m] - mix[m]) for m, a in q.items())
+    return out
+
+
 def unifac_ln_gamma(comps, u: dict, x: dict, T) -> dict:
     """``ln(gamma_i)`` for every component; 0 for a compound without groups.
 
@@ -250,19 +308,20 @@ def unifac_ln_gamma(comps, u: dict, x: dict, T) -> dict:
     if not solved:
         return out
     out.update(_ln_gamma_comb(u, x, solved, qi, q_mix))
-    if len(area) == 1:                                  # one main group: no residual term
-        return out
-    psi, _ = _psi(u, area, T)
-    S, W = _residual_sums({m: a / q_mix for m, a in area.items()}, psi)
-    mix = {m: log(S[m]) + W[m] for m in area}
-    for i in solved:
-        q = u["q"][i]
-        if len(q) == 1:
-            pure = {m: 1.0 for m in q}
-        else:
-            S0, W0 = _residual_sums({m: a / qi[i] for m, a in q.items()}, psi)
-            pure = {m: log(S0[m]) + W0[m] for m in q}
-        out[i] = out[i] + sum(a * (pure[m] - mix[m]) for m, a in q.items())
+    if len(area) > 1:                                   # one main group has no residual term
+        psi, _ = _psi(u, area, T)
+        res = _residual_ln_gamma(u, solved, qi, area, q_mix, lambda theta: _residual(theta, psi))
+        out.update({i: out[i] + res[i] for i in solved})
+    return out
+
+
+def unifac_dln_gamma_dT(comps, u: dict, x: dict, T) -> dict:
+    """``d ln(gamma_i)/dT`` in 1/K; the combinatorial part does not depend on T."""
+    out = {i: 0.0 for i in comps}
+    solved, qi, area, q_mix = _surface(u, {i: x[i] for i in comps})
+    if len(area) > 1:
+        psi, dpsi = _psi(u, area, T)
+        out.update(_residual_ln_gamma(u, solved, qi, area, q_mix, lambda theta: _residual_dT(theta, psi, dpsi)))
     return out
 
 
