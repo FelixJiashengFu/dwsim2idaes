@@ -12,13 +12,14 @@ from .reader import read_flowsheet
 
 
 def convert_file(path: str, cut_unsupported: bool = False, phases: str = "auto",
-                 translate_controllers: bool = False) -> Conversion:
+                 translate_controllers: bool = False, columns: bool = True) -> Conversion:
     """Read a ``.dwxmz``/``.dwxml`` file and convert it (see :func:`codegen.convert`)."""
     return convert(
         read_flowsheet(path),
         cut_unsupported=cut_unsupported,
         phases=phases,
         translate_controllers=translate_controllers,
+        columns=columns,
     )
 
 

@@ -30,6 +30,8 @@ from typing import Dict, List, Optional
 import numpy as np
 import pyomo.environ as pyo
 from pyomo.common.config import ConfigValue
+from pyomo.common.numeric_types import native_types
+from pyomo.core.expr.visitor import StreamBasedExpressionVisitor
 from pyomo.environ import exp, log, units as pyunits
 from pyomo.network import Port  # noqa: F401  (re-exported for users of the ports)
 
@@ -239,6 +241,45 @@ def column_property_config(spec: dict, phase: str) -> dict:
         cfg["phases"]["Liq"]["equation_of_state"] = ColumnLiquid
         cfg["parameter_data"] = {"column_liquid": spec["column_liquid"]}
     return cfg
+
+
+class _Evaluator(StreamBasedExpressionVisitor):
+    """``pyo.value`` for the current values of the variables, each named Expression once.
+
+    With a cubic equation of state the fugacities are nested Expressions that refer to each other
+    many times over; ``pyo.value`` expands all of them and needs up to half a second per fugacity.
+    Make a new object after changing a variable.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.known: Dict[int, float] = {}
+
+    def initializeWalker(self, expr):
+        go_on, v = self.beforeChild(None, expr, 0)
+        return go_on, v
+
+    def beforeChild(self, node, child, child_idx):
+        if child.__class__ in native_types:
+            return False, child
+        if not child.is_expression_type():
+            return False, pyo.value(child)
+        if id(child) in self.known:
+            return False, self.known[id(child)]
+        return True, None
+
+    def exitNode(self, node, data):
+        v = node._apply_operation(data)
+        if node.is_named_expression_type():
+            self.known[id(node)] = v
+        return v
+
+    def __call__(self, expr) -> float:
+        """NaN where the expression is undefined."""
+        try:
+            return float(self.walk_expression(expr))
+        except (ValueError, ZeroDivisionError, OverflowError, TypeError):
+            return math.nan
 
 
 # ---------------------------------------------------------------------------
@@ -654,8 +695,10 @@ class MeshColumnData(UnitModelBlockData):
         ends = {"condenser": (cond, top, d_ref, liq[1].flow_mol, 1),
                 "reboiler": (reb, bottom, liq[N].flow_mol, vap[N].flow_mol, N)}
         wanted = {(s["section"], s["type"]): s for s in col.get("specs", [])}
-        start = {"condenser": (prof.get("distillate", 0.0), prof["liquid"][0]),
-                 "reboiler": (prof["liquid"][-1], prof["vapor"][-1])}
+        V1, D1 = prof["vapor"][0], prof.get("distillate", 0.0)
+        # start values: total product, the product a ratio refers to, and the internal flow
+        start = {"condenser": (V1 + D1, D1 if cond in ("total", "partial_mixed") else V1, prof["liquid"][0]),
+                 "reboiler": (prof["liquid"][-1], prof["liquid"][-1], prof["vapor"][-1])}
         self.specified = {}
         for (section, kind), name in SPEC_NAMES.items():
             unit, product, q, inner, j = ends[section]
@@ -664,8 +707,8 @@ class MeshColumnData(UnitModelBlockData):
             spec = wanted.get((section, kind))
             if spec is None and kind not in _STANDARD_SPECS:
                 continue
-            product0, inner0 = start[section]
-            if spec is None and product0 <= 1e-6 * F0:
+            product0, base0, inner0 = start[section]
+            if spec is None and kind == "ratio" and base0 <= 1e-6 * F0:
                 continue                       # a ratio to a vanishing product is undefined
             flow_unit = pyunits.mol / pyunits.s
             total = sum(product.values())
@@ -674,8 +717,8 @@ class MeshColumnData(UnitModelBlockData):
                 self.specified[name] = getattr(self, name)[t]
                 continue
             if kind == "ratio":
-                var = pyo.Var(initialize=inner0 / product0, bounds=(0.0, None))
-                scale = max(product0, inner0, 1e-6 * F0)
+                var = pyo.Var(initialize=inner0 / max(base0, 1e-12 * F0), bounds=(0.0, None))
+                scale = max(base0, inner0, 1e-6 * F0)
                 rule = lambda v: (v * q - inner) / scale == 0.0                                  # noqa: E731
             elif kind == "product_flow":
                 var = pyo.Var(initialize=product0, bounds=(0.0, None), units=flow_unit)
@@ -776,22 +819,21 @@ class MeshColumnData(UnitModelBlockData):
     def _set_shifts(self):
         """Shifts that make the current (stored) profile satisfy the equilibrium and enthalpy equations."""
         self.homotopy.set_value(0.0)
-        eq = self.equilibrium
+        eq, value = self.equilibrium, _Evaluator()
         for j in self.stages:
             for i in self.column_components:
                 shift = 0.0
                 x, y = pyo.value(self.liquid[j].mole_frac_comp[i]), pyo.value(self.vapor[j].mole_frac_comp[i])
                 if min(x, y) > 10.0 * FLOOR and not self.has_efficiency:
-                    try:
-                        k = pyo.value(self._fugacity(self.liquid[j], i)) / x
-                        k_v = pyo.value(self.vapor[j].fug_phase_comp["Vap", i]) / y
-                        shift = math.log(y / x) - math.log(k / k_v)
-                    except (ValueError, ZeroDivisionError, OverflowError):
-                        shift = 0.0
+                    # f_liq/x and f_vap/y at the stored state; their ratio should be y/x
+                    ratio = value(self._fugacity(self.liquid[j], i)) / x / (
+                        value(self.vapor[j].fug_phase_comp["Vap", i]) / y)
+                    if ratio > 0:
+                        shift = math.log(y / x) - math.log(ratio)
                 self.k_shift[j, i].set_value(shift if math.isfinite(shift) and (j, i) in eq else 0.0)
             if self._energy and j in self.energy_balance:
-                r = pyo.value(self.energy_balance[j].body, exception=False)
-                self.enthalpy_shift[j].set_value(r if r is not None and math.isfinite(r) else 0.0)
+                r = value(self.energy_balance[j].body)
+                self.enthalpy_shift[j].set_value(r if math.isfinite(r) else 0.0)
 
     # -- initialisation ----------------------------------------------------------
     def initialize_build(self, state_args=None, outlvl=logging.WARNING, solver=None, optarg=None):
@@ -866,10 +908,10 @@ class MeshColumnData(UnitModelBlockData):
             raise InitializationError(f"{self.name}: the stage equations did not converge")
 
     def _converged(self) -> bool:
-        worst = 0.0
+        worst, value = 0.0, _Evaluator()
         for c in self.component_data_objects(pyo.Constraint, active=True, descend_into=True):
-            r = pyo.value(c.body, exception=False)
-            if r is None or not math.isfinite(r):
+            r = value(c.body)
+            if not math.isfinite(r):
                 return False
             worst = max(worst, abs(r - pyo.value(c.upper)) / max(1.0, abs(pyo.value(c.upper))))
         return worst < 1e-3
@@ -887,8 +929,10 @@ class MeshColumnData(UnitModelBlockData):
         sb.pressure.set_value(pyo.value(self.liquid[j].pressure))
         sb.temperature.set_value(pyo.value(self.liquid[j].temperature))
         snapshot = rt._snapshot(sb)
+        states = sb.parent_component()
         try:
-            sb.parent_component().initialize(outlvl=logging.CRITICAL)
+            # released separately, because IDAES forgets outlvl when initialize() releases the state
+            states.release_state(states.initialize(outlvl=logging.CRITICAL, hold_state=True), outlvl=logging.CRITICAL)
             if mode in ("bubble", "dew"):
                 point = sb.temperature_bubble if mode == "bubble" else sb.temperature_dew
                 sb.temperature.set_value(pyo.value(point[("Vap", "Liq")]))
@@ -965,8 +1009,9 @@ def evaluate_profile(liquid_config: dict, vapor_config: dict, components: List[s
                      x, y, others: Optional[List[str]] = None) -> dict:
     """``ln K`` and phase enthalpies of the property packages at given stage states.
 
-    Builds the same state blocks as :class:`MeshColumn`, so an unusable package or parameter set
-    shows up here and not when the model is built.
+    Uses the same kind of state blocks as :class:`MeshColumn`, so an unusable package or parameter
+    set shows up here and not when the model is built. One block per phase is moved from stage to
+    stage: with a cubic equation of state, building them takes far longer than evaluating them.
     """
     from idaes.core import FlowsheetBlock
     from idaes.models.properties.modular_properties import GenericParameterBlock
@@ -976,26 +1021,25 @@ def evaluate_profile(liquid_config: dict, vapor_config: dict, components: List[s
     m.fs.liq = GenericParameterBlock(**liquid_config)
     m.fs.vap = GenericParameterBlock(**vapor_config)
     N = len(temperature)
-    m.fs.s = pyo.RangeSet(0, N - 1)
-    m.fs.L = m.fs.liq.build_state_block(m.fs.s, defined_state=True)
-    m.fs.V = m.fs.vap.build_state_block(m.fs.s, defined_state=True)
+    m.fs.L = m.fs.liq.build_state_block([0], defined_state=True)
+    m.fs.V = m.fs.vap.build_state_block([0], defined_state=True)
+    liq, vap = m.fs.L[0], m.fs.V[0]
     ln_k = np.full((N, len(components)), np.nan)
     h_l, h_v = np.full(N, np.nan), np.full(N, np.nan)
     for j in range(N):
-        for blocks, phase, frac in ((m.fs.L, "Liq", x[j]), (m.fs.V, "Vap", y[j])):
-            sb = blocks[j]
+        for sb, phase, frac in ((liq, "Liq", x[j]), (vap, "Vap", y[j])):
             sb.temperature.set_value(float(temperature[j]), skip_validation=True)
             sb.pressure.set_value(float(pressure[j]), skip_validation=True)
             for i in sb.mole_frac_comp:
                 v = max(float(frac[components.index(i)]) if i in components else 0.0, FLOOR)
                 sb.mole_frac_comp[i].set_value(v)
                 sb.mole_frac_phase_comp[phase, i].set_value(v)
+        at = _Evaluator()
         for k, i in enumerate(components):
-            f_l, f_v = (pyo.value(sb.fug_phase_comp[p, i]) / max(float(frac[k]), FLOOR)
-                        for sb, p, frac in ((m.fs.L[j], "Liq", x[j]), (m.fs.V[j], "Vap", y[j])))
-            ln_k[j, k] = math.log(f_l / f_v)
-        h_l[j] = pyo.value(m.fs.L[j].enth_mol_phase["Liq"])
-        h_v[j] = pyo.value(m.fs.V[j].enth_mol_phase["Vap"])
+            f_l, f_v = (at(sb.fug_phase_comp[p, i]) / max(float(frac[k]), FLOOR)
+                        for sb, p, frac in ((liq, "Liq", x[j]), (vap, "Vap", y[j])))
+            ln_k[j, k] = math.log(f_l / f_v) if f_l > 0 and f_v > 0 else math.nan
+        h_l[j], h_v[j] = at(liq.enth_mol_phase["Liq"]), at(vap.enth_mol_phase["Vap"])
     return {"ln_k": ln_k, "h_liquid": h_l, "h_vapor": h_v}
 
 

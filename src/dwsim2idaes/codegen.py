@@ -1,11 +1,12 @@
 """Turn a DWSIM :class:`~dwsim2idaes.ir.Flowsheet` into an IDAES model script."""
 from __future__ import annotations
 
+import functools
 import math
 import pprint
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from . import __version__
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
@@ -1069,8 +1070,32 @@ def reference_mass_imbalance(fs: Flowsheet, u: Unit) -> Optional[float]:
     return gap(list(u.inlets.values()), list(u.outlets.values()))
 
 
+def _cut_columns_on_failure(convert_fn):
+    """If the flowsheet converts without its columns only, convert it without them.
+
+    A column brings in its own streams, compounds and property package. With ``cut_unsupported`` a
+    problem there must cost the column, not the rest of the flowsheet.
+    """
+    @functools.wraps(convert_fn)
+    def wrapper(fs, cut_unsupported=False, phases="auto", translate_controllers=False, columns=True):
+        kw = dict(cut_unsupported=cut_unsupported, phases=phases, translate_controllers=translate_controllers)
+        try:
+            return convert_fn(fs, columns=columns, **kw)
+        except ConversionError as err:
+            if not (cut_unsupported and columns is True and any(
+                    u.kind in COLUMN_KINDS and has_handler(fs, u) for u in fs.units.values())):
+                raise
+            try:
+                return convert_fn(fs, columns=f"with it the flowsheet cannot be converted: {'; '.join(err.problems)[:200]}",
+                                  **kw)
+            except ConversionError:
+                raise err from None
+    return wrapper
+
+
+@_cut_columns_on_failure
 def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
-            translate_controllers: bool = False) -> Conversion:
+            translate_controllers: bool = False, columns: Union[bool, str] = True) -> Conversion:
     """Convert ``fs``; raise :class:`ConversionError` if that is not possible.
 
     With ``cut_unsupported=True`` unit operations that have no IDAES mapping
@@ -1083,12 +1108,18 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
 
     With ``translate_controllers=True``, supported DWSIM ``Adjust`` and linear
     ``Spec`` blocks are converted into simultaneous Pyomo equality constraints.
+
+    ``columns=False`` treats every distillation and absorption column as unsupported; a string
+    does the same and is given as the reason.
     """
     if phases not in ("auto", "vle"):
         raise ValueError("phases must be 'auto' or 'vle'")
     problems: List[str] = []
 
     no_column = {uid: r for uid, r in ((uid, _column_blocker(fs, u)) for uid, u in fs.units.items()) if r}
+    if columns is not True:
+        no_column = {uid: no_column.get(uid) or columns or "columns were switched off"
+                     for uid, u in fs.units.items() if u.kind in COLUMN_KINDS}
     blocked = {uid: _blocker(fs, u) for uid, u in fs.units.items()
                if u.kind in HANDLERS and u.kind not in COLUMN_KINDS}
     converted = {uid: u for uid, u in fs.units.items()

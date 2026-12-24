@@ -18,9 +18,9 @@ from .ir import Flowsheet, PropertyPackage, Stream, Unit
 COLUMN_KINDS = ("AbsorptionColumn", "CapeOpenUO", "DistillationColumn")
 NATIVE_KINDS = ("AbsorptionColumn", "DistillationColumn")
 
-# mol/s per unit; "@ SC" is a gas volume at DWSIM's standard conditions, 60 F and 1 atm
-# (3000 m3/d @ SC is saved together with a calculated value of 1.46569 mol/s)
-_SC = 101325.0 / (chemsep.R_GAS * 288.7056)
+# mol/s per unit; "@ SC" is a gas volume at DWSIM's standard conditions with 23.69 m3/kmol
+# (3000 m3/d @ SC is saved together with a calculated value of 1.46569110 mol/s)
+_SC = 1.0 / 0.02369
 _MOLE_FLOW = {"": 1.0, "mol/s": 1.0, "mol/h": 1 / 3600.0, "kmol/s": 1e3, "kmol/h": 1 / 3.6, "kmol/d": 1 / 86.4,
               "lbmol/h": 453.59237 / 3600.0, "m3/d @ SC": _SC / 86400.0, "m3/h @ SC": _SC / 3600.0}
 _MASS_FLOW = {"": 1.0, "kg/s": 1.0, "kg/h": 1 / 3600.0, "g/s": 1e-3, "kg/d": 1 / 86400.0, "t/h": 1 / 3.6,
@@ -29,7 +29,9 @@ _DUTY = {"": 1e3, "kW": 1e3, "W": 1.0, "MW": 1e6, "kJ/h": 1 / 3.6, "kcal/h": 418
 
 # Median over the stages of the largest |ln K_model - ln K_stored| of the components that matter.
 K_CLOSE = 1e-3            # as good as the digits of a stored profile: nothing to calibrate
-K_MAX_DEVIATION = 0.2     # beyond this the model does not describe the stored column
+MAX_X_ERROR = 0.01        # median error in mole fraction beyond which the model does not describe the stored column
+K_TRACE = 0.1             # a trace compound off by more than this is calibrated as well
+NEGLIGIBLE = 1e-8         # mole fraction below which a compound is left out of the stages
 _SIGNIFICANT = 1e-3       # mole fraction from which a component counts in that measure
 PHASE_TOL = 1e-4          # as in codegen: a feed with less of the other phase is single-phase
 
@@ -107,9 +109,26 @@ def blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
             _chemsep(u)
         else:
             _native_blocker(u)
+            _package_blocker(fs, u)
+        for sid in (*u.inlets.values(), *u.outlets.values()):
+            s = fs.streams[sid]
+            if not (math.isfinite(s.temperature) and math.isfinite(s.pressure) and math.isfinite(s.flow_mol)):
+                raise ColumnError(f"stream '{s.tag}' has no calculated state in the file")
     except ColumnError as err:
         return str(err)
     return None
+
+
+def _package_blocker(fs: Flowsheet, u: Unit) -> None:
+    """A property package that cannot be translated costs this column, not the whole flowsheet."""
+    from .thermo import ThermoError, thermo_spec
+    if u.package_id not in fs.packages:
+        return
+    try:
+        thermo_spec(fs, fs.packages[u.package_id], _split_names(u.params["Column"]["results"]["compounds"],
+                                                                list(fs.compounds)))
+    except ThermoError as err:
+        raise ColumnError(str(err)) from err
 
 
 def _chemsep(u: Unit) -> chemsep.ChemSepColumn:
@@ -483,14 +502,29 @@ UNIQUAC_Q_PRIME = {"7732-18-5": 1.00, "67-56-1": 0.96, "64-17-5": 0.92, "71-23-8
 # ---------------------------------------------------------------------------
 # checks against the stored profile
 # ---------------------------------------------------------------------------
-def _k_deviation(ln_k, c: _Column) -> Tuple[float, float]:
-    """Median and maximum over the stages of the worst |d ln K| of the significant components."""
-    worst = []
+def _k_deviation(ln_k, c: _Column) -> Tuple[float, float, float]:
+    """Median and maximum over the stages of the worst |d ln K| of the significant components.
+
+    Third value: the median of what this means in mole fractions, min(x, y) |d ln K|. A wrong K-value
+    of a dissolved gas or of a heavy absorbent changes next to nothing, one of a main component does.
+    """
+    worst, moved = [], []
     for j in range(c.n):
         sel = (np.maximum(c.x[j], c.y[j]) > _SIGNIFICANT) & (c.k[j] > 0)
         if sel.any():
-            worst.append(np.abs(ln_k[j][sel] - np.log(c.k[j][sel])).max())
-    return (float(np.median(worst)), float(np.max(worst))) if worst else (0.0, 0.0)
+            d = np.abs(ln_k[j][sel] - np.log(c.k[j][sel]))
+            worst.append(d.max())
+            moved.append((np.minimum(c.x[j][sel], c.y[j][sel]) * d).max())
+    return (float(np.median(worst)), float(np.max(worst)), float(np.median(moved))) if worst else (0.0, 0.0, 0.0)
+
+
+def _trace_deviation(ln_k, c: _Column) -> Dict[str, float]:
+    """Median |d ln K| of every compound over the stages where a K-value is stored."""
+    out = {}
+    for i, name in enumerate(c.names):
+        sel = (np.maximum(c.x[:, i], c.y[:, i]) > 1e-12) & (c.k[:, i] > 0)
+        out[name] = float(np.median(np.abs(ln_k[sel, i] - np.log(c.k[sel, i])))) if sel.any() else 0.0
+    return out
 
 
 def _calibrate(ln_k, c: _Column) -> Tuple[Dict[str, List[float]], float]:
@@ -560,8 +594,11 @@ def _stored_spec(c: _Column, s: dict, fs: Flowsheet) -> float:
     return float("nan")
 
 
-def _check_specs(c: _Column, fs: Flowsheet, tag: str) -> None:
-    """Replace specifications that do not determine the column, and report stale ones."""
+def _check_specs(c: _Column, fs: Flowsheet, duties: Dict[str, float]) -> None:
+    """Replace specifications that do not determine the column, and report stale ones.
+
+    ``duties`` are those that the stored profile needs according to its enthalpy balance.
+    """
     kinds = {s["section"]: s["type"] for s in c.specs if s["type"] != "vapor_flow"}
     flowish = ("product_flow", "feed_fraction")
     both = [kinds.get("condenser"), kinds.get("reboiler")]
@@ -585,8 +622,11 @@ def _check_specs(c: _Column, fs: Flowsheet, tag: str) -> None:
                            f"it is replaced by the product flow {flow:.6g} mol/s of the stored profile")
             s.update(type="product_flow", value=flow, component=None)
             continue
-        if s["type"] == "duty" and math.isfinite(stored) and stored * s["value"] < 0:
-            stored = -stored
+        if s["type"] == "duty":
+            # the file repeats the specified duty as the result, even if the profile belongs to another one
+            end = 1 if s["section"] == "condenser" else c.n
+            fed = any(f["stage"] == end for f in c.feeds)            # _duties() leaves feeds out
+            stored = float("nan") if fed else duties.get(s["section"], float("nan"))
         if math.isfinite(stored) and abs(stored - s["value"]) > 0.02 * max(abs(s["value"]), abs(stored)):
             c.notes.append(f"the stored profile has a {what} of {stored:.5g}, not the specified {s['value']:.5g}; "
                            "the specification is used")
@@ -640,10 +680,17 @@ def _plan(ctx, u: Unit, UnitPlan):
         raise ColumnError(f"inlet connector {lost[0]} belongs to no feed of the stored profile")
 
     # --- components: those of the column that occur in the converted streams --------------
-    keep = [k for k, n in enumerate(c.names) if n in ctx.key_of]
-    for k, n in enumerate(c.names):
-        if k not in keep and max(c.x[:, k].max(), c.y[:, k].max()) > 1e-9:
+    # A compound that is nowhere above the noise only spoils the scaling of the equations.
+    in_feed = np.max([[f["stream"].z.get(n, 0.0) for n in c.names] for f in c.feeds], axis=0)
+    size = np.maximum(np.maximum(c.x.max(axis=0), c.y.max(axis=0)), in_feed)
+    for n, v in zip(c.names, size):
+        if n not in ctx.key_of and v > NEGLIGIBLE:
             raise ColumnError(f"compound '{n}' is on its stages but in no converted stream")
+    keep = [k for k, n in enumerate(c.names) if n in ctx.key_of and size[k] > NEGLIGIBLE]
+    traces = [n for n, v in zip(c.names, size) if n in ctx.key_of and 0.0 < v <= NEGLIGIBLE]
+    if traces:
+        c.notes.append(f"{', '.join(traces)}: at most {NEGLIGIBLE:g} on every stage, so left out of the stage equations "
+                       "and sent to the bottoms")
     for s in [f["stream"] for f in c.feeds] + [p["stream"] for p in c.products]:
         alien = [n for n, v in s.z.items() if v > 1e-6 and n not in c.names and s.flow_mol > 0]
         if alien:
@@ -694,16 +741,30 @@ def _plan(ctx, u: Unit, UnitPlan):
             fit = _k_deviation(_corrected(ref["ln_k"], c, correction, Tm), c)
             if fit[0] >= raw[0]:
                 correction, Tm, fit = None, None, raw
-    if fit[0] > K_MAX_DEVIATION:
-        raise ColumnError(f"the {model} model does not reproduce its stored K-values (median |d ln K| = {fit[0]:.2g})")
-    if correction is not None:
+    traces = []
+    if correction is None:
+        # A gas dissolved in traces does not show in that measure, but with a vapour pressure
+        # extrapolated far beyond its critical point it can still ruin the bubble point.
+        off = _trace_deviation(ref["ln_k"], c)
+        traces = [n for n in c.names if off[n] > K_TRACE]
+        if traces:
+            table, Tm = _calibrate(ref["ln_k"], c)
+            correction = {n: table[n] if n in traces else [0.0, 0.0] for n in c.names}
+    if fit[2] > MAX_X_ERROR:
+        raise ColumnError(f"the {model} model does not reproduce its stored K-values (median |d ln K| = {fit[0]:.2g}, "
+                          f"about {fit[2]:.2g} in mole fraction)")
+    if traces:
+        c.notes.append(f"K-values of the trace compound(s) {', '.join(traces)} calibrated to the stored stage profile, two "
+                       f"constants each; the {model} model is off by a median |d ln K| of "
+                       f"{max(off[n] for n in traces):.2g} there")
+    elif correction is not None:
         c.notes.append(f"K-values calibrated to the stored stage profile, two constants per compound: median |d ln K| "
                        f"{raw[0]:.2g} -> {fit[0]:.2g}, worst stage {fit[1]:.2g}")
-    elif raw[0] > K_CLOSE:
+    if (correction is None or traces) and raw[0] > K_CLOSE:
         c.notes.append(f"the {model} model differs from the stored stage K-values by a median |d ln K| of {raw[0]:.2g}")
 
-    _check_specs(c, fs, u.tag)
     start = _duties(c, ref) if c.energy == "enthalpy" else {}
+    _check_specs(c, fs, start)
 
     # --- plan -----------------------------------------------------------------------------------
     p = UnitPlan(u.key, u.tag, u.kind, idaes=f"MeshColumn ({c.n} stages, {model})")
