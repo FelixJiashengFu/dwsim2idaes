@@ -22,7 +22,9 @@ from idaes.core.util.initialization import solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
-from .equilibrium import check_equilibrium, format_equilibrium, seed_from_flash, vle_states
+from .equilibrium import (
+    check_equilibrium, drop_excluded_root_conditions, format_equilibrium, seed_from_flash,
+    temperature_of_split, vle_states)
 
 _log = logging.getLogger("dwsim2idaes")
 
@@ -518,6 +520,10 @@ def _unit_init_from_flash(unit) -> bool:
     states = list(vle_states(unit))
     if not states or not all([seed_from_flash(sb) for sb in states]):
         return False
+    for sb in states:
+        for phase in drop_excluded_root_conditions(sb):
+            _log.info("%s: the root condition of IDAES for the phase %s excludes this split; dropped",
+                      sb.name, phase)
     _seed_energy_terms(unit, t)
     return _square_unit_solve(unit)
 
@@ -584,12 +590,31 @@ def _feed_state_block(con):
     return None
 
 
+def _solve_feed_from_flash(sb, vapor_fraction: float) -> bool:
+    """Solve a feed state for the temperature that gives its vapour fraction."""
+    T = temperature_of_split(sb, vapor_fraction, FEED_VF_MAX_SHIFT_K)
+    if T is None:
+        return False
+    set_vle_smoothing(sb)             # the full solve uses the same smoothing
+    sb.temperature.set_value(T)
+    if not seed_from_flash(sb):
+        return False
+    drop_excluded_root_conditions(sb)
+    sb.add_component("_dwsim_seed_vf", pyo.Constraint(expr=sb.phase_frac["Vap"] == vapor_fraction))
+    try:
+        return _quiet_solve(sb) and abs(pyo.value(sb.temperature) - T) < 0.1
+    finally:
+        sb.del_component("_dwsim_seed_vf")
+
+
 def _seed_two_phase_feeds(m) -> None:
     """Move each two-phase feed's temperature to the one that gives its vapour fraction.
 
     The DWSIM temperature can sit on the wrong side of the IDAES bubble or dew
-    point by a fraction of a kelvin; the feed state block is first initialised
-    at that temperature and then solved with T free and the vapour fraction fixed.
+    point by a fraction of a kelvin. A flash finds the temperature that gives the
+    vapour fraction, and the feed state block is solved from there with T free and the
+    vapour fraction fixed. If that fails, the block is first initialised by IDAES at
+    the DWSIM temperature.
     """
     blocks = {}
     for c in _feed_vf_constraints(m):
@@ -601,6 +626,13 @@ def _seed_two_phase_feeds(m) -> None:
         if temp.fixed:
             continue
         snapshot = _snapshot(sb)
+        for c in cons:
+            c.deactivate()
+        if _solve_feed_from_flash(sb, pyo.value(cons[0].upper)):
+            for c in cons:
+                c.activate()
+            continue
+        _restore(snapshot)
         for c in cons:
             c.deactivate()
         try:
@@ -889,6 +921,23 @@ def _val(x):
         return float(pyo.value(x))
     except Exception:
         return float("nan")
+
+
+# vapour fractions this close to 0 or 1 count as a single phase
+ONE_PHASE_TOL = 1e-4
+# vapour fraction error of a feed above which the comparison warns
+FEED_DVF_WARN = 0.01
+
+
+def _is_one_phase(sb, vapor_fraction: float) -> bool:
+    """True for a single phase, also if the model splits it into two identical halves."""
+    if not ONE_PHASE_TOL < vapor_fraction < 1.0 - ONE_PHASE_TOL:
+        return True
+    if sb is None or not {"Vap", "Liq"} <= set(sb.phase_list):
+        return False
+    x = sb.mole_frac_phase_comp
+    return len(sb.component_list) > 1 and all(
+        abs(_val(x["Vap", j]) - _val(x["Liq", j])) < 1e-4 for j in sb.component_list)
 
 
 def stream_results(m, streams: Dict[str, dict]) -> Dict[str, dict]:

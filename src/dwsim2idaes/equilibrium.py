@@ -402,6 +402,67 @@ def seed_from_flash(sb, ln_k: Optional[np.ndarray] = None) -> bool:
     return True
 
 
+def temperature_of_split(sb, vapor_fraction: float, reach: float) -> Optional[float]:
+    """The temperature within ``reach`` K of the present one at which a flash of the
+    block's F, P and x gives ``vapor_fraction``; None if there is none."""
+    try:
+        model = fugacity_model(sb)
+        T = pyo.value(sb.temperature)
+        z = np.array([max(pyo.value(sb.mole_frac_comp[j]), _TINY) for j in model.comps])
+        with _untouched(sb):
+            def excess(t):
+                vf = flash(model, t, z).vapor_fraction
+                if not math.isfinite(vf):
+                    raise NotConverged("a single fluid phase")
+                return vf - vapor_fraction
+
+            lo, hi = T - reach, T + reach
+            if excess(lo) > 0.0 or excess(hi) < 0.0:
+                return None
+            while hi - lo > 1e-7:
+                mid = 0.5 * (lo + hi)
+                if excess(mid) > 0.0:
+                    hi = mid
+                else:
+                    lo = mid
+            return 0.5 * (lo + hi)
+    except Exception as err:
+        _log.debug("no temperature for the split of %s: %s", sb.name, str(err)[:120])
+        return None
+
+
+def drop_excluded_root_conditions(sb) -> List[str]:
+    """Allow a two-phase state that the cubic complementarity form of IDAES excludes.
+
+    That form tells the liquid root of the cubic from the vapour root by its curvature,
+    6 Z + 2 b <= 0 for a liquid that exists. A liquid with a heavy compound (glycols,
+    amines) can have a single root with positive curvature, next to a gas with one root
+    of its own: a genuine equilibrium with no solution in that form, which then ends in
+    a false single phase. Call this on a block just seeded by :func:`seed_from_flash`.
+    Where the seeded split breaks the condition, it is dropped for that phase and its
+    two slack variables are fixed, which keeps the block square. Returns those phases.
+    """
+    pair = next(iter(sb.params._pe_pairs))
+    suffix = "_" + "_".join(pair)
+    curvature = sb.component("cubic_second_derivative" + suffix)
+    if curvature is None or min(pyo.value(sb.phase_frac[p]) for p in pair) <= 0.0:
+        return []
+    dropped = []
+    for phase, sign in (("Vap", -1.0), ("Liq", 1.0)):
+        if sign * pyo.value(curvature[phase]) > 0.0:
+            for name in ("cubic_root_complementarity", "cubic_slack_complementarity"):
+                sb.component(name + suffix)[phase].deactivate()
+            for name in ("gp", "gn"):
+                sb.component(name + suffix)[phase].fix()
+            dropped.append(phase)
+    return dropped
+
+
+def root_conditions_dropped(sb) -> bool:
+    con = sb.component("cubic_root_complementarity_" + "_".join(next(iter(sb.params._pe_pairs))))
+    return con is not None and any(not c.active for c in con.values())
+
+
 # ---------------------------------------------------------------------------
 # check of a solved model
 # ---------------------------------------------------------------------------
@@ -455,11 +516,14 @@ def check_equilibrium(m, tol: float = VF_TOL, t_tol: float = T_TOL) -> dict:
     Returns ``checked`` (number of states compared), ``false_equilibrium`` (rows with
     the state block, its T, P, equilibrium temperature, its vapour fraction and the one
     of the flash) and ``unknown`` (states where the flash gave no answer, with the
-    reason). The model is left as it was.
+    reason) and ``root_condition_dropped`` (see :func:`drop_excluded_root_conditions`).
+    The model is left as it was.
     """
     blocks = [sb for sb in vle_states(m) if (pyo.value(sb.flow_mol, exception=False) or 0.0) > 0.0]
     largest = max((pyo.value(sb.flow_mol) for sb in blocks), default=0.0)
-    out: dict = {"checked": 0, "false_equilibrium": [], "unknown": []}
+    out: dict = {"checked": 0, "false_equilibrium": [], "unknown": [],
+                 "root_condition_dropped": [sb.name.replace("fs.", "", 1) for sb in blocks
+                                            if root_conditions_dropped(sb)]}
     for sb in blocks:
         if pyo.value(sb.flow_mol) <= NEGLIGIBLE_FLOW * largest:
             continue
@@ -483,11 +547,14 @@ def format_equilibrium(check: dict) -> List[str]:
     lines = [f"flash check: {check['checked'] - len(false)} of {check['checked']} vapour-liquid states "
              "confirmed" + (f", {len(unknown)} not checked" if unknown else "")]
     for r in false:
-        vf = r["flash_vapor_fraction"]
+        vf = r["flash_vapor_fraction"]          # None after a round trip through JSON
         where = r["block"] + (f" (stream {r['stream']})" if r.get("stream") else "")
         lines.append(f"  NOT AN EQUILIBRIUM: {where} at {r['temperature']:.2f} K has vapour fraction "
                      f"{r['vapor_fraction']:.4f}, a flash gives "
-                     + (f"{vf:.4f}" if math.isfinite(vf) else "a single fluid phase"))
+                     + ("a single fluid phase" if vf is None or not math.isfinite(vf) else f"{vf:.4f}"))
     for r in unknown:
         lines.append(f"  not checked: {r['block']} ({r['reason']})")
+    if check.get("root_condition_dropped"):
+        lines.append("  the cubic root condition of IDAES excludes the split of "
+                     + ", ".join(check["root_condition_dropped"]) + " and was dropped there")
     return lines
