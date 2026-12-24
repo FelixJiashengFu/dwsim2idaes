@@ -82,6 +82,15 @@ def test_id_translation_is_one_to_one_and_rejects_unpublished_groups():
     assert all(uf.published_subgroup("MODFAC", i) == i for i in (1, 9, 14, 16, 70, 81, 82, 119))
 
 
+@pytest.mark.parametrize("model", ["UNIFAC", "MODFAC"])
+def test_interactions_are_listed_in_both_directions(model):
+    # the note on missing parameters looks at one direction only, so a one-sided entry would go unreported
+    pairs = uf.interaction_table(model)
+    assert len(pairs) > 1200 and all((n, m) in pairs for m, n in pairs)
+    # a subgroup whose main group has no pair at all could only ever be non-interacting
+    assert {g.main for g in uf.subgroup_table(model).values()} <= {m for m, _ in pairs}
+
+
 def test_stored_group_counts_reach_the_model(tmp_path):
     fs = read_flowsheet(_flash(tmp_path))
     assert fs.compounds["Water"].unifac_groups == {17: 1} and fs.compounds["Water"].modfac_groups == {16: 1}
