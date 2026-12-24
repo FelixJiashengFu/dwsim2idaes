@@ -1092,33 +1092,72 @@ _STREAM_PROP_MAP = {
     "MolarFlow": "flow_mol",
 }
 
+# DWSIM property code -> (variable of the converted unit, factor), where the value
+# DWSIM shows is factor * variable (SI, but powers in kW and efficiencies in %).
+# The powers of heaters, coolers, compressors and expanders also carry the sign and
+# efficiency of the unit's duty record.
 _UNIT_PROP_MAP = {
-    "PROP_HT_0": "heat_duty",
-    "PROP_HT_1": "deltaP",
-    "PROP_HT_3": "outlet.temperature",
-    "PROP_CL_0": "heat_duty",
-    "PROP_CL_1": "deltaP",
-    "PROP_CL_3": "outlet.temperature",
-    "PROP_CO_1": "outlet.pressure",
-    "PROP_VA_1": "outlet.pressure",
-    "OutletTemperature": "outlet.temperature",
-    "OutletPressure": "outlet.pressure",
-    "POut": "outlet.pressure",
-    "DeltaQ": "heat_duty",
+    "PROP_HT_0": ("deltaP", -1.0),
+    "PROP_HT_2": ("outlet.temperature", 1.0),
+    "PROP_HT_3": ("heat_duty", 1e-3),
+    "PROP_CL_0": ("deltaP", -1.0),
+    "PROP_CL_2": ("outlet.temperature", 1.0),
+    "PROP_CL_3": ("heat_duty", 1e-3),
+    "PROP_CO_0": ("deltaP", 1.0),
+    "PROP_CO_1": ("efficiency_isentropic", 100.0),
+    "PROP_CO_3": ("work_mechanical", 1e-3),
+    "PROP_CO_4": ("outlet.pressure", 1.0),
+    "PROP_TU_0": ("deltaP", -1.0),
+    "PROP_TU_1": ("efficiency_isentropic", 100.0),
+    "PROP_TU_3": ("work_mechanical", 1e-3),
+    "PROP_TU_4": ("outlet.pressure", 1.0),
+    "PROP_PU_0": ("deltaP", 1.0),
+    "PROP_PU_1": ("efficiency_pump", 100.0),
+    "PROP_PU_3": ("work_mechanical", 1e-3),
+    "PROP_PU_5": ("outlet.pressure", 1.0),
+    "PROP_VA_1": ("deltaP", -1.0),
+    "PROP_VA_2": ("outlet.pressure", 1.0),
+    "OutletTemperature": ("outlet.temperature", 1.0),
+    "OutletPressure": ("outlet.pressure", 1.0),
+    "POut": ("outlet.pressure", 1.0),
 }
 
 
+@dataclass
+class _ControllerVar:
+    path: str                   # below m.fs
+    factor: float               # DWSIM value = factor * variable
+    fixed: bool                 # fixed by a specification of the converted model
+    feed: bool = False          # belongs to a feed, so it is specified one way or another
+
+
 def _resolve_controller_var(obj_info: dict, fs: Flowsheet, plans: Dict[str, UnitPlan],
-                            stream_ports: Dict[str, List[str]]) -> Optional[str]:
+                            stream_ports: Dict[str, List[str]], feed_ids=frozenset()) -> Optional[_ControllerVar]:
     if not isinstance(obj_info, dict):
         return None
     oid = obj_info.get("ID", "")
     prop = obj_info.get("Property", "")
     if oid in fs.streams and oid in stream_ports and prop in _STREAM_PROP_MAP:
-        return f"{stream_ports[oid][0]}.{_STREAM_PROP_MAP[prop]}"
-    if oid in plans and prop in _UNIT_PROP_MAP:
-        return f"{plans[oid].key}.{_UNIT_PROP_MAP[prop]}"
-    return None
+        name = _STREAM_PROP_MAP[prop]
+        path, factor = f"{stream_ports[oid][0]}.{name}", 1.0
+        if oid in feed_ids:
+            # a two-phase feed is fixed by its vapour fraction, not its temperature
+            by_vf = name == "temperature" and _vapor_fraction_feed(fs.streams[oid])
+            return _ControllerVar(path, factor, fixed=not by_vf, feed=True)
+    elif oid in plans and prop in _UNIT_PROP_MAP:
+        name, factor = _UNIT_PROP_MAP[prop]
+        path = f"{plans[oid].key}.{name}"
+        duty = plans[oid].duty
+        if name in ("heat_duty", "work_mechanical"):
+            if not duty:
+                return None
+            factor *= duty.get("sign", 1.0) / duty.get("efficiency", 1.0)
+    else:
+        return None
+    unit_key, _, member = path.partition(".")
+    fixed = any(line.startswith(f"u.{member}.fix(") for plan in plans.values() if plan.key == unit_key
+                for line in plan.specs)
+    return _ControllerVar(path, factor, fixed)
 
 
 def _parse_linear_spec(expr: str) -> Optional[Tuple[float, float]]:
@@ -1141,39 +1180,63 @@ def _parse_linear_spec(expr: str) -> Optional[Tuple[float, float]]:
 
 
 def _translate_controllers(ctx: _Ctx, ignored: List[Unit], plans: Dict[str, UnitPlan],
-                           stream_ports: Dict[str, List[str]]) -> List[str]:
+                           stream_ports: Dict[str, List[str]], feed_ids=frozenset()) -> List[str]:
+    """Adjust and Spec blocks as equality constraints that each replace one specification.
+
+    The model stays square only if the variable that is set free was fixed before,
+    and it is solvable only if the constrained variable was not. Blocks that do not
+    fit keep the DWSIM values, with a note.
+    """
     lines: List[str] = []
+    freed = set()
+
+    def resolve(u: Unit, name: str) -> Optional[_ControllerVar]:
+        return _resolve_controller_var(u.params.get(name), ctx.fs, plans, stream_ports, feed_ids)
+
+    def keep(u: Unit, why: str):
+        ctx.note(f"{u.kind} block '{u.tag}' could not be translated automatically ({why}); kept at DWSIM value")
+
     for u in ignored:
         if u.kind == "Adjust":
-            manip = _resolve_controller_var(u.params.get("ManipulatedObjectData"), ctx.fs, plans, stream_ports)
-            ctrl = _resolve_controller_var(u.params.get("ControlledObjectData"), ctx.fs, plans, stream_ports)
+            manip = resolve(u, "ManipulatedObjectData")
+            ctrl = resolve(u, "ControlledObjectData")
             val = ctx.f(u, "AdjustValue")
             ref_flag = ctx.s(u, "Referenced", "false").lower() == "true"
-            ref = _resolve_controller_var(u.params.get("ReferencedObjectData"), ctx.fs, plans, stream_ports) if ref_flag else None
-            if manip and ctrl and math.isfinite(val) and (not ref_flag or ref):
-                if ref_flag and ref:
-                    lines.append(
-                        f"rt.apply_adjust(m, {manip!r}, {ctrl!r}, 0.0, ref_path={ref!r}, offset={_num(val)})  # Adjust {u.tag!r}"
-                    )
-                else:
-                    lines.append(
-                        f"rt.apply_adjust(m, {manip!r}, {ctrl!r}, {_num(val)})  # Adjust {u.tag!r}"
-                    )
-                ctx.note(f"Adjust block '{u.tag}' translated into a simultaneous EO equality constraint")
+            ref = resolve(u, "ReferencedObjectData") if ref_flag else None
+            if not manip or not ctrl or not math.isfinite(val) or (ref_flag and not ref):
+                keep(u, "one of its variables has no counterpart in the converted model")
+            elif not manip.fixed or manip.path in freed:
+                keep(u, f"the manipulated variable {manip.path} is calculated by the converted model, not specified")
+            elif (ctrl.fixed or ctrl.feed) and ctrl.path not in freed:
+                keep(u, f"the controlled variable {ctrl.path} is itself specified")
             else:
-                ctx.note(f"Adjust block '{u.tag}' could not be translated automatically; kept at DWSIM value")
+                freed.add(manip.path)
+                if ref:
+                    scale = ref.factor / ctrl.factor
+                    lines.append(
+                        f"rt.apply_adjust(m, {manip.path!r}, {ctrl.path!r}, 0.0, ref_path={ref.path!r}, "
+                        f"offset={_num(val / ctrl.factor)}"
+                        + (f", ref_scale={_num(scale)}" if scale != 1.0 else "") + f")  # Adjust {u.tag!r}")
+                else:
+                    lines.append(f"rt.apply_adjust(m, {manip.path!r}, {ctrl.path!r}, {_num(val / ctrl.factor)})"
+                                 f"  # Adjust {u.tag!r}")
+                ctx.note(f"Adjust block '{u.tag}' translated into a simultaneous EO equality constraint")
         elif u.kind == "Spec":
-            src = _resolve_controller_var(u.params.get("SourceObjectData"), ctx.fs, plans, stream_ports)
-            dst = _resolve_controller_var(u.params.get("TargetObjectData"), ctx.fs, plans, stream_ports)
+            src, dst = resolve(u, "SourceObjectData"), resolve(u, "TargetObjectData")
             lin = _parse_linear_spec(ctx.s(u, "Expression", ""))
-            if src and dst and lin is not None:
+            if not src or not dst or lin is None:
+                keep(u, "its expression is not linear in X" if lin is None else
+                     "one of its variables has no counterpart in the converted model")
+            elif not dst.fixed or dst.path in freed:
+                keep(u, f"the target variable {dst.path} is calculated by the converted model, not specified")
+            else:
+                freed.add(dst.path)
                 scale, offset = lin
                 lines.append(
-                    f"rt.apply_spec(m, {src!r}, {dst!r}, scale={_num(scale)}, offset={_num(offset)})  # Spec {u.tag!r}"
+                    f"rt.apply_spec(m, {src.path!r}, {dst.path!r}, scale={_num(scale * src.factor / dst.factor)}, "
+                    f"offset={_num(offset / dst.factor)})  # Spec {u.tag!r}"
                 )
                 ctx.note(f"Spec block '{u.tag}' translated into linear EO constraint dst = {scale:g}*src + {offset:g}")
-            else:
-                ctx.note(f"Spec block '{u.tag}' could not be translated automatically; kept at DWSIM value")
     return lines
 
 
@@ -1490,7 +1553,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
             stream_ports.setdefault(s.id, []).insert(0, plans[su.id].out_ports[sidx])
 
     closures = _close_loops(ctx, converted, plans, arcs, feeds)
-    controller_lines = _translate_controllers(ctx, ignored, plans, stream_ports) if translate_controllers else []
+    controller_lines = _translate_controllers(ctx, ignored, plans, stream_ports, feed_ids) if translate_controllers else []
 
     streams: Dict[str, dict] = {}
     tags_seen = set()
@@ -1570,6 +1633,13 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         thermo_packages=thermo_packages, reactions=ctx.reactions,
         reference_imbalance=imbalance,
     )
+
+
+def _vapor_fraction_feed(s: Stream) -> bool:
+    """Is a feed fixed by its vapour fraction instead of its temperature? See TWO_PHASE_FEED_VF."""
+    return (s.liquid2_fraction <= PHASE_TOL and s.solid_fraction <= PHASE_TOL
+            and math.isfinite(s.vapor_fraction)
+            and TWO_PHASE_FEED_VF < s.vapor_fraction < 1.0 - TWO_PHASE_FEED_VF)
 
 
 def _close_loops(ctx, converted, plans, arcs, feeds) -> List[Tuple[str, Stream]]:
@@ -1741,12 +1811,10 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a(f"                flow_mol={_num(s.flow_mol)}, temperature={_num(s.temperature)}, "
           f"pressure={_num(s.pressure)},")
         x = {key_of[n]: float(f"{v:.12g}") for n, v in s.z.items() if n in key_of}
-        vf = s.vapor_fraction
-        vle_only = s.liquid2_fraction <= PHASE_TOL and s.solid_fraction <= PHASE_TOL
-        if vle_only and math.isfinite(vf) and TWO_PHASE_FEED_VF < vf < 1.0 - TWO_PHASE_FEED_VF:
+        if _vapor_fraction_feed(s):
             # two-phase feed: fix DWSIM's phase split, not T (see rt.fix_feed)
             a(f"                mole_frac={x!r},")
-            a(f"                vapor_fraction={_num(vf)})")
+            a(f"                vapor_fraction={_num(s.vapor_fraction)})")
         else:
             a(f"                mole_frac={x!r})")
     if closures:

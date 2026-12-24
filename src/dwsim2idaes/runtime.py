@@ -266,19 +266,26 @@ def fix_conversion(unit, rxn_key: str, base_comp: str, conversion: float, stoich
     )
 
 
+def _free(var, path: str, what: str):
+    if not var.fixed:
+        raise ValueError(f"{what}: {path} is not fixed, so it cannot be exchanged for another specification")
+    var.unfix()
+
+
 def apply_adjust(m, manip_path: str, ctrl_path: str, target_value: float,
-                 ref_path: Optional[str] = None, offset: float = 0.0):
+                 ref_path: Optional[str] = None, offset: float = 0.0, ref_scale: float = 1.0):
     """Translate a DWSIM Adjust block into a simultaneous EO equality constraint.
 
     Unfixes the manipulated variable and enforces either ``ctrl == target_value``
-    or ``ctrl == ref + offset`` (referenced Adjust mode).
+    or ``ctrl == ref_scale * ref + offset`` (referenced Adjust mode). Raises
+    ``ValueError`` if the manipulated variable is not fixed: the constraint would
+    then over-specify the model instead of replacing a specification.
     """
     t = _t0(m)
     manip = get(m, manip_path)
     if getattr(manip, "is_indexed", lambda: False)():
         manip = manip[t]
-    if manip.fixed:
-        manip.unfix()
+    _free(manip, manip_path, "Adjust")
     ctrl = get(m, ctrl_path)
     if getattr(ctrl, "is_indexed", lambda: False)():
         ctrl = ctrl[t]
@@ -291,19 +298,21 @@ def apply_adjust(m, manip_path: str, ctrl_path: str, target_value: float,
         ref = get(m, ref_path)
         if getattr(ref, "is_indexed", lambda: False)():
             ref = ref[t]
-        setattr(m.fs, name, pyo.Constraint(expr=ctrl == ref + float(offset)))
+        setattr(m.fs, name, pyo.Constraint(expr=ctrl == float(ref_scale) * ref + float(offset)))
     else:
         setattr(m.fs, name, pyo.Constraint(expr=ctrl == float(target_value)))
 
 
 def apply_spec(m, src_path: str, dst_path: str, scale: float = 1.0, offset: float = 0.0):
-    """Translate a linear DWSIM Spec block: ``dst == scale * src + offset``."""
+    """Translate a linear DWSIM Spec block: ``dst == scale * src + offset``.
+
+    ``dst`` must be fixed; it is set free (see :func:`apply_adjust`).
+    """
     t = _t0(m)
     dst = get(m, dst_path)
     if getattr(dst, "is_indexed", lambda: False)():
         dst = dst[t]
-    if dst.fixed:
-        dst.unfix()
+    _free(dst, dst_path, "Spec")
     src = get(m, src_path)
     if getattr(src, "is_indexed", lambda: False)():
         src = src[t]
