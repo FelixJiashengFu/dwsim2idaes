@@ -6,6 +6,10 @@ Usage (needs a checkout of https://github.com/DanWBR/dwsim for the samples):
 
 Each file runs in its own process with a time limit, so one crash or hang does
 not stop the survey. Results are also written as JSON lines next to the report.
+
+``--shard 2/8`` runs every eighth file, for splitting the survey over machines
+(see .github/workflows/validation.yml); ``--merge a.jsonl b.jsonl ...`` joins the
+shards into one report, and ``--compare old.jsonl new.jsonl`` prints what changed.
 """
 from __future__ import annotations
 
@@ -16,9 +20,6 @@ import json
 import math
 import os
 import sys
-
-from dwsim2idaes.batch import run_isolated
-from dwsim2idaes.cli import _clean
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -55,6 +56,8 @@ print("RESULT " + json.dumps(out))
 
 
 def run_one(path: str, timeout: float) -> dict:
+    from dwsim2idaes.batch import run_isolated      # --merge and --compare need no IDAES
+    from dwsim2idaes.cli import _clean
     code, stdout, _ = run_isolated([sys.executable, "-c", WORKER, path], timeout)
     converted = {"file": path}
     for line in stdout.splitlines():
@@ -108,13 +111,85 @@ def report(rows, timeout=600, jobs=None) -> str:
     return "\n".join(L) + "\n"
 
 
+def load(path):
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def write(rows, out, timeout, jobs):
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(report(rows, timeout, jobs))
+    with open(os.path.splitext(out)[0] + ".jsonl", "w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(dict(r, file=os.path.basename(r["file"])), allow_nan=False) + "\n")
+    print("wrote", out)
+
+
+def within(r, dt=1.0, df=0.01):
+    s = r.get("summary") or {}
+    t, f = s.get("max_abs_dT_K"), s.get("max_rel_dF")
+    return bool(r.get("optimal")) and t is not None and f is not None and t <= dt and f <= df
+
+
+def compare(old, new) -> str:
+    """Markdown summary of two surveys of the same files."""
+    count = lambda rows, test: sum(1 for r in rows if test(r))
+    duty = lambda rows, lim: count(rows, lambda r: r.get("optimal") and r.get("max_duty_dev") is not None
+                                   and r["max_duty_dev"] <= lim)
+    L = ["| | before | after |", "|---|---:|---:|"]
+    for name, fn in (
+        ("files", len),
+        ("models generated", lambda rows: count(rows, lambda r: r.get("mode"))),
+        ("... without cuts", lambda rows: count(rows, lambda r: r.get("mode") == "strict")),
+        ("optimal", lambda rows: count(rows, lambda r: r.get("optimal"))),
+        ("... within 1 K and 1 % flow", lambda rows: count(rows, within)),
+        ("... worst duty within 1 %", lambda rows: duty(rows, 0.01)),
+        ("... worst duty within 10 %", lambda rows: duty(rows, 0.1)),
+        ("timeouts", lambda rows: count(rows, lambda r: str(r.get("status", "")).startswith("timeout"))),
+    ):
+        L.append(f"| {name} | {fn(old)} | {fn(new)} |")
+    # DWSIM ships some files twice under one name (samples and tests), so match by order within a name
+    def keyed(rows):
+        seen, out = {}, {}
+        for r in rows:
+            name = os.path.basename(r["file"])
+            seen[name] = seen.get(name, 0) + 1
+            out[name, seen[name]] = r
+        return out
+    a, b = keyed(old), keyed(new)
+    state = lambda r: "missing" if r is None else r.get("status") or r.get("problem") or "?"
+    changed = [(k[0], a.get(k), b.get(k)) for k in sorted(set(a) | set(b))
+               if bool((a.get(k) or {}).get("optimal")) != bool((b.get(k) or {}).get("optimal"))]
+    for title, rows in (("Newly optimal", [c for c in changed if (c[2] or {}).get("optimal")]),
+                        ("No longer optimal", [c for c in changed if not (c[2] or {}).get("optimal")])):
+        L += ["", f"### {title} ({len(rows)})", ""]
+        L += [f"- `{n}`: {state(x)[:90]} -> {state(y)[:90]}" for n, x, y in rows]
+    worse = [(k[0], a[k], b[k]) for k in sorted(set(a) & set(b)) if within(a[k]) and b[k].get("optimal") and not within(b[k])]
+    L += ["", f"### Left the 1 K / 1 % band ({len(worse)})", ""]
+    L += [f"- `{n}`: {y['summary']['max_abs_dT_K']:.3g} K, {y['summary']['max_rel_dF']:.2%}" for n, _, y in worse]
+    return "\n".join(L) + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("folder", help="DWSIM PlatformFiles/Common folder (or any folder of samples)")
+    ap.add_argument("folder", nargs="?", help="DWSIM PlatformFiles/Common folder (or any folder of samples)")
+    ap.add_argument("--shard", metavar="I/N", help="run only every N-th file, starting with file I (1-based)")
+    ap.add_argument("--merge", nargs="+", metavar="JSONL", help="join the results of several shards")
+    ap.add_argument("--compare", nargs=2, metavar=("OLD", "NEW"), help="print what changed between two surveys")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "validation-v0.3.md"))
     a = ap.parse_args()
+    if a.compare:
+        print(compare(*map(load, a.compare)))
+        return
+    if a.merge:
+        rows = sorted((r for p in a.merge for r in load(p)), key=lambda r: r["file"].lower())
+        write(rows, a.out, a.timeout, None)
+        return
+    if not a.folder:
+        ap.error("folder is required")
     common = [os.path.join(a.folder, name) for name in ("samples", "tests")]
     folders = common if all(os.path.isdir(path) for path in common) else [a.folder]
     files = sorted({path for folder in folders
@@ -122,20 +197,18 @@ def main():
                     if not os.path.basename(path).startswith("._")})
     if not files:
         ap.error("no sample files found")
+    if a.shard:
+        i, n = map(int, a.shard.split("/"))
+        if not 1 <= i <= n:
+            ap.error("--shard must be I/N with 1 <= I <= N")
+        files = files[i - 1::n]
     rows = []
     with cf.ThreadPoolExecutor(a.jobs) as ex:
         for r in ex.map(lambda f: run_one(f, a.timeout), files):
             rows.append(r)
             print(os.path.basename(r["file"]), r.get("mode", "-"), r.get("status", r.get("problem", ""))[:80],
                   flush=True)
-    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    with open(a.out, "w", encoding="utf-8") as fh:
-        fh.write(report(rows, a.timeout, a.jobs))
-    with open(os.path.splitext(a.out)[0] + ".jsonl", "w", encoding="utf-8") as fh:
-        for r in rows:
-            r = dict(r, file=os.path.basename(r["file"]))
-            fh.write(json.dumps(r, allow_nan=False) + "\n")
-    print("wrote", a.out)
+    write(rows, a.out, a.timeout, a.jobs)
 
 
 if __name__ == "__main__":
