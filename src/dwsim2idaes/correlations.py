@@ -354,3 +354,22 @@ def dens_liq_value(spec: dict, T, tc: float, pc: float):
     Tr = Te / tc
     v = R_GAS * tc / pc * spec["zra"] ** (1 + (1 - Tr) ** (2.0 / 7.0))   # m3/mol
     return 1.0 / v
+
+
+# --------------------------------------------------------------------------
+# Liquid-phase fugacity corrections of DWSIM's activity-coefficient packages
+# --------------------------------------------------------------------------
+POYNTING_EPS_PA = 100.0      # rounds the corner of |P - Psat|; at most 4e-6 in ln K
+
+
+def ln_poynting_value(psat_spec: dict, dens_spec: dict, P, T, tc: float, pc: float, omega: float):
+    """``ln`` of DWSIM's Poynting factor, ``V_liq(T) * |P - Psat(T)| / (R*T)``.
+
+    DWSIM uses the *absolute* pressure difference, so the factor is never below 1.
+    ``|d|`` is written ``sqrt(d^2 + eps^2)`` because IPOPT needs a derivative at
+    P = Psat.  Psat is held at its value at 0.98 Tc above that temperature: the
+    factor is not used there, but extrapolated vapour pressures overflow.
+    """
+    ps = psat_value(psat_spec, smooth_min(T, 0.98 * tc), tc, pc, omega)
+    rho = dens_liq_value(dens_spec, T, tc, pc)
+    return ((P - ps) ** 2 + POYNTING_EPS_PA ** 2) ** 0.5 / (rho * R_GAS * T)

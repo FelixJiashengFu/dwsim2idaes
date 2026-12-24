@@ -476,35 +476,52 @@ class _ActivityLiquidBase(Ideal):
         mf = b.get_mole_frac(p)
         return {j: mf[p, j] for j in b.components_in_phase(p)}
 
+    @staticmethod
+    def _option(b, name: str) -> bool:
+        """Package option written by :func:`thermo_spec` (absent in older generated scripts)."""
+        return bool((b.params.config.parameter_data.get("dwsim_options") or {}).get(name, False))
+
+    @classmethod
+    def _ln_f_over_x(cls, b, j, ln_g, T, P):
+        """``ln(f_i / x_i)`` in Pa of liquid component ``j`` with activity coefficient ``exp(ln_g)``.
+
+        Every fugacity expression below goes through this method, so all
+        activity-coefficient models share DWSIM's reference fugacity: vapour
+        pressure times Poynting factor.
+        """
+        c = b.params.get_component(j)
+        ln_f = ln_g + DwsimPure.pressure_sat_comp.return_log_expression(b, c, T)
+        if cls._option(b, "poynting"):
+            d = _dw(c)
+            Pa = pyunits.convert(P, to_units=pyunits.Pa) / pyunits.Pa
+            ln_f = ln_f + corr.ln_poynting_value(
+                d["psat"], d["dens_liq"], Pa, _T(b, T), d["tc"], d["pc"], d["omega"])
+        return ln_f
+
     @classmethod
     def act_coeff_phase_comp(cls, b, p, j):
         x = cls._phase_x(b, p)
         return exp(cls._ln_gamma_map(b, p, x, _T(b, b.temperature))[j])
 
     @classmethod
-    def fug_phase_comp(cls, b, p, j):
+    def _fug(cls, b, p, j, T):
         x = cls._phase_x(b, p)
-        Tk = _T(b, b.temperature)
-        gamma = exp(cls._ln_gamma_map(b, p, x, Tk)[j])
-        c = b.params.get_component(j)
-        psat = DwsimPure.pressure_sat_comp.return_expression(b, c, b.temperature)
-        return x[j] * gamma * psat
+        ln_g = cls._ln_gamma_map(b, p, x, _T(b, T))[j]
+        f = x[j] * exp(cls._ln_f_over_x(b, j, ln_g, T, b.pressure)) * pyunits.Pa
+        return pyunits.convert(f, b.params.get_metadata().derived_units.PRESSURE)
+
+    @classmethod
+    def fug_phase_comp(cls, b, p, j):
+        return cls._fug(b, p, j, b.temperature)
 
     @classmethod
     def fug_phase_comp_eq(cls, b, p, j, pp):
-        x = cls._phase_x(b, p)
-        Teq = b._teq[pp]
-        gamma = exp(cls._ln_gamma_map(b, p, x, _T(b, Teq))[j])
-        c = b.params.get_component(j)
-        psat = DwsimPure.pressure_sat_comp.return_expression(b, c, Teq)
-        return x[j] * gamma * psat
+        return cls._fug(b, p, j, b._teq[pp])
 
     @classmethod
-    def _log_fug(cls, b, p, j, x, log_x, T):
+    def _log_fug(cls, b, p, j, x, log_x, T, P=None):
         ln_g = cls._ln_gamma_map(b, p, x, _T(b, T))[j]
-        c = b.params.get_component(j)
-        ln_ps = DwsimPure.pressure_sat_comp.return_log_expression(b, c, T)
-        return log_x[j] + ln_g + ln_ps
+        return log_x[j] + cls._ln_f_over_x(b, j, ln_g, T, b.pressure if P is None else P)
 
     @classmethod
     def log_fug_phase_comp(cls, b, p, j):
@@ -532,13 +549,13 @@ class _ActivityLiquidBase(Ideal):
     @classmethod
     def log_fug_phase_comp_Pbub(cls, b, p, j, pp):
         x = {k: b.mole_frac_comp[k] for k in b.components_in_phase(p)}
-        return cls._log_fug(b, p, j, x, b.log_mole_frac_comp, b.temperature)
+        return cls._log_fug(b, p, j, x, b.log_mole_frac_comp, b.temperature, b.pressure_bubble[pp])
 
     @classmethod
     def log_fug_phase_comp_Pdew(cls, b, p, j, pp):
         x = {k: b._mole_frac_pdew[pp[0], pp[1], k] for k in b.components_in_phase(p)}
         log_x = {k: b.log_mole_frac_pdew[pp[0], pp[1], k] for k in b.components_in_phase(p)}
-        return cls._log_fug(b, p, j, x, log_x, b.temperature)
+        return cls._log_fug(b, p, j, x, log_x, b.temperature, b.pressure_dew[pp])
 
     @classmethod
     def enth_mol_phase(cls, b, p):
@@ -620,6 +637,15 @@ class DwsimWilson(_ActivityLiquidBase):
 # ---------------------------------------------------------------------------
 # thermo spec  (Flowsheet + package  ->  JSON-friendly dict)
 # ---------------------------------------------------------------------------
+def _poynting_enabled(pkg: PropertyPackage) -> bool:
+    """DWSIM's Poynting switch: an element of its own since 5.8, before that ``PP_POYNTING``
+    in the nested <Parameters>.  On unless the file says otherwise, as in DWSIM."""
+    flag = pkg.options.get("LiquidFugacity_UsePoyntingCorrectionFactor")
+    if flag is not None:
+        return flag.strip().lower() != "false"
+    return pkg.options.get("PP_POYNTING", "1").strip() not in ("0", "false", "False")
+
+
 def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterable[str]] = None,
                 t_range=None, p_range=None, flow_max=None) -> dict:
     """Collect everything the IDAES property package needs, as plain data."""
@@ -680,8 +706,18 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
     if model in CUBIC_MODELS:
         for pair, v in pkg.kij.items():
             a, b = pair.split("|")
-            if a in names and b in names and v != 0.0:
+            if a not in names or b not in names:
+                continue
+            rev = pkg.kij.get(f"{b}|{a}")
+            # a zero is dropped only when it carries no information: next to a
+            # non-zero reverse record it is a value of its own
+            if v != 0.0 or rev:
                 kij[f"{fs.compounds[a].key}|{fs.compounds[b].key}"] = v
+            if rev is not None and a < b and abs(v - rev) > 1e-9:
+                notes.append(
+                    f"kij of {a} / {b} is stored with two values ({v:g} and {rev:g}); both are used, "
+                    "each in the direction in which DWSIM applies it"
+                )
 
     nrtl, uniquac, wilson = {}, {}, {}
     if model == "NRTL":
@@ -729,6 +765,8 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
         spec["uniquac"] = uniquac
     if wilson:
         spec["wilson"] = wilson
+    if model in ACTIVITY_MODELS:
+        spec["poynting"] = _poynting_enabled(pkg)
     return spec
 
 
@@ -829,12 +867,19 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
         keys = list(spec["components"])
         for i in keys:
             for j in keys:
-                kappa[(i, j)] = spec["kij"].get(f"{i}|{j}", spec["kij"].get(f"{j}|{i}", 0.0))
+                # ln(phi_i) of IDAES sums x_j*sqrt(a_j)*(1 - kappa[i, j]).  DWSIM applies
+                # the record stored as "j|i" there, which matters for the pairs of its
+                # database that hold two values (CO2|Water 0.0063, Water|CO2 -0.12155).
+                kappa[(i, j)] = spec["kij"].get(f"{j}|{i}", spec["kij"].get(f"{i}|{j}", 0.0))
         cfg["parameter_data"] = {kappa_key: kappa}
     elif activity:
         pdata_key = {"NRTL": "dwsim_nrtl", "UNIQUAC": "dwsim_uniquac", "Wilson": "dwsim_wilson"}[model]
         spec_key = {"NRTL": "nrtl", "UNIQUAC": "uniquac", "Wilson": "wilson"}[model]
-        cfg["parameter_data"] = {pdata_key: dict(spec.get(spec_key, {}))}
+        cfg["parameter_data"] = {
+            pdata_key: dict(spec.get(spec_key, {})),
+            # specs written before v0.4.0 have no such key and keep their model
+            "dwsim_options": {"poynting": spec.get("poynting", False)},
+        }
     return cfg
 
 
