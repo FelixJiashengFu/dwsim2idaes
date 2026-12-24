@@ -399,6 +399,19 @@ def test_audit_without_a_convertible_package(tmp_path, package):
     assert a.units and "not supported" in a.skipped[0]["reason"]      # the file itself is still checked
 
 
+def test_audit_of_a_file_the_converter_refuses(tmp_path, package):
+    """A compound outside the converter's reach matters only to the packages that see it."""
+    path = _file(tmp_path / "p.dwxml", package, compounds=("Methane", "Propane", "Hydrogen"),
+                 extra_packages=[{"id": "PP-other", "kind": "PengRobinson"}])
+    fs = read_flowsheet(path)
+    fs.compounds["Hydrogen"].is_petroleum_fraction = True
+    fs.streams["MAT-x"] = Stream("MAT-x", "X", "X", temperature=300.0, pressure=1e5, flow_mol=1.0,
+                                 vapor_fraction=1.0, z={"Hydrogen": 1.0}, package_id="PP-other")
+    a = audit_flowsheet(fs)
+    assert a.exit_code == 0 and {s["stream"] for s in a.streams} == {"FEED", "S2", "VAP", "LIQ"}
+    assert any("petroleum fraction" in s["reason"] for s in a.skipped)
+
+
 def test_audit_leaves_out_mixed_packages(tmp_path, package):
     path = _file(tmp_path / "m.dwxml", package, unit_pkg="PP-other", duty=0.5,
                  extra_packages=[{"id": "PP-other", "kind": "SRK"}])
@@ -427,6 +440,13 @@ def test_audit_reads_both_forms_of_split_ratios(tmp_path, params):
                      OperationMode="SplitRatios", **params)])
     rows = [u for u in audit_file(path).units if u["check"].startswith("split ratio")]
     assert [u["found"] for u in rows] == pytest.approx([0.16, 0.84]) and all(u["ok"] for u in rows)
+
+
+def test_audit_of_a_file_without_enthalpies(tmp_path):
+    a = audit_file(fixture.cooler_flash(tmp_path / "cf.dwxmz"))         # h = 0 everywhere
+    assert a.exit_code == 0 and all("enthalpy" not in s["checks"] for s in a.streams)
+    assert not any(u["check"] == "energy balance" for u in a.units)
+    assert any("enthalpy of zero" in s["reason"] for s in a.skipped)
 
 
 def test_audit_command(tmp_path, package, capsys):

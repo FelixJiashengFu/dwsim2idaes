@@ -18,6 +18,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from pyomo.common.numeric_types import native_types
+from pyomo.environ import value
+
 from .codegen import LOGICAL, PASSTHROUGH, REFERENCE_MASS_TOL, reference_mass_imbalance
 from .ir import Flowsheet, Stream, Unit
 from .thermo import ACTIVITY_MODELS, CUBIC_MODELS, ThermoError, build_property_config, thermo_spec
@@ -109,8 +112,10 @@ def _evaluate(expr, known: dict) -> float:
     The enthalpy of a cubic equation of state refers to a(T) of each compound in every
     term of its double sums; with twenty compounds Pyomo needs seconds for one number.
     """
-    if expr.__class__ in (int, float) or not expr.is_expression_type():
-        return expr if expr.__class__ in (int, float) else expr.value if hasattr(expr, "value") else expr()
+    if expr.__class__ in native_types:
+        return expr
+    if not expr.is_expression_type():
+        return value(expr)
     named = expr.is_named_expression_type()
     if named and id(expr) in known:
         return known[id(expr)]
@@ -134,7 +139,6 @@ class _Package:
 
         self.model = spec["model"]
         self.key = {n: fs.compounds[n].key for n in names}
-        self.mw = {n: fs.compounds[n].mw / 1000.0 for n in names}
         m = pyo.ConcreteModel()
         m.fs = FlowsheetBlock(dynamic=False)
         m.fs.props = GenericParameterBlock(**build_property_config(spec))
@@ -225,16 +229,26 @@ def _packages(fs: Flowsheet, audit: Audit) -> Dict[str, _Package]:
         ids = list(fs.packages)[:1]
     out: Dict[str, _Package] = {}
     built: List[Tuple[dict, _Package]] = []
+
+    def present(streams) -> List[str]:
+        return [n for n in fs.compounds if any(s.z.get(n, 0.0) > 1e-12 for s in streams)]
+
     for pid in ids:
         pkg = fs.packages[pid]
         label = pkg.tag or pkg.kind
-        streams = [s for s in fs.streams.values() if _package_id(fs, s.package_id) == pid]
-        names = [n for n in fs.compounds
-                 if any(s.z.get(n, 0.0) > 1e-12 for s in streams or fs.streams.values())]
+        names = present(fs.streams.values())
         if not names:
             continue
         try:
-            spec = thermo_spec(fs, pkg, names)
+            try:
+                spec = thermo_spec(fs, pkg, names)
+            except ThermoError:
+                # The converter gives every package all compounds and stops here. One that
+                # it cannot describe need not be in the streams of this package.
+                names = present([s for s in fs.streams.values() if _package_id(fs, s.package_id) == pid])
+                if not names:
+                    raise
+                spec = thermo_spec(fs, pkg, names)
             notes = spec.pop("notes")
             same = next((p for known, p in built if known == spec), None)
             if same is None:
@@ -310,9 +324,18 @@ def _molar_mass(fs: Flowsheet, s: Stream) -> float:
     return sum(v * fs.compounds[n].mw for n, v in s.z.items() if n in fs.compounds) / total / 1000.0
 
 
+def _stores_enthalpies(fs: Flowsheet) -> bool:
+    """False for a file written by another program that left them at zero."""
+    return any(math.isfinite(s.enth_mass) and s.enth_mass != 0.0 for s in fs.streams.values())
+
+
 def _check_streams(fs: Flowsheet, packages: Dict[str, _Package], audit: Audit, fmax: float):
     """Fill ``audit.streams`` and return the model enthalpies, J/mol, by stream id."""
     enthalpy: Dict[str, float] = {}
+    has_enthalpy = _stores_enthalpies(fs)
+    if not has_enthalpy:
+        audit.skipped.append({"what": "enthalpies and energy balances",
+                              "reason": "the file stores an enthalpy of zero for every stream"})
     for s in fs.streams.values():
         if not _flowing(s, fmax):
             continue
@@ -329,14 +352,15 @@ def _check_streams(fs: Flowsheet, packages: Dict[str, _Package], audit: Audit, f
             pass                        # a single-phase package has no phase split to compare
         except Exception as err:
             audit.skipped.append({"what": f"phase split of stream {s.tag}", "reason": str(err)[:120]})
-        try:
-            h = package.enthalpy(s)
-            enthalpy[s.id] = h
-            stored = s.enth_mass * _molar_mass(fs, s)
-            if math.isfinite(stored) and math.isfinite(h):
-                checks["enthalpy"] = {"stored": stored, "found": h, "deviation": h - stored}
-        except Exception as err:
-            audit.skipped.append({"what": f"enthalpy of stream {s.tag}", "reason": str(err)[:120]})
+        if has_enthalpy:
+            try:
+                h = package.enthalpy(s)
+                enthalpy[s.id] = h
+                stored = s.enth_mass * _molar_mass(fs, s)
+                if math.isfinite(stored) and math.isfinite(h):
+                    checks["enthalpy"] = {"stored": stored, "found": h, "deviation": h - stored}
+            except Exception as err:
+                audit.skipped.append({"what": f"enthalpy of stream {s.tag}", "reason": str(err)[:120]})
         failed = []
         for name, c in checks.items():
             c["limit"] = audit.limits[name]
@@ -475,6 +499,7 @@ def _check_units(fs: Flowsheet, packages: Dict[str, _Package], audit: Audit, fma
                  enthalpy: Dict[str, float]):
     """Fill the unit rows of ``audit``; ``enthalpy`` is the model's, J/mol by stream id."""
     limits = audit.limits
+    has_enthalpy = _stores_enthalpies(fs)
     no_rule: Counter = Counter()
     mixed: List[str] = []
 
@@ -508,6 +533,8 @@ def _check_units(fs: Flowsheet, packages: Dict[str, _Package], audit: Audit, fma
         def balance(what, a: List[Stream], b: List[Stream], stored: Optional[float], extra: float = 0.0,
                     package: str = u.package_id):
             """Enthalpy out minus in: stored duty, stored streams, streams with the model."""
+            if not has_enthalpy:
+                return
             if len({package_of(i) for i in [package] + [s.package_id for s in a + b]}) > 1:
                 # DWSIM computes the unit with one package and its streams with others
                 mixed.append(u.tag)
