@@ -9,6 +9,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import __version__
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
+from .shortcut import shortcut_column
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
 
 # units that only pass a material stream through (tear/recycle blocks)
@@ -53,6 +54,8 @@ class UnitPlan:
     init: List[str] = field(default_factory=list)
     internal_arcs: List[Tuple[str, str, str]] = field(default_factory=list)
     duty: Optional[dict] = None
+    # further duties of a unit that has more than one: name in the report -> duty record
+    more_duties: Dict[str, dict] = field(default_factory=dict)
     # guesses for states inside the unit: block path -> (streams in, T, P, vapour, liquid)
     internal: Dict[str, dict] = field(default_factory=dict)
 
@@ -854,6 +857,7 @@ HANDLERS: Dict[str, Callable[[_Ctx, Unit], UnitPlan]] = {
     "Vessel": _vessel,
     "HeatExchanger": _heat_exchanger,
     "Reactor_Conversion": _conversion_reactor,
+    "ShortcutColumn": shortcut_column,
 }
 
 SUPPORTED_UNITS = sorted(HANDLERS)
@@ -1311,6 +1315,8 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                  "around these units measure the reference, not the conversion")
 
     duties = {p.tag: p.duty for p in plans.values() if p.duty}
+    for p in plans.values():
+        duties.update(p.more_duties)
     code = _emit(
         ctx, fs, thermo, thermo_packages, list(plans.values()), arcs, feeds, streams,
         duties, key_of, closures, controller_lines,
@@ -1382,6 +1388,7 @@ _IMPORT_LINES = {
     "HeatExchangerFlowPattern": "from idaes.models.unit_models.heat_exchanger import HeatExchangerFlowPattern",
     "delta_temperature_underwood_callback":
         "from idaes.models.unit_models.heat_exchanger import delta_temperature_underwood_callback",
+    "ShortcutColumn": "from dwsim2idaes.shortcut import ShortcutColumn",
     "StoichiometricReactor": "from idaes.models.unit_models import StoichiometricReactor",
     "GenericReactionParameterBlock":
         "from idaes.models.properties.modular_properties import GenericReactionParameterBlock",
