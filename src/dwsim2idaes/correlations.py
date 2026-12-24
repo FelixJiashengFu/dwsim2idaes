@@ -493,16 +493,16 @@ _LN_C_WATER = math.log(996.0 * 1000.0 / 18.0)
 def ln_henry_value(henry: dict, T):
     """``ln`` of Henry's constant in Pa (partial pressure over mole fraction in the liquid).
 
-    Below ``t_ext``, a temperature well under every stream that contains the compound,
-    the constant is bent downwards.  The smooth VLE formulation solves a bubble-point
+    Below ``t_ext``, a temperature well under every stream of the flowsheet, the
+    constant is bent downwards.  The smooth VLE formulation solves a bubble-point
     equation for every stream, and Henry's constant alone puts the bubble point of a
     gas near 100 K, outside the temperature bounds and where the mole fractions of
     heavy compounds underflow.  All that matters of that number is that it lies below
-    the stream temperature; the bend moves it to 40 K or less below ``t_ext``.
+    the stream temperature; the bend moves it to at most five ``dt_ext`` below ``t_ext``.
     """
     ln_h = _LN_C_WATER - math.log(henry["hcp"]) - henry["c"] * (1.0 / T - 1.0 / 298.15)
     if henry.get("t_ext"):
-        ln_h = ln_h - (smooth_max(henry["t_ext"] - T, 0.0) / 10.0) ** 2
+        ln_h = ln_h - (smooth_max(henry["t_ext"] - T, 0.0) / henry["dt_ext"]) ** 2
     return ln_h
 
 

@@ -776,10 +776,7 @@ def _henry_candidates(cas: str, version: tuple) -> list:
 _HENRY_KINDS = {"Raoult", "NRTL", "UNIQUAC", "Wilson", "UNIFAC", "UNIFACLL", "MODFAC", "NISTMFAC"}
 
 
-HENRY_T_MARGIN = 50.0       # K below the coldest stream with the compound; see correlations.ln_henry_value
-
-
-def _henry_entries(fs: Flowsheet, names: Iterable[str]):
+def _henry_entries(fs: Flowsheet, names: Iterable[str], t_min: float, t_lo: float):
     """Henry's law data for the compounds that dissolve above their critical temperature.
 
     Returns ``({name: entry}, notes)``.  DWSIM's Raoult and activity-coefficient
@@ -788,7 +785,13 @@ def _henry_entries(fs: Flowsheet, names: Iterable[str]):
     liquid; a compound that occurs in vapour only is judged by those streams.
     Which constants the DWSIM version of the file used is checked against the phase
     compositions it stored, because the version alone does not tell for every compound.
+
+    ``t_min`` is the coldest stream of the flowsheet and ``t_lo`` the lower temperature
+    bound of the model.  Every stream of the model holds a trace of every compound of its
+    package, so the bend of :func:`correlations.ln_henry_value` has to lie below the
+    coldest stream of all, not only below those in which DWSIM has the compound.
     """
+    span = max(t_min - t_lo, 30.0)
     version = _version(fs)
     # 5.1 changes over at Tc, 5.8 and later interpolate from 0.98 Tc to 1.02 Tc; the
     # samples hold no stream that dates the change more closely
@@ -829,7 +832,7 @@ def _henry_entries(fs: Flowsheet, names: Iterable[str]):
         crosses = min(tr) < hi
         entries[n] = {"hcp": hcp, "c": cc, "switch": switch if crosses else None}
         if not crosses:
-            entries[n]["t_ext"] = round(min(s.temperature for s in with_n) - HENRY_T_MARGIN, 2)
+            entries[n].update(t_ext=round(t_min - span / 3.0, 2), dt_ext=round(span / 15.0, 3))
         notes.append(
             f"{n} is above its critical temperature{' in part of the flowsheet' if crosses else ''}; as in DWSIM "
             f"it dissolves by Henry's law {'there ' if crosses else ''}instead of an extrapolated vapour pressure "
@@ -860,7 +863,7 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
     needs_hvap = model not in CUBIC_MODELS
     henry = {}
     if model not in CUBIC_MODELS:
-        henry, henry_notes = _henry_entries(fs, names)
+        henry, henry_notes = _henry_entries(fs, names, t_min, t_lo)
         notes.extend(henry_notes)
     for n in names:
         c = fs.compounds[n]

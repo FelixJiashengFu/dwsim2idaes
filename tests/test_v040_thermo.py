@@ -491,6 +491,39 @@ def test_bubble_point_of_a_gas_stays_inside_the_temperature_bounds(tmp_path):
         assert ln_h(T) == pytest.approx(math.log(_henry_pa(7.8e-6, 530.0, T)), abs=1e-6)
 
 
+def test_gas_keeps_its_henry_constant_in_streams_without_it(tmp_path):
+    """Every stream of the model carries a trace of every compound of the package.
+
+    A colder stream in which DWSIM has none of the gas must not see the bent curve:
+    the trace would vanish from its vapour (y < 1e-20, below the bounds of IDAES).
+    """
+    path = _with_gas(tmp_path / "h.dwxml", "Hydrogen", 480.0, 1e-4, 0.94)
+    cold = fixture.stream("MAT-cold", "COLD", 334.0, 19323.0, 1.0, {"Hydrogen": 0.0, "Water": 1.0}, 1.0)
+    tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", 480.0, 2e6, 10.0, {"Hydrogen": 0.5, "Water": 0.5}, 0.5,
+                                             x={"Hydrogen": 1e-4, "Water": 1 - 1e-4}, y={"Hydrogen": 0.94, "Water": 0.06}),
+                              cold], [], compounds=("Hydrogen", "Water"), package="Raoult")
+    tree.write(path)
+    spec, _ = _spec(path)
+    e = _entry(spec, "Hydrogen")
+    for T in (300.0, 334.0, 480.0):
+        assert pyo.value(corr.ln_henry_value(e, T)) == pytest.approx(math.log(_henry_pa(7.8e-6, 530.0, T)), abs=1e-6)
+
+
+def test_state_block_initialisation_is_repeated_with_warm_start_options(monkeypatch):
+    calls = []
+
+    class Block:
+        def initialize(self, outlvl, optarg=None):
+            calls.append(optarg)
+            if optarg is None:
+                raise RuntimeError("stopped above the tolerance")
+
+    monkeypatch.setattr(rt, "_snapshot", lambda b: "start")
+    monkeypatch.setattr(rt, "_restore", lambda s: calls.append(s))
+    rt._init_state_block(Block(), 0)
+    assert calls == [None, "start", rt.WARM_START]
+
+
 @pytest.mark.solve
 @need_ipopt
 def test_flash_with_a_dissolved_gas_solves(tmp_path):

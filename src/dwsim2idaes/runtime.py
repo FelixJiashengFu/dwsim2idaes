@@ -490,6 +490,21 @@ def _seed_energy_terms(unit, t):
             return
 
 
+def _init_state_block(sb, outlvl) -> None:
+    """Initialise a state block with IPOPT's defaults, then with :data:`WARM_START`.
+
+    The defaults move every variable 1 % of its range off its bounds.  That undoes the
+    start of a trace compound (a dissolved gas has x = 1e-13 in a hot liquid), and the
+    solver then stops just above its tolerance.
+    """
+    snapshot = _snapshot(sb)
+    try:
+        sb.initialize(outlvl=outlvl)
+    except Exception:
+        _restore(snapshot)
+        sb.initialize(outlvl=outlvl, optarg=dict(WARM_START))
+
+
 def _direct_unit_init(unit, outlvl) -> bool:
     """Fallback initialisation: start from the DWSIM state instead of from scratch.
 
@@ -504,7 +519,7 @@ def _direct_unit_init(unit, outlvl) -> bool:
         snapshot = _snapshot(sb)
         try:
             # fixes the state at its current (DWSIM) value, solves, releases it
-            sb.initialize(outlvl=outlvl)
+            _init_state_block(sb, outlvl)
         except Exception as err:
             _restore(snapshot)
             _log.debug("state block %s not initialised: %s", sb.name, str(err)[:120])
