@@ -119,6 +119,16 @@ def test_traces_below_the_composition_floor(tmp_path, trace, pure):
     assert any("5e-12 mol/mol of other compounds" in n for n in c.notes) == pure
 
 
+def test_one_compound_package_is_only_for_units_that_ask_for_it(tmp_path):
+    """A column asks for the package of each feed alone; wet steam must not lose the others there."""
+    from dwsim2idaes.codegen import _Ctx
+    fs = read_flowsheet(one_unit(tmp_path / "v.dwxmz", "Valve", [("A", 300.0, 1.2e6, 1.0, PROPANE, 0.0)],
+                                 [("B", 242.777, P_LOW, 1.0, PROPANE, 0.4)], compounds=("Methane", "Propane")))
+    ctx, wet = _Ctx(fs), fs.streams["MAT-B"]
+    assert ctx.props([wet]) == "m.fs.props"
+    assert ctx.props([wet], pure=True) == "m.fs.props_pure_Propane"
+
+
 def test_temperature_of_a_boiling_outlet_is_no_specification(tmp_path):
     path = one_unit(tmp_path / "b.dwxmz", "Heater", [("A", 230.0, P_LOW, 1.0, PROPANE, 0.0)],
                     [("B", 242.777, P_LOW, 1.0, PROPANE, 0.4)], CalcMode="OutletTemperature",
@@ -363,6 +373,157 @@ def test_a_state_that_leaves_its_regime_is_reported(tmp_path, caplog):
     assert "this solution is not valid" in caplog.text
 
 
+@pytest.mark.parametrize("package", ["Raoult", "PengRobinson"])
+def test_dry_turbine_with_a_wet_isentropic_point(tmp_path, package):
+    """Both streams are vapour, but the isentropic outlet is not: a vapour-only package takes the
+    enthalpy of a subcooled vapour there and misses 8 to 9 % of the power."""
+    P1, P2, T1, eff = 2e6, 1e4, 650.0, 0.5
+    path = one_unit(tmp_path / "e.dwxmz", "Expander", [("A", T1, P1, 5.0, {"Water": 1.0}, 1.0)],
+                    [("B", 400.0, P2, 5.0, {"Water": 1.0}, 1.0)], package=package, compounds=("Water",),
+                    CalcMode="OutletPressure", POut=P2, AdiabaticEfficiency=100 * eff, ProcessPath="Adiabatic")
+    c = convert_file(path)
+    assert "'u_UNIT.properties_isentropic': ('two-phase'" in c.code
+    p = fluid(path, "Water")
+    v = validate(c, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0 and not v.init_failed
+    phase, T, vf = p.state(P2, p.entropy(T1, P1, "Vap"), "entropy")
+    assert phase == pf.TWO_PHASE and 0.85 < vf < 0.87
+    h_iso = vf * p.enthalpy(T, P2, "Vap") + (1 - vf) * p.enthalpy(T, P2, "Liq")
+    work = 5.0 * eff * (h_iso - p.enthalpy(T1, P1, "Vap"))
+    assert pyo.value(v.model.fs.u_UNIT.work_mechanical[0]) == pytest.approx(work, rel=1e-4)
+    assert pf.check_regimes(v.model) == []
+
+
+def test_every_variable_of_a_mixer_has_a_starting_value(tmp_path, monkeypatch):
+    """IDAES leaves the running minimum of the inlet pressures without one; IPOPT then starts at 0 Pa."""
+    from dwsim2idaes import runtime as rt
+    from dwsim2idaes.api import load_module
+    path = one_unit(tmp_path / "t.dwxmz", "Tank",
+                    [("A", 312.0, 1.4e6, 1.0, PROPANE, 0.0), ("B", 247.5, 2e5, 3.0, PROPANE, 0.5)],
+                    [("C", 247.5, 2e5, 4.0, PROPANE, 0.48)])
+    mod = load_module(convert_file(path).code)
+    m = mod.build_model()
+    mod.set_specifications(m)
+    empty = []
+    monkeypatch.setattr(rt, "_quiet_solve", lambda block, options=None: empty.extend(
+        v.name for v in block.component_data_objects(pyo.Var) if v.value is None) or True)
+    assert mod.initialize(m) == [] and empty == []
+
+
+def test_saturated_outlet_saved_with_a_trace_of_liquid(tmp_path):
+    """DWSIM stores 0.9995 for a specified vapour fraction of 1: the next unit must receive the 1."""
+    s = fixture.stream
+    streams = [s("MAT-1", "A", 238.0, P_LOW, 1.0, PROPANE, 0.0), s("MAT-2", "B", 242.777, P_LOW, 1.0, PROPANE, 0.9995),
+               s("MAT-3", "C", 260.0, P_LOW, 1.0, PROPANE, 1.0)]
+    units = [
+        fixture.unit("HT-1", "BOIL", "Heater", ["MAT-1"], ["MAT-2"], CalcMode="OutletVaporFraction",
+                     OutletVaporFraction=1.0, DeltaP=0.0, Eficiencia=100),
+        fixture.unit("HT-2", "SUPER", "Heater", ["MAT-2"], ["MAT-3"], CalcMode="OutletTemperature",
+                     OutletTemperature=260.0, DeltaP=0.0, Eficiencia=100),
+    ]
+    path = fixture.write(tmp_path / "s.dwxmz", streams, units, compounds=("Propane",))
+    c = convert_file(path)
+    assert not any("the unit upstream does not provide it" in n for n in c.notes)
+    v = validate(c, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0
+    p, fs = fluid(path), v.model.fs
+    duty = p.enthalpy(260.0, P_LOW, "Vap") - p.enthalpy(238.0, P_LOW, "Liq")
+    assert pyo.value(fs.u_BOIL.heat_duty[0] + fs.u_SUPER.heat_duty[0]) == pytest.approx(duty, rel=1e-6)
+
+
+@pytest.mark.parametrize("before, after", [(0.3, 0.0), (0.0, 0.3)])
+def test_recycle_block_with_different_phases_on_its_sides(tmp_path, before, after):
+    """Same temperature and flow, but half the latent heat is missing: the loop has to stay closed."""
+    s = fixture.stream
+    streams = [s("MAT-1", "A", 242.777, P_LOW, F, PROPANE, 0.6), s("MAT-2", "B", 242.777, P_LOW, F, PROPANE, before),
+               s("MAT-3", "C", 242.777, P_LOW, F, PROPANE, after)]
+    units = [
+        fixture.unit("CL-1", "COND", "Cooler", ["MAT-1"], ["MAT-2"], CalcMode="OutletVaporFraction",
+                     OutletVaporFraction=before, DeltaP=0.0, Eficiencia=100),
+        fixture.unit("RC-1", "REC", "Recycle", ["MAT-2"], ["MAT-3"]),
+        fixture.unit("HT-1", "EVAP", "Heater", ["MAT-3"], ["MAT-1"], CalcMode="OutletVaporFraction",
+                     OutletVaporFraction=0.6, DeltaP=0.0, Eficiencia=100),
+    ]
+    c = convert_file(fixture.write(tmp_path / "r.dwxmz", streams, units, compounds=("Propane",)))
+    assert any("recycle block 'REC' is not converged" in n and f"{after - before:+.3f} vapour fraction" in n
+               for n in c.notes)
+    v = validate(c, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0
+    fs = v.model.fs
+    assert pyo.value(fs.u_COND.heat_duty[0]) < -1e4
+    assert pyo.value(fs.u_EVAP.heat_duty[0]) == pytest.approx(-pyo.value(fs.u_COND.heat_duty[0]), rel=1e-6)
+
+
+def _boiler_and_valve(tmp_path):
+    """Heater to 40 % vapour, then a valve; returns (conversion, fluid, enthalpy of the feed)."""
+    s = fixture.stream
+    streams = [s("MAT-1", "A", 262.0, 5e5, 1.0, PROPANE, 0.0), s("MAT-2", "B", 274.6, 5e5, 1.0, PROPANE, 0.4),
+               s("MAT-3", "C", 242.777, P_LOW, 1.0, PROPANE, 0.5)]
+    units = [
+        fixture.unit("HT-1", "BOIL", "Heater", ["MAT-1"], ["MAT-2"], CalcMode="HeatAdded", DeltaQ=8.0, DeltaP=0.0,
+                     Eficiencia=100),
+        fixture.unit("VA-1", "VALVE", "Valve", ["MAT-2"], ["MAT-3"], CalcMode="OutletPressure", OutletPressure=P_LOW),
+    ]
+    path = fixture.write(tmp_path / "bv.dwxmz", streams, units, compounds=("Propane",))
+    p = fluid(path)
+    return convert_file(path), p, p.enthalpy(262.0, 5e5, "Liq")
+
+
+def test_phases_can_be_edited_in_the_generated_script(tmp_path):
+    """What the table and the warning tell the user to do, also for a stream between two units."""
+    from dwsim2idaes import runtime as rt
+    from dwsim2idaes.api import load_module
+    c, p, h = _boiler_and_valve(tmp_path)
+    assert c.code.count(": ('two-phase'") == 3
+    mod = load_module(c.code.replace(": ('two-phase'", ": ('vapour'"))
+    m = mod.build_model()
+    mod.set_specifications(m)
+    m.fs.u_BOIL.heat_duty.fix(25e3)
+    rt.check_dof(m)
+    mod.initialize(m)
+    assert rt._ok(rt.solve(m)) and pf.check_regimes(m) == []
+    assert pyo.value(m.fs.u_VALVE.outlet.temperature[0]) == pytest.approx(p.state(P_LOW, h + 25e3)[1], abs=1e-4)
+
+
+def test_analyses_do_not_accept_a_point_outside_its_phase(tmp_path):
+    """IPOPT converges, but to a vapour that does not exist: no result for the sweep table."""
+    from dwsim2idaes import grid_sweep, optimize_flowsheet
+    path = one_unit(tmp_path / "b.dwxmz", "Heater", [("A", 230.0, P_LOW, 1.0, PROPANE, 0.0)],
+                    [("B", 260.0, P_LOW, 1.0, PROPANE, 1.0)], CalcMode="HeatAdded", DeltaQ=22.8, DeltaP=0.0,
+                    Eficiencia=100)
+    m = validate(convert_file(path), keep_model=True).model
+    grid = grid_sweep(m, {"q": ("u_UNIT.heat_duty", [23e3, 18e3, 22e3])}, {"T": "u_UNIT.outlet.temperature"})
+    assert [r["optimal"] for r in grid.rows] == [True, False, True]
+    assert "was built for a vapour pure fluid" in grid.rows[1]["status"]
+    assert grid.rows[1]["outputs"]["T"] != grid.rows[1]["outputs"]["T"]          # NaN
+    r = optimize_flowsheet(m, lambda m: m.fs.u_UNIT.heat_duty[0],
+                           {"q": ("u_UNIT.heat_duty", 18e3, 23e3)})
+    assert not r.optimal and "pure fluid" in r.status
+
+
+def test_a_stream_that_is_no_longer_pure_is_reported(tmp_path, caplog):
+    """The package of the unit has one compound; other compounds that arrive would vanish."""
+    from dwsim2idaes import runtime as rt
+    s = fixture.stream
+    streams = [s("MAT-1", "A", 230.0, P_LOW, 1.0, PROPANE, 0.0), s("MAT-2", "B", 242.777, P_LOW, 1.0, PROPANE, 0.4),
+               s("MAT-3", "G", 300.0, P_LOW, 1.0, {"Methane": 1.0}, 1.0),
+               s("MAT-4", "H", 310.0, P_LOW, 1.0, {"Methane": 1.0}, 1.0)]
+    units = [
+        fixture.unit("HT-1", "BOIL", "Heater", ["MAT-1"], ["MAT-2"], CalcMode="HeatAdded", DeltaQ=9.0, DeltaP=0.0,
+                     Eficiencia=100),
+        fixture.unit("HT-2", "GAS", "Heater", ["MAT-3"], ["MAT-4"], CalcMode="OutletTemperature",
+                     OutletTemperature=310.0, DeltaP=0.0, Eficiencia=100),
+    ]
+    m = validate(convert_file(fixture.write(tmp_path / "p.dwxmz", streams, units)), keep_model=True).model
+    assert pf.invalid_states(m) == []
+    x = m.fs.u_BOIL.inlet.mole_frac_comp
+    x[0, "Methane"].fix(0.3)
+    x[0, "Propane"].fix(0.7)
+    with caplog.at_level(logging.WARNING, logger="dwsim2idaes"):
+        rt.solve(m)
+    assert "receives a mole fraction of only 0.7" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # SteamTables
 # ---------------------------------------------------------------------------
@@ -408,6 +569,28 @@ def test_steam_tables_need_water(tmp_path):
                     [("B", 280.0, 1.5e6, 1.0, PROPANE, 0.0)], package="SteamTables")
     with pytest.raises(ConversionError, match="describes water"):
         convert_file(path)
+
+
+def test_unit_without_a_property_package_next_to_steam(tmp_path):
+    """A unit whose package id is missing in the file gets the one the first unit uses, here SteamTables."""
+    s = fixture.stream
+    streams = [
+        s("MAT-a", "A", 300.0, 1e6, 1.0, WATER, 0.0, pkg="PP-steam"),
+        s("MAT-b", "B", 350.0, 1e6, 1.0, WATER, 0.0, pkg="PP-steam"),
+        s("MAT-c", "C", 238.0, P_LOW, 1.0, PROPANE, 0.0, pkg="gone"),
+        s("MAT-d", "D", 242.777, P_LOW, 1.0, PROPANE, 0.4, pkg="gone"),
+    ]
+    units = [
+        fixture.unit("HT-1", "HEAT", "Heater", ["MAT-a"], ["MAT-b"], pkg="PP-steam", CalcMode="OutletTemperature",
+                     OutletTemperature=350.0, DeltaP=0.0, Eficiencia=100),
+        fixture.unit("HT-2", "BOIL", "Heater", ["MAT-c"], ["MAT-d"], pkg="gone", CalcMode="HeatAdded", DeltaQ=8.0,
+                     DeltaP=0.0, Eficiencia=100),
+    ]
+    path = fixture.write(tmp_path / "n.dwxmz", streams, units, compounds=("Propane", "Water"),
+                         extra_packages=[dict(id="PP-steam", kind="SteamTables")])
+    with pytest.raises(ConversionError, match="'SteamTables' describes pure water, but the streams 'C', 'D'"):
+        convert_file(path)
+    assert convert_file(path, cut_unsupported=True).cut_units == ["BOIL"]
 
 
 def test_rankine_cycle_agrees_with_the_steam_tables(tmp_path):
@@ -514,6 +697,12 @@ for _name in ("test_refrigeration_loop_solves", "test_flash_and_feed_of_a_boilin
               "test_expander_into_the_two_phase_region", "test_wet_pure_stream_enters_a_mixture",
               "test_a_state_that_leaves_its_regime_is_reported", "test_closed_loop_without_a_pressure_level",
               "test_loop_closed_through_a_heat_exchanger",
+              "test_dry_turbine_with_a_wet_isentropic_point", "test_every_variable_of_a_mixer_has_a_starting_value",
+              "test_saturated_outlet_saved_with_a_trace_of_liquid",
+              "test_recycle_block_with_different_phases_on_its_sides",
+              "test_phases_can_be_edited_in_the_generated_script",
+              "test_analyses_do_not_accept_a_point_outside_its_phase",
+              "test_a_stream_that_is_no_longer_pure_is_reported",
               "test_rankine_cycle_agrees_with_the_steam_tables",
               "test_wet_steam_through_splitter_valve_and_mixer", "test_steam_on_one_side_of_an_exchanger",
               "test_water_passes_to_another_property_package"):

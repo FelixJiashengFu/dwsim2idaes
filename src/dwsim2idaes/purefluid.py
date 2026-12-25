@@ -39,9 +39,10 @@ from pyomo.network import Port
 from scipy.optimize import brentq
 
 from idaes.core.base.property_base import StateBlock
+from idaes.core.util.exceptions import InitializationError
 
 from . import correlations as corr
-from .thermo import CUBIC_MODELS, SUPPORTED_PACKAGES, build_property_config
+from .thermo import CUBIC_MODELS, build_property_config
 
 _log = logging.getLogger("dwsim2idaes")
 
@@ -62,6 +63,9 @@ TSAT_NOTE_K = 0.5
 # saturated single-phase streams, so a single-phase state may sit on the boundary.
 REGIME_VF_TOL = 1e-6
 REGIME_T_TOL = 0.05
+# Mole fraction of other compounds that may arrive at a unit whose package has only one.
+# Each of them is at least MIN_MOLE_FRAC = 1e-8 in the other units of the model.
+PURITY_TOL = 1e-4
 
 
 class PureState(NamedTuple):
@@ -306,6 +310,8 @@ def fix_feed(port, *, flow_mol, temperature, pressure, mole_frac, vapor_fraction
     sb = rt.state_block(port, port.parent_block().flowsheet().time.first())
     if sb.dwsim_regime != TWO_PHASE:
         return
+    if vapor_fraction is None:
+        raise ValueError(f"{port.name}: a two-phase feed needs a vapor_fraction")
     sb.temperature.unfix()
     sb.parent_component().parent_block().add_component(
         "dwsim_feed_saturation_" + port.local_name, pyo.Constraint(expr=_tsat_residual(sb) == 0.0))
@@ -313,11 +319,13 @@ def fix_feed(port, *, flow_mol, temperature, pressure, mole_frac, vapor_fraction
 
 
 def link_phase_split(arc):
-    """Hand the vapour fraction of a two-phase pure stream over to the next unit."""
+    """Hand the vapour fraction of a pure stream over to the next unit, if that takes it as two-phase."""
     from . import runtime as rt
     fs = arc.parent_block()
     t = fs.time.first()
     src, dst = rt.state_block(arc.source, t), rt.state_block(arc.destination, t)
+    if is_pure_state(dst) and dst.dwsim_regime != TWO_PHASE:
+        return                          # T and P define a stream in one phase
     if not is_pure_state(dst):
         _receive_phase_split(dst, src.dwsim_guess)
     fs.add_component(arc.local_name + "_phase_split",
@@ -372,6 +380,9 @@ def full_ports(unit, components: List[str], ports: List[str]):
             xs = pyo.Expression(time, components, rule=lambda _, t, j: x[j])
         unit.add_component(name + "_mole_frac_comp", xs)
         port.add(xs, "mole_frac_comp")
+        if "inlet" in name:
+            for t in time:
+                blocks[t].dwsim_received = xs[t, own]       # see invalid_states()
 
 
 def _port_state(unit, name: str):
@@ -442,6 +453,17 @@ def _seed_heat_exchanger(unit, t):
         pass
 
 
+def _seed_mixer_pressure(unit, t):
+    """The running minimum of the inlet pressures of a Mixer, which IDAES leaves without a value."""
+    lowest = getattr(unit, "minimum_pressure", None)
+    if lowest is None:
+        return
+    pressures = []
+    for i, name in enumerate(unit.config.inlet_list, 1):
+        pressures.append(pyo.value(getattr(unit, name + "_state")[t].pressure))
+        lowest[t, i].set_value(min(pressures))
+
+
 def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
     """Solve a unit with pure-fluid states on its own, from the regimes and DWSIM values.
 
@@ -465,15 +487,23 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
     for c in feeds:                    # all inlet temperatures are held while the unit is solved
         c.deactivate()
     try:
+        if hasattr(unit, "hold_products"):
+            # a column with a boiling pure feed: it starts from its own stage profile
+            unit.initialize(outlvl=outlvl)
+            return True
         _init_other_states(unit, states, outlvl)
         if hasattr(unit, "hot_side"):
             _seed_heat_exchanger(unit, t)
         else:
+            _seed_mixer_pressure(unit, t)
             rt._seed_isentropic_state(unit, t)
             for sb in states:           # that copied the outlet into the isentropic state
                 _seed(sb)
             rt._seed_energy_terms(unit, t)
         return _solve_square(unit)
+    except InitializationError as err:
+        _log.debug("%s not initialised: %s", unit.name, str(err)[:200])
+        return False
     finally:
         for c in feeds:
             c.activate()
@@ -492,7 +522,8 @@ def _init_other_states(unit, own, outlvl) -> None:
     for block in ComponentSet(sb.parent_component() for sb in _all_states(unit)) - own:
         snapshot = rt._snapshot(block)
         try:
-            block.initialize(outlvl=outlvl)
+            # released here: IDAES would do it without the output level and log a line for each
+            block.release_state(block.initialize(outlvl=outlvl, hold_state=True), outlvl=outlvl)
         except Exception as err:
             rt._restore(snapshot)
             _log.debug("state block %s not initialised: %s", block.name, str(err)[:120])
@@ -532,21 +563,39 @@ def check_regimes(m) -> List[dict]:
         vf = pyo.value(sb.phase_frac["Vap"])
         d = sb.params.get_component(_compound(sb)).config.parameter_data["dwsim"]
         ts = PureFluid({"model": "", "components": {"c": d}}, "c").tsat(P)
-        if abs(F) < 1e-12 or ts is None:
+        if abs(F) < 1e-12:
             continue
-        left = {LIQUID: T > ts + REGIME_T_TOL, VAPOUR: T < ts - REGIME_T_TOL,
-                TWO_PHASE: not -REGIME_VF_TOL <= vf <= 1.0 + REGIME_VF_TOL}[sb.dwsim_regime]
+        if ts is None:                  # supercritical: one fluid phase, whatever it is called
+            left, ts = sb.dwsim_regime == TWO_PHASE, math.nan
+        else:
+            left = {LIQUID: T > ts + REGIME_T_TOL, VAPOUR: T < ts - REGIME_T_TOL,
+                    TWO_PHASE: not -REGIME_VF_TOL <= vf <= 1.0 + REGIME_VF_TOL}[sb.dwsim_regime]
         if left:
             out.append({"block": sb.name, "phase": sb.dwsim_regime, "temperature": T,
                         "saturation_temperature": ts, "vapor_fraction": vf})
     return out
 
 
+def invalid_states(m) -> List[str]:
+    """Why a converged solution is not valid: one message per state, normally none.
+
+    Besides the states of :func:`check_regimes` these are streams that no longer are
+    pure where they enter a unit whose property package knows a single compound.
+    """
+    out = [f"{r['block']} was built for a {r['phase']} pure fluid but is at {r['temperature']:.2f} K with a "
+           f"saturation temperature of {r['saturation_temperature']:.2f} K and a vapour fraction of "
+           f"{r['vapor_fraction']:.4g}" for r in check_regimes(m)]
+    for sb in _own_states(m):
+        x = getattr(sb, "dwsim_received", None)
+        if x is not None and pyo.value(x) < 1.0 - PURITY_TOL:
+            out.append(f"{sb.name} was built for a pure fluid but receives a mole fraction of only "
+                       f"{pyo.value(x):.6g} of its compound")
+    return out
+
+
 def warn_left_regimes(m) -> None:
-    for r in check_regimes(m):
-        _log.warning("%s was built for a %s pure fluid but is at %.2f K with a saturation temperature of "
-                     "%.2f K and a vapour fraction of %.4g: this solution is not valid", r["block"], r["phase"],
-                     r["temperature"], r["saturation_temperature"], r["vapor_fraction"])
+    for message in invalid_states(m):
+        _log.warning("%s: this solution is not valid", message)
 
 
 # ---------------------------------------------------------------------------
@@ -564,6 +613,7 @@ class PurePlan:
         self.units: List[str] = []                           # DWSIM tags
         self.links: List[str] = []                           # arcs that hand over a phase split
         self.qualities: Dict[str, float] = {}                # state path -> vapour fraction to fix
+        self.thermo: Dict[str, dict] = {}                    # package key or "default" -> thermo spec
         from .steam import SteamPlan
         self.steam = SteamPlan()                             # units on DWSIM's steam tables
 
@@ -602,7 +652,7 @@ def _trace(s, name: str) -> float:
     return sum(x for n, x in s.z.items() if n != name)
 
 
-def changes_phase(ctx, streams, package_kind: str = "") -> bool:
+def changes_phase(ctx, streams, model: str = "") -> bool:
     """True if a pure fluid boils, condenses or arrives as a two-phase stream."""
     name = single_compound(ctx, streams)
     if name is None:
@@ -616,25 +666,48 @@ def changes_phase(ctx, streams, package_kind: str = "") -> bool:
     # above the critical pressure a cubic equation of state has one fluid root and the
     # labels mean nothing; the other models give a "liquid" its heat of vaporisation
     dense = all(s.pressure > ctx.fs.compounds[name].pc for s in ss)
-    return not (dense and SUPPORTED_PACKAGES.get(package_kind) in CUBIC_MODELS)
+    return not (dense and model in CUBIC_MODELS)
 
 
-def package_for(ctx, streams, pkg_key: str, package_kind: str, saturated: bool) -> Optional[str]:
+def package_for(ctx, streams, pkg_key: str, saturated: bool, pure: bool) -> Optional[str]:
     """Attribute of the pure-fluid package for these streams, or None if they need none.
 
     ``saturated``: the unit specifies or computes a phase split, so even streams that
-    DWSIM found in a single phase need a state with a defined split.
+    DWSIM found in a single phase need a state with a defined split. ``pure``: the unit
+    can work with a package of one compound; steam tables are used either way, and
+    :func:`steam.adapt_unit` refuses the units that cannot.
     """
-    if package_kind == "SteamTables":
-        from . import steam
+    from . import steam
+    model = ctx.pure.thermo.get(pkg_key or "default", {}).get("model", "")
+    if model == steam.MODEL:
         return steam.package_for(ctx, streams)
     name = single_compound(ctx, streams)
-    if name is None or not (saturated or changes_phase(ctx, streams, package_kind)):
+    if not pure or name is None or not (saturated or changes_phase(ctx, streams, model)):
         return None
     key = ctx.key_of[name]
     attr = f"m.fs.props_{pkg_key}_pure_{key}" if pkg_key else f"m.fs.props_pure_{key}"
     ctx.pure.packages[attr] = (pkg_key, key)
     return attr
+
+
+def isentropic_point_is_wet(ctx, u) -> bool:
+    """True for a machine with dry pure streams whose isentropic outlet state is two-phase.
+
+    DWSIM flashes that state at the inlet entropy; a vapour-only package would take
+    the enthalpy of a subcooled vapour instead.
+    """
+    if u.kind not in ("Compressor", "Expander"):
+        return False
+    a, b = ctx.in_stream(u), ctx.out_stream(u)
+    name = single_compound(ctx, [a, b])
+    if name is None or not ctx.label(a) == ctx.label(b) == "V":
+        return False
+    package_id = u.package_id or next((s.package_id for s in (a, b) if s.package_id in ctx.pkg_key_of), "")
+    spec = ctx.pure.thermo.get(ctx.pkg_key_for(package_id) or "default")
+    if spec is None or spec["model"] == "IAPWS95":      # enthalpy is a state variable there
+        return False
+    fluid = PureFluid(spec, ctx.key_of[name])
+    return fluid.state(b.pressure, fluid.entropy(a.temperature, a.pressure, "Vap"), "entropy")[0] == TWO_PHASE
 
 
 _BUILD = re.compile(r"m\.fs\.(\w+) = (\w+)\(")
@@ -720,7 +793,7 @@ def adapt_unit(ctx, u, plan, thermo_packages: Dict[str, dict]) -> None:
                 own_ports[name].append(port)
     plan.specs = [_adapt_spec(ctx, u, line, plan.key, states) for line in plan.specs]
     ss = _flowing(ctx, [ctx.stream(i) for i in list(u.inlets.values()) + list(u.outlets.values())])
-    traces = [t for t in (_trace(s, max(s.z, key=s.z.get)) for s in ss) if 0.0 < t <= PURE_TRACE]
+    traces = [t for t in (_trace(s, max(s.z, key=s.z.get)) for s in ss) if 1e-12 < t <= PURE_TRACE]
     if traces:
         ctx.note(f"'{u.tag}': up to {max(traces):.1g} mol/mol of other compounds in its streams is below the smallest "
                  f"mole fraction of the converted model ({PURE_TRACE:g}); the fluid is treated as pure")
@@ -828,13 +901,19 @@ def connect(ctx, plans, arcs, feeds) -> None:
         return
     supplied = {pure.state_of_port(port) for port, _ in feeds}
     for name, src, dst in [a[:3] for a in arcs] + [a for p in plans for a in p.internal_arcs]:
-        a, b = pure.states.get(pure.state_of_port(src)), pure.states.get(pure.state_of_port(dst))
-        if a is None or a.phase != TWO_PHASE or a.vapor_fraction in (0.0, 1.0):
-            continue                    # T and P define a stream in one phase, saturated or not
-        if b is not None and b.phase == TWO_PHASE:
-            supplied.add(pure.state_of_port(dst))
+        path = pure.state_of_port(dst)
+        a, b = pure.states.get(pure.state_of_port(src)), pure.states.get(path)
+        if a is None:
+            continue
+        boiling = a.phase == TWO_PHASE and a.vapor_fraction not in (0.0, 1.0)
+        if b is not None:
+            # also for a stream in one phase, where it does nothing: PURE_STATES may be edited
             pure.links.append(name)
-        elif not pure.has_port(dst):
+            supplied.add(path)
+            if boiling and b.phase != TWO_PHASE:
+                # behind a Recycle block that was saved with different phases on its two sides
+                pure.states[path] = b._replace(phase=TWO_PHASE)
+        elif boiling and not pure.has_port(dst):
             pure.links.append(name)     # a unit that holds other compounds as well
     for _, _, dst in [a[:3] for a in arcs]:
         path = pure.state_of_port(dst)
@@ -899,7 +978,7 @@ def emit_regimes(ctx, components: List[str]) -> List[str]:
 
 def emit_links(ctx) -> List[str]:
     """Extra equations of two-phase connections, after the Arcs were expanded."""
-    return ([f"    pf.link_phase_split(m.fs.{name})  # two-phase pure fluid" for name in ctx.pure.links]
+    return ([f"    pf.link_phase_split(m.fs.{name})  # pure fluid, in effect if two-phase" for name in ctx.pure.links]
             + [f"    pf.fix_vapor_fraction(m.fs.{path}, {num(vf)})" for path, vf in ctx.pure.qualities.items()])
 
 

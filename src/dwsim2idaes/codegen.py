@@ -172,8 +172,12 @@ class _Ctx:
         return s.pressure > pc or s.temperature > tc
 
     def props(self, streams: List[Optional[Stream]], force_vle: bool = False,
-              package_id: str = "") -> str:
-        """Property block for a unit, chosen from the phases DWSIM found."""
+              package_id: str = "", pure: bool = False) -> str:
+        """Property block for a unit, chosen from the phases DWSIM found.
+
+        ``pure``: the unit can work with a package of one compound, so a pure fluid
+        that boils or condenses there may get one (see :mod:`purefluid`).
+        """
         ss = [s for s in streams if s is not None]
         if not package_id:
             for s in ss:
@@ -181,10 +185,9 @@ class _Ctx:
                     package_id = s.package_id
                     break
         pkg_key = self.pkg_key_for(package_id)
-        pkg = self.fs.packages.get(package_id) or next(iter(self.fs.packages.values()), None)
-        pure = purefluid.package_for(self, ss, pkg_key, pkg.kind if pkg else "", saturated=force_vle)
-        if pure:
-            return pure
+        own = purefluid.package_for(self, ss, pkg_key, saturated=force_vle, pure=pure)
+        if own:
+            return own
         labels = {self.label(s) for s in ss} - {""}
         if force_vle or self.phase_mode == "vle" or "2" in labels or not labels:
             mode = "VLE"
@@ -201,7 +204,8 @@ class _Ctx:
 
     def unit_props(self, u: Unit, force_vle: bool = False) -> str:
         ss = [self.fs.streams[i] for i in list(u.inlets.values()) + list(u.outlets.values())]
-        return self.props(ss, force_vle, package_id=u.package_id)
+        force_vle = force_vle or purefluid.isentropic_point_is_wet(self, u)
+        return self.props(ss, force_vle, package_id=u.package_id, pure=u.kind in purefluid.SUPPORTED_KINDS)
 
     def unit_thermo(self, u: Unit) -> Optional[dict]:
         """Translated property data of the package ``unit_props`` picks for a unit."""
@@ -1083,8 +1087,8 @@ def _heat_exchanger(ctx: _Ctx, u: Unit) -> UnitPlan:
     cold = 1 - hot
     co = ctx.s(u, "FlowDir", "CounterCurrent") == "CoCurrent"
     p = UnitPlan(u.key, u.tag, u.kind, idaes="HeatExchanger (0D, LMTD)")
-    hot_props = ctx.props([s_in[hot], s_out[hot]], package_id=s_in[hot].package_id or u.package_id)
-    cold_props = ctx.props([s_in[cold], s_out[cold]], package_id=s_in[cold].package_id or u.package_id)
+    hot_props = ctx.props([s_in[hot], s_out[hot]], package_id=s_in[hot].package_id or u.package_id, pure=True)
+    cold_props = ctx.props([s_in[cold], s_out[cold]], package_id=s_in[cold].package_id or u.package_id, pure=True)
     p.build.append(
         f"m.fs.{u.key} = HeatExchanger(\n"
         f"        hot_side={{\"property_package\": {hot_props}, \"has_pressure_change\": True}},\n"
@@ -1467,6 +1471,7 @@ def _stream_mass_flow(fs: Flowsheet, s: Stream) -> float:
 # saved before the loop had converged (0.6 to 335 K, or 1.4 to 94 % of the flow).
 RECYCLE_T_TOL = 0.1
 RECYCLE_F_TOL = 0.01
+RECYCLE_VF_TOL = 0.01       # a boiling pure fluid keeps its temperature
 
 
 def open_recycle(fs: Flowsheet, u: Unit) -> Optional[str]:
@@ -1481,11 +1486,13 @@ def open_recycle(fs: Flowsheet, u: Unit) -> Optional[str]:
     dt = b.temperature - a.temperature
     scale = max(abs(a.flow_mol), abs(b.flow_mol))
     df = (b.flow_mol - a.flow_mol) / scale if scale > 0.0 else 0.0
+    dvf = b.vapor_fraction - a.vapor_fraction if scale > 0.0 else 0.0
     if not (math.isfinite(dt) and math.isfinite(df)) or (
-            abs(dt) <= RECYCLE_T_TOL and abs(df) <= RECYCLE_F_TOL):
+            abs(dt) <= RECYCLE_T_TOL and abs(df) <= RECYCLE_F_TOL and not abs(dvf) > RECYCLE_VF_TOL):
         return None
     dh = b.enth_mass * _stream_mass_flow(fs, b) - a.enth_mass * _stream_mass_flow(fs, a)
     return (f"{dt:+.2f} K, {df:+.2%} of the flow"
+            + (f", {dvf:+.3f} vapour fraction" if abs(dvf) > RECYCLE_VF_TOL else "")
             + (f" and {dh / 1000.0:+.4g} kW" if math.isfinite(dh) else ""))
 
 
@@ -1707,6 +1714,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         ctx.note(n)
 
     # ---- units ------------------------------------------------------------
+    ctx.pure.thermo = thermo_packages
     plans: Dict[str, UnitPlan] = {}
     for uid, u in list(converted.items()):
         before = {k: copy(v) for k, v in vars(ctx).items() if isinstance(v, (dict, list, set))}
@@ -1766,7 +1774,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 stream_ports.setdefault(sid, []).append(dst)
                 if s.spec_type != "Temperature_and_Pressure" and s.source is None:
                     ctx.note(f"feed '{s.tag}' is specified by {s.spec_type} in DWSIM; the converted "
-                             "model fixes its temperature and pressure at the DWSIM values")
+                             "model fixes its pressure and temperature (if two-phase: vapour fraction) at the DWSIM values")
             else:
                 su, sidx = src
                 sp = plans[su.id].out_ports[sidx]
