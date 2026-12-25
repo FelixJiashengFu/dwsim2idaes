@@ -192,6 +192,14 @@ def test_profile_that_does_not_fit_the_model_is_cut(tmp_path):
     assert "does not reproduce its stored K-values" in _cut_reason(cf.native(tmp_path / "x.dwxmz", profile_edit=swap))
 
 
+def test_one_stage_that_does_not_fit_the_model_is_enough(tmp_path):
+    """The median over the stages does not see it, and an offset per stage would replace the model there."""
+    def spoil(p):
+        p["y"][3] = [0.95, 0.05]
+    assert "does not reproduce its stored K-values on every stage" in _cut_reason(
+        cf.native(tmp_path / "o.dwxmz", profile_edit=spoil))
+
+
 def test_other_cape_open_unit_is_cut(tmp_path):
     p = cf.profile("chemsep")
     streams, units = cf._flowsheet_parts(p, fixture.unit("CO-1", "COLUMN", "CapeOpenUO", ["MAT-s1"],
@@ -314,7 +322,7 @@ def test_negligible_compound_is_left_out_of_the_stages(tmp_path):
     (data,) = c.columns.values()
     assert data["components"] == [*cf.NAMES, odd]
     assert data["k_correction"][odd] != [0.0, 0.0] and data["k_correction"]["Water"] == [0.0, 0.0]
-    assert any("trace compound(s) Methane" in n for n in c.notes)
+    assert any("K-values of Methane alone calibrated" in n for n in c.notes)
     # DWSIM lost it on the way to the distillate: it passes the stages by
     col["xf"][0][2] = 1e-8
     c = convert(fs)
