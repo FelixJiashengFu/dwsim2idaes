@@ -311,7 +311,9 @@ class MeshColumnData(UnitModelBlockData):
         column's packages). ``at_stage`` is the phase after the adiabatic flash to the stage pressure.
     ``products``
         ``{port: {"phase": "Liq"|"Vap", "stage": n, "temperature": "stage"|"bubble"|"dew"}}`` with the
-        ports ``distillate`` (liquid), ``overhead`` (vapour), ``bottoms`` and any side draws
+        ports ``distillate`` (liquid), ``overhead`` (vapour), ``bottoms`` and any side draws.
+        ``"bubble"`` and ``"dew"`` are the saturation temperature of the product in its own package;
+        they need the single-phase packages ``<port>_liquid`` and ``<port>_vapor`` in ``port_packages``
     ``specs``
         ``[{"section": "condenser"|"reboiler", "type": ..., "component": ..., "value": ...}]``;
         the types are the keys of :data:`SPEC_NAMES`
@@ -353,6 +355,9 @@ class MeshColumnData(UnitModelBlockData):
         self.liquid = self.config.liquid_package.build_state_block(self.stages, defined_state=True)
         self.vapor = self.config.vapor_package.build_state_block(self.stages, defined_state=True)
         liq, vap = self.liquid, self.vapor
+        for j in self.stages:
+            self._leave_out_others(liq[j])
+            self._leave_out_others(vap[j])
         self.temperature = _reference(liq, "temperature", self.stages)
         self.flow_liquid = _reference(liq, "flow_mol", self.stages)
         self.flow_vapor = _reference(vap, "flow_mol", self.stages)
@@ -510,6 +515,12 @@ class MeshColumnData(UnitModelBlockData):
         self._build_specs(col, t, comps, N, cond, reb, x_out)
         self.load_profile()
 
+    def _leave_out_others(self, sb):
+        """Compounds of the package that the column does not have are not on its stages."""
+        for i in sb.mole_frac_comp:
+            if i not in self.column_components:
+                sb.mole_frac_comp[i].fix(FLOOR)
+
     def _fugacity(self, sb, i, stage=None):
         """Liquid fugacity including the K-value correction."""
         f = sb.fug_phase_comp["Liq", i]
@@ -594,6 +605,7 @@ class MeshColumnData(UnitModelBlockData):
         package = self.config.liquid_package if phase == "Liq" else self.config.vapor_package
         self.add_component(name, package.build_state_block([t], defined_state=True))
         sb = getattr(self, name)[t]
+        self._leave_out_others(sb)
         sb.flow_mol.fix(1.0)                   # only molar properties are used
         self.add_component(name + "_link", pyo.ConstraintList())
         link = getattr(self, name + "_link")
@@ -604,26 +616,34 @@ class MeshColumnData(UnitModelBlockData):
         self._links = getattr(self, "_links", []) + [(sb, T, P, z)]
         return sb
 
-    def _flash(self, name, t, z, P, comps, start, temperature=None, vapor_fraction=None, enthalpy=None):
-        """Two-phase flash with the column's equilibrium model: given T, or the vapour fraction, or h."""
+    def _flash(self, name, t, z, P, comps, start, temperature=None, vapor_fraction=None, enthalpy=None,
+               owner=None, packages=None):
+        """Two-phase flash with the column's equilibrium model: given T, or the vapour fraction, or h.
+
+        With ``packages`` (liquid, vapour) these are used instead, without a K-value correction.
+        """
+        owner = self if owner is None else owner
+        fugacity = self._fugacity if packages is None else (lambda sb, i: sb.fug_phase_comp["Liq", i])
+        packages = packages or (self.config.liquid_package, self.config.vapor_package)
         pair = {}
-        for phase, package in (("Liq", self.config.liquid_package), ("Vap", self.config.vapor_package)):
-            self.add_component(f"{name}_{phase.lower()}", package.build_state_block([t], defined_state=True))
-            pair[phase] = getattr(self, f"{name}_{phase.lower()}")[t]
+        for phase, package in zip(("Liq", "Vap"), packages):
+            owner.add_component(f"{name}_{phase.lower()}", package.build_state_block([t], defined_state=True))
+            pair[phase] = getattr(owner, f"{name}_{phase.lower()}")[t]
+            self._leave_out_others(pair[phase])
             pair[phase].flow_mol.fix(1.0)
         liq, vap = pair["Liq"], pair["Vap"]
         # Not bounded to 0...1: slightly outside, the equations still describe a barely subcooled or
         # superheated feed, and a bound would make the model infeasible there.
-        self.add_component(name + "_vapor_fraction", pyo.Var(initialize=0.5, bounds=(-1.0, 2.0)))
-        vf = getattr(self, name + "_vapor_fraction")
-        self.add_component(name + "_equations", pyo.ConstraintList())
-        eq = getattr(self, name + "_equations")
+        owner.add_component(name + "_vapor_fraction", pyo.Var(initialize=0.5, bounds=(-1.0, 2.0)))
+        vf = getattr(owner, name + "_vapor_fraction")
+        owner.add_component(name + "_equations", pyo.ConstraintList())
+        eq = getattr(owner, name + "_equations")
         eq.add(vap.temperature == liq.temperature)
         for sb in (liq, vap):
             eq.add(sb.pressure == P)
         for i in comps:
             eq.add(vf * vap.mole_frac_comp[i] + (1.0 - vf) * liq.mole_frac_comp[i] == z[i])
-            eq.add(vap.fug_phase_comp["Vap", i] / vap.pressure == self._fugacity(liq, i) / vap.pressure)
+            eq.add(vap.fug_phase_comp["Vap", i] / vap.pressure == fugacity(liq, i) / vap.pressure)
         eq.add(sum(vap.mole_frac_comp[i] for i in comps) == sum(liq.mole_frac_comp[i] for i in comps))
         if temperature is not None:
             eq.add(liq.temperature == temperature)
@@ -662,8 +682,8 @@ class MeshColumnData(UnitModelBlockData):
                 out = {i: out[i] + f_comp[past][i] for i in comps}
             for i in sb.mole_frac_comp:
                 if i not in out:
-                    # A component the column does not know is there only as the 1e-8 floor of the feed
-                    # composition. It leaves with the bottoms.
+                    # A component the column does not have is there only as the 1e-8 floor of the feed
+                    # composition, or little more. It leaves with the bottoms.
                     out[i] = sum(getattr(self, f + "_state")[t].flow_mol * getattr(self, f + "_state")[t].mole_frac_comp[i]
                                  for f in col["feeds"]) if name == "bottoms" else 0.0
             self.add_component(name + "_material_link", pyo.Constraint(
@@ -671,12 +691,28 @@ class MeshColumnData(UnitModelBlockData):
                 == out[i] / F0))
             self.add_component(name + "_pressure_link", pyo.Constraint(expr=sb.pressure == liq[j].pressure))
             mode = d.get("temperature", "stage")
-            if mode == "bubble":
-                rhs = sb.temperature_bubble[("Vap", "Liq")]
-            elif mode == "dew":
-                rhs = sb.temperature_dew[("Vap", "Liq")]
-            else:
-                rhs = liq[j].temperature
+            rhs = liq[j].temperature
+            if mode != "stage":
+                # The stage equations once more, with the package of the port. IDAES' temperature_bubble
+                # would bring the complementarity equations of a two-phase state along with it.
+                ref = (col.get("reference") or {}).get(name) or {}
+                stage_T = col["profile"]["temperature"][j - 1]
+                own = sum(sb.mole_frac_comp[i] for i in comps)
+                self.add_component(name + "_saturation", pyo.Block())
+                sat = getattr(self, name + "_saturation")
+                pair, _ = self._flash("state", t, {i: sb.mole_frac_comp[i] / own for i in comps}, sb.pressure, comps, {
+                    "temperature": ref.get("temperature", stage_T), "pressure": col["pressure"][j - 1],
+                    "vapor_fraction": 0.0 if mode == "bubble" else 1.0,
+                    "x": col["profile"]["x"][j - 1], "y": col["profile"]["y"][j - 1]},
+                    vapor_fraction=0.0 if mode == "bubble" else 1.0, owner=sat,
+                    packages=(packages[name + "_liquid"], packages[name + "_vapor"]))
+                rhs = pair["Liq"].temperature
+                # what initialize() falls back to: the stored distance to the stage temperature
+                self.add_component(name + "_temperature_offset", pyo.Param(
+                    initialize=ref.get("temperature", stage_T) - stage_T, mutable=True, units=pyunits.K))
+                self.add_component(name + "_offset_link", pyo.Constraint(
+                    expr=sb.temperature == liq[j].temperature + getattr(self, name + "_temperature_offset")))
+                getattr(self, name + "_offset_link").deactivate()
             self.add_component(name + "_temperature_link", pyo.Constraint(expr=sb.temperature == rhs))
             self._products[name] = (sb, out, j)
 
@@ -854,7 +890,8 @@ class MeshColumnData(UnitModelBlockData):
         try:
             self._copy_inlet_states()
             outlets = [getattr(self, n + s) for n in col["products"]
-                       for s in ("_state", "_material_link", "_pressure_link", "_temperature_link")]
+                       for s in ("_state", "_material_link", "_pressure_link", "_temperature_link", "_saturation")
+                       if hasattr(self, n + s)]
             for c in outlets:
                 c.deactivate()
             try:
@@ -928,17 +965,54 @@ class MeshColumnData(UnitModelBlockData):
                                            else 1.0 / len(total))
         sb.pressure.set_value(pyo.value(self.liquid[j].pressure))
         sb.temperature.set_value(pyo.value(self.liquid[j].temperature))
+        if mode in ("bubble", "dew"):
+            self._initialize_saturation(name, sb, j, mode)
         snapshot = rt._snapshot(sb)
         states = sb.parent_component()
         try:
             # released separately, because IDAES forgets outlvl when initialize() releases the state
             states.release_state(states.initialize(outlvl=logging.CRITICAL, hold_state=True), outlvl=logging.CRITICAL)
-            if mode in ("bubble", "dew"):
-                point = sb.temperature_bubble if mode == "bubble" else sb.temperature_dew
-                sb.temperature.set_value(pyo.value(point[("Vap", "Liq")]))
         except Exception as err:               # the unit solve that follows may still succeed
             rt._restore(snapshot)
             _log.debug("product %s of %s not initialised: %s", name, self.name, str(err)[:120])
+
+    def _initialize_saturation(self, name, sb, j, mode):
+        """Solve for the bubble or dew temperature of a product at its new composition."""
+        sat = getattr(self, name + "_saturation")
+        liq, vap = (getattr(sat, "state_" + p)[self.flowsheet().time.first()] for p in ("liq", "vap"))
+        comps = list(self.column_components)
+        fixed, own, other = (liq, vap, self.vapor) if mode == "bubble" else (vap, liq, self.liquid)
+        guess = {i: max(pyo.value(other[j].mole_frac_comp[i]), FLOOR) for i in comps}
+        total = sum(pyo.value(sb.mole_frac_comp[i]) for i in comps)
+        for state, phase, frac in ((fixed, "Liq" if mode == "bubble" else "Vap",
+                                    {i: pyo.value(sb.mole_frac_comp[i]) / total for i in comps}),
+                                   (own, "Vap" if mode == "bubble" else "Liq", guess)):
+            state.pressure.set_value(pyo.value(sb.pressure))
+            for i, v in frac.items():
+                state.mole_frac_comp[i].set_value(v)
+                state.mole_frac_phase_comp[phase, i].set_value(v)
+        given = [sb.pressure, *sb.mole_frac_comp.values()]
+        free = [v for v in given if not v.fixed]
+        for v in free:
+            v.fix()
+        try:
+            ok = rt._quiet_solve(sat) or rt._quiet_solve(sat, {})
+        finally:
+            for v in free:
+                v.unfix()
+        expected = pyo.value(self.liquid[j].temperature + getattr(self, name + "_temperature_offset"))
+        found = pyo.value(liq.temperature)
+        if ok and abs(found - expected) <= rt.FEED_VF_MAX_SHIFT_K:
+            sb.temperature.set_value(found)
+            return
+        # as with two-phase feeds: the two models disagree about more than a saturation temperature
+        sat.deactivate()
+        getattr(self, name + "_temperature_link").deactivate()
+        getattr(self, name + "_offset_link").activate()
+        sb.temperature.set_value(expected)
+        _log.warning("%s: the %s point of %s in the package of its stream %s; it leaves at the stage temperature plus "
+                     "the difference stored in the file", self.name, mode, name,
+                     f"is {found:.2f} K instead of {expected:.2f} K" if ok else "was not found")
 
     # -- comparison and fallback -----------------------------------------------
     def profile_deviation(self) -> dict:

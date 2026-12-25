@@ -31,6 +31,7 @@ _DUTY = {"": 1e3, "kW": 1e3, "W": 1.0, "MW": 1e6, "kJ/h": 1 / 3.6, "kcal/h": 418
 K_CLOSE = 1e-3            # as good as the digits of a stored profile: nothing to calibrate
 MAX_X_ERROR = 0.01        # median error in mole fraction beyond which the model does not describe the stored column
 K_TRACE = 0.1             # a trace compound off by more than this is calibrated as well
+MAX_IMBALANCE = 0.01      # of the balances of a stage in the stored profile
 NEGLIGIBLE = 1e-8         # mole fraction below which a compound is left out of the stages
 _SIGNIFICANT = 1e-3       # mole fraction from which a component counts in that measure
 PHASE_TOL = 1e-4          # as in codegen: a feed with less of the other phase is single-phase
@@ -518,6 +519,44 @@ def _k_deviation(ln_k, c: _Column) -> Tuple[float, float, float]:
     return (float(np.median(worst)), float(np.max(worst)), float(np.median(moved))) if worst else (0.0, 0.0, 0.0)
 
 
+def _closure(c: _Column, h_v=None, h_l=None) -> Tuple[float, float]:
+    """How well the stored profile solves the balances: (component flows, enthalpies), worst stage.
+
+    Component flows relative to the feed; enthalpies relative to the heat of vaporisation of the
+    largest vapour flow, and only if ``h_v`` and ``h_l`` are given. Stages next to a feed are left out,
+    because the profile does not tell where the phases of a feed went.
+    """
+    N = c.n
+    fed = {f["stage"] + d for f in c.feeds for d in (-1, 0, 1)}
+    U, W = np.zeros(N), np.zeros(N)
+    for d in c.draws.values():
+        (W if d["phase"] == "Vap" else U)[d["stage"] - 1] += d["flow"]
+    U[0] += c.distillate
+    V, L = np.array(c.vapor), np.array(c.liquid)
+    x_out = c.x.copy()
+    if c.reboiler == "total_vapor":
+        x_out[-1] = c.y[-1]
+    feed = max(sum(f["stream"].flow_mol for f in c.feeds), 1e-30)
+    mass = heat = 0.0
+    for j in range(N):
+        if j + 1 in fed:
+            continue
+        net = -(V[j] + W[j]) * c.y[j] - (L[j] + U[j]) * x_out[j]
+        q = 0.0
+        if h_v is not None:
+            q = -(V[j] + W[j]) * h_v[j] - (L[j] + U[j]) * h_l[j]
+        if j + 1 < N:
+            net = net + V[j + 1] * c.y[j + 1]
+            q += V[j + 1] * h_v[j + 1] if h_v is not None else 0.0
+        if j > 0:
+            net = net + L[j - 1] * x_out[j - 1]
+            q += L[j - 1] * h_l[j - 1] if h_v is not None else 0.0
+        mass = max(mass, float(np.abs(net).max()) / feed)
+        if h_v is not None and not (j == 0 and c.condenser != "none" or j == N - 1 and c.reboiler != "none"):
+            heat = max(heat, abs(q) / (max(V.max(), 1e-30) * 3.0e4))
+    return mass, heat
+
+
 def _trace_deviation(ln_k, c: _Column) -> Dict[str, float]:
     """Median |d ln K| of every compound over the stages where a K-value is stored."""
     out = {}
@@ -736,11 +775,12 @@ def _plan(ctx, u: Unit, UnitPlan):
     raw = _k_deviation(ref["ln_k"], c)
     correction, Tm, fit = None, None, raw
     if raw[0] > K_CLOSE or raw[1] > 10 * K_CLOSE:
-        if own or raw[0] > 10 * K_CLOSE:
-            correction, Tm = _calibrate(ref["ln_k"], c)
-            fit = _k_deviation(_corrected(ref["ln_k"], c, correction, Tm), c)
-            if fit[0] >= raw[0]:
-                correction, Tm, fit = None, None, raw
+        # Half a percent in K moves an azeotropic column by several percent in composition, so DWSIM's
+        # own packages are calibrated as well when the converted package misses their digits.
+        correction, Tm = _calibrate(ref["ln_k"], c)
+        fit = _k_deviation(_corrected(ref["ln_k"], c, correction, Tm), c)
+        if fit[0] >= raw[0]:
+            correction, Tm, fit = None, None, raw
     traces = []
     if correction is None:
         # A gas dissolved in traces does not show in that measure, but with a vapour pressure
@@ -763,7 +803,14 @@ def _plan(ctx, u: Unit, UnitPlan):
     if (correction is None or traces) and raw[0] > K_CLOSE:
         c.notes.append(f"the {model} model differs from the stored stage K-values by a median |d ln K| of {raw[0]:.2g}")
 
-    start = _duties(c, ref) if c.energy == "enthalpy" else {}
+    enthalpy = c.energy == "enthalpy"
+    mass, heat = _closure(c, *((ref["h_vapor"], ref["h_liquid"]) if enthalpy else ()))
+    if mass > MAX_IMBALANCE:
+        raise ColumnError(f"its stored stage profile is not a steady state: a stage loses or gains {mass:.2g} of the feed")
+    if heat > MAX_IMBALANCE:
+        c.notes.append(f"the stored profile misses the enthalpy balances of the {model} model by up to {heat:.1%} of the "
+                       "internal heat flow, so internal flows and duties will deviate")
+    start = _duties(c, ref) if enthalpy else {}
     _check_specs(c, fs, start)
 
     # --- plan -----------------------------------------------------------------------------------
@@ -785,8 +832,22 @@ def _plan(ctx, u: Unit, UnitPlan):
     reference = {}
     for d in c.products:
         s, name, mode = d["stream"], d["port"], d.get("temperature", "stage")
-        packages[name] = ctx.props([s], force_vle=mode != "stage",
-                                   package_id=s.package_id if s.package_id in ctx.pkg_key_of else u.package_id)
+        pid = s.package_id if s.package_id in ctx.pkg_key_of else u.package_id
+        key, phase = ctx.pkg_key_for(pid), {"bubble": "Liq", "dew": "Vap"}.get(mode, d["phase"])
+        if own and mode == "stage" and 0.02 < s.vapor_fraction < 0.98:
+            # DWSIM keeps the stage temperature, at which its own package finds two phases
+            packages[name] = ctx.props([s], force_vle=True, package_id=pid)
+        else:
+            # What leaves a stage is saturated: exactly on the phase boundary, where a two-phase state
+            # given by T and P is undetermined for a nearly pure product. So it gets one phase only.
+            ctx.phase_sets.add((key, phase))
+            packages[name] = ctx._props_attr(key, phase)
+            if s.flow_mol > 0 and abs(s.vapor_fraction - (phase == "Vap")) > 0.02:
+                ctx.note(f"column '{u.tag}': DWSIM's flash finds a vapour fraction of {s.vapor_fraction:.3g} in its product "
+                         f"'{s.tag}'; the model delivers it as saturated {'vapour' if phase == 'Vap' else 'liquid'}")
+        if mode != "stage":
+            ctx.phase_sets.update({(key, "Liq"), (key, "Vap")})
+            packages[f"{name}_liquid"], packages[f"{name}_vapor"] = (ctx._props_attr(key, q) for q in ("Liq", "Vap"))
         column["products"][name] = {"stage": d["stage"], "phase": d["phase"], "temperature": mode}
         p.out_ports[d["connector"]] = f"{u.key}.{name}"
         reference[name] = {"flow_mol": s.flow_mol, "temperature": s.temperature, "pressure": s.pressure,
@@ -850,7 +911,7 @@ def _plan(ctx, u: Unit, UnitPlan):
         ctx.note(f"column '{u.tag}' has constant molar overflow in ChemSep, so it has no condenser and reboiler duties")
     if any(d.get("temperature", "stage") != "stage" for d in c.products):
         ctx.note(f"column '{u.tag}': DWSIM flashes its products again with the flowsheet's property package; they leave "
-                 "at the bubble or dew point of that package, not at the stage temperature")
+                 "as saturated liquid or vapour at the temperature of that package, not at the stage temperature")
     return p
 
 
