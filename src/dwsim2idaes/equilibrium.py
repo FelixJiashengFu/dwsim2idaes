@@ -138,17 +138,30 @@ class _CubicFugacity(_BlockFugacity):
             self._a_at[T] = np.sqrt(np.outer(a, a)) * (1.0 - self.kij)
         return self._a_at[T]
 
-    def ln_phi(self, T, phase, x):
+    def _root(self, T, phase, x):
+        """``(A, B, Z, a_ij @ x)`` of a phase."""
         RT, u, w = self.R * T, self.u, self.w
         ax = self._aij(T) @ x
-        am, bm = x @ ax, x @ self.b
-        A, B = am * self.P / RT**2, bm * self.P / RT
+        A, B = (x @ ax) * self.P / RT**2, (x @ self.b) * self.P / RT
         roots = np.roots([1.0, -(1.0 + B - u * B), A + w * B**2 - u * B - u * B**2,
                           -(A * B + w * B**2 + w * B**3)])
         real = [r.real for r in roots if abs(r.imag) < 1e-9 and r.real > B]
         if not real:
             raise ArithmeticError("no compressibility root above the covolume")
-        Z = min(real) if phase == "Liq" else max(real)
+        return A, B, min(real) if phase == "Liq" else max(real), ax
+
+    def is_liquid_like(self, T, x) -> bool:
+        """For a fluid with one compressibility root: whether IDAES takes it for a liquid.
+
+        Its complementarity form decides by the curvature of the cubic at the root.
+        """
+        _, B, Z, _ = self._root(T, "Liq", x)
+        return 3.0 * Z < 1.0 + B - self.u * B
+
+    def ln_phi(self, T, phase, x):
+        u, w = self.u, self.w
+        A, B, Z, ax = self._root(T, phase, x)
+        am, bm = x @ ax, x @ self.b
         s = math.sqrt(u * u - 4.0 * w)
         ln = math.log((2.0 * Z + B * (u + s)) / (2.0 * Z + B * (u - s)))
         return self.b / bm * (Z - 1.0) - math.log(Z - B) + A / (B * s) * (self.b / bm - 2.0 * ax / am) * ln
@@ -411,6 +424,10 @@ def seed_from_flash(sb, ln_k: Optional[np.ndarray] = None) -> bool:
         ends = {}
         with _untouched(sb):
             found = flash(model, T, z, ln_k)
+            if found.phase == "fluid":
+                # one root: whichever phase the VLE formulation accepts it for
+                liquid = model.is_liquid_like(T, z)
+                found = Flash("Liq" if liquid else "Vap", 0.0 if liquid else 1.0)
             smooth = sb.component("_t1_" + "_".join(model.pair)) is not None
             for kind, phase in (("bubble", "Liq"), ("dew", "Vap")):
                 # A block has the variable if a specification asks for it. Without a start,
@@ -430,8 +447,6 @@ def seed_from_flash(sb, ln_k: Optional[np.ndarray] = None) -> bool:
     # phase, at the bubble or dew point
     vf, x, y, t_eq = found.vapor_fraction, found.x, found.y, T
     if found.phase != "two":
-        if not math.isfinite(vf):
-            vf = 1.0
         x = y = z
         if vf == 0.0 and "bubble" in ends:
             t_eq, y = ends["bubble"]
