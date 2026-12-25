@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import __version__
+from . import __version__, purefluid
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
 
@@ -107,6 +107,7 @@ class _Ctx:
         self.key_of = key_of or {n: c.key for n, c in fs.compounds.items()}
         # set of (pkg_key, phase_mode) tuples needed in build_model()
         self.phase_sets: set = set()
+        self.pure = purefluid.PurePlan()
         self.reactions: Dict[str, dict] = {}
         flows = [s.flow_mol for s in fs.streams.values() if math.isfinite(s.flow_mol)]
         self.fmax = max(flows + [1e-30])
@@ -153,6 +154,10 @@ class _Ctx:
                     package_id = s.package_id
                     break
         pkg_key = self.pkg_key_for(package_id)
+        pkg = self.fs.packages.get(package_id) or next(iter(self.fs.packages.values()), None)
+        pure = purefluid.package_for(self, ss, pkg_key, pkg.kind if pkg else "", saturated=force_vle)
+        if pure:
+            return pure
         labels = {self.label(s) for s in ss} - {""}
         if force_vle or self.phase_mode == "vle" or "2" in labels or not labels:
             mode = "VLE"
@@ -257,13 +262,8 @@ def _heater(ctx: _Ctx, u: Unit, cooler: bool = False) -> UnitPlan:
                  f"{out.vapor_fraction:.4g}; the outlet temperature is fixed at the DWSIM result instead")
     elif mode == "OutletVaporFraction":
         vf = ctx.f(u, "OutletVaporFraction", out.vapor_fraction)
-        pure = sum(1 for x in out.z.values() if x > 1e-12) == 1
         sp.append(f"rt.fix_outlet_vapor_fraction(u, {_num(vf)})")
-        if pure:
-            ctx.note(f"'{u.tag}' brings a pure fluid to saturation (vapour fraction {vf:g}); in the "
-                     "(F, T, P, x) state variables the phase split of a saturated pure fluid is not "
-                     "determined, so this unit's duty and downstream phase fractions may differ from DWSIM")
-        elif vf <= 0.0 or vf >= 1.0:
+        if vf <= 0.0 or vf >= 1.0:
             ctx.note(f"'{u.tag}' specifies a saturated outlet (vapour fraction {vf:g}); the converted "
                      f"model sets the outlet temperature to the {'dew' if vf >= 1 else 'bubble'} point")
     else:
@@ -970,8 +970,7 @@ def _blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
     if u.kind == "Pump" and ins and ctx.label(ins[0]) in ("V", "2"):
         return ("its inlet contains vapour; DWSIM then applies the incompressible-liquid formula "
                 "to a gas, which the IDAES Pump does not reproduce")
-    present = {n for s in ins + outs if ctx.label(s) for n, x in s.z.items() if x > 1e-12}
-    if len(present) == 1 and ("2" in labels or {"V", "L"} <= labels):
+    if u.kind not in purefluid.SUPPORTED_KINDS and purefluid.changes_phase(ctx, ins + outs):
         return ("a pure fluid changes phase across it; temperature and pressure do not fix the phase "
                 "split of a pure fluid in the IDAES vapour-liquid formulation")
     if u.kind in ("Compressor", "Expander") and ins and outs:
@@ -1137,16 +1136,6 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     if not present:
         raise ConversionError(["no compound has a non-zero mole fraction in any stream"])
 
-    tmp_ctx = _Ctx(fs, phases)
-    if len(present) == 1:
-        boiling = [s.tag for s in active_streams.values() if tmp_ctx.label(s) == "2"]
-        if boiling:
-            raise ConversionError([
-                "single-compound flowsheet with two-phase streams (" + ", ".join(boiling[:4])
-                + ("..." if len(boiling) > 4 else "") + "): temperature and pressure cannot define the "
-                "state of a boiling pure fluid, and the enthalpy-based state definition this needs is "
-                "not implemented yet"])
-
     # Compare actual translated data, not just the EOS family. Two PR
     # packages may legitimately carry different binary parameters.
     specs: Dict[str, dict] = {}
@@ -1198,6 +1187,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     for uid, u in list(converted.items()):
         try:
             plans[uid] = HANDLERS[u.kind](ctx, u)
+            purefluid.adapt_unit(ctx, u, plans[uid], thermo_packages)
         except ConversionError as e:
             if not cut_unsupported:
                 problems.extend(e.problems)
@@ -1251,6 +1241,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
             if sp is not None:
                 stream_ports.setdefault(s.id, []).insert(0, sp)
 
+    purefluid.connect(ctx, plans.values(), arcs, feeds)
     closures = _close_loops(ctx, converted, plans, arcs, feeds)
     controller_lines = _translate_controllers(ctx, ignored, plans, stream_ports) if translate_controllers else []
 
@@ -1428,6 +1419,8 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("from dwsim2idaes.thermo import build_property_config, build_reaction_config")
     else:
         a("from dwsim2idaes.thermo import build_property_config")
+    if ctx.pure:
+        a("from dwsim2idaes import purefluid as pf")
     a("")
     if multi_pkg:
         a("# Property packages read from the DWSIM file (multi-package flowsheet).")
@@ -1449,6 +1442,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a("# Duties and powers reported by DWSIM (W), for validation.")
     a(_literal("DUTIES", duties))
     a("")
+    L.extend(purefluid.emit_states(ctx))
     a(_literal("UNITS", [n for p in plans for n in p.init]))
     a("")
     a("")
@@ -1456,7 +1450,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a('    """Build the flowsheet: property package(s), unit models and connections."""')
     a(f"    m = pyo.ConcreteModel(name={fs.name!r})")
     a("    m.fs = FlowsheetBlock(dynamic=False)")
-    sets = ctx.phase_sets or {(ctx.default_pkg_key, "VLE")}
+    sets = ctx.phase_sets or (set() if ctx.pure else {(ctx.default_pkg_key, "VLE")})
     order_mode = {"VLE": 0, "Vap": 1, "Liq": 2}
     for pkg_key, mode in sorted(sets, key=lambda x: (x[0], order_mode[x[1]])):
         attr = ctx._props_attr(pkg_key, mode)
@@ -1469,12 +1463,14 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         else:
             a("    # liquid-only variant for units where DWSIM found no vapour")
             a(f'    {attr} = GenericParameterBlock(**build_property_config({spec_expr}, phases="Liq"))')
+    L.extend(purefluid.emit_packages(ctx, multi_pkg))
     a("")
     for p in plans:
         a(f"    # {p.kind} {p.tag!r}")
         for line in p.build:
             a("    " + line)
     a("")
+    L.extend(purefluid.emit_regimes(ctx, list(key_of.values())))
     a("    # connections (one Arc per DWSIM material stream; recycle blocks vanish)")
     for p in plans:
         for name, src, dst in p.internal_arcs:
@@ -1482,6 +1478,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     for name, src, dst, tag in arcs:
         a(f"    m.fs.{name} = Arc(source=m.fs.{src}, destination=m.fs.{dst})  # {tag!r}")
     a('    pyo.TransformationFactory("network.expand_arcs").apply_to(m)')
+    L.extend(purefluid.emit_links(ctx))
     a("    return m")
     a("")
     a("")
@@ -1489,7 +1486,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a('    """Fix the same degrees of freedom that are specified in DWSIM."""')
     a("    # feed streams")
     for dst, s in feeds:
-        a(f"    rt.fix_feed(m.fs.{dst},  # {s.tag!r}")
+        a(f"    {'pf' if ctx.pure.has_port(dst) else 'rt'}.fix_feed(m.fs.{dst},  # {s.tag!r}")
         a(f"                flow_mol={_num(s.flow_mol)}, temperature={_num(s.temperature)}, "
           f"pressure={_num(s.pressure)},")
         x = {key_of[n]: float(f"{v:.12g}") for n, v in s.z.items() if n in key_of}

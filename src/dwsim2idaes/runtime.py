@@ -22,6 +22,8 @@ from idaes.core.util.initialization import solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
+from . import purefluid
+
 _log = logging.getLogger("dwsim2idaes")
 
 MIN_MOLE_FRAC = 1e-8
@@ -629,6 +631,12 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
         for name in units:
             unit = get(m, name)
             snapshot = _snapshot(unit)
+            if purefluid.is_pure_unit(unit):
+                if not purefluid.initialize_unit(unit, outlvl):
+                    _restore(snapshot)
+                    failed.append(name)
+                    _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
+                continue
             try:
                 unit.initialize(outlvl=outlvl)
                 continue
@@ -790,6 +798,7 @@ def _solve_ladder(m, tee, solver, options, smoothing):
             if eps is None and smoothing is not None:
                 _log.warning("converged only with the default VLE smoothing of IDAES; phase "
                              "fractions close to a phase boundary are approximate")
+            purefluid.warn_left_regimes(m)
             break
     return results
 
