@@ -114,6 +114,7 @@ class Stream:
     z: Dict[str, float] = field(default_factory=dict)
     vapor: PhaseState = field(default_factory=PhaseState)
     liquid: PhaseState = field(default_factory=PhaseState)
+    liquid_density: float = float("nan")        # kg/m3, of the liquid phase (DWSIM's correlations)
     liquid2_fraction: float = 0.0               # second liquid phase, if any
     solid_fraction: float = 0.0
     spec_type: str = "Temperature_and_Pressure"
