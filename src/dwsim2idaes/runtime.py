@@ -18,7 +18,8 @@ from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core.base.property_base import StateBlock
 from idaes.core.solvers import get_solver
-from idaes.core.util.initialization import propagate_state, solve_indexed_blocks
+from idaes.core.util.exceptions import InitializationError
+from idaes.core.util.initialization import fix_state_vars, propagate_state, solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
@@ -49,6 +50,9 @@ FEED_VF_MAX_SHIFT_K = 2.0
 # starting point is the converged DWSIM solution, where phase flows sit exactly
 # on their bounds (a vanished phase). These settings keep IPOPT near that point.
 WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}
+# A later attempt for a whole flowsheet: a little further inside the bounds. A variable that
+# starts on its bound can stop the first steps of all others, where units still disagree.
+WARM_START_INSIDE = dict(WARM_START, bound_push=1e-6, bound_frac=1e-6)
 
 
 # ---------------------------------------------------------------------------
@@ -563,29 +567,31 @@ def _seed_unit_variables(unit) -> None:
     without that routine they hold placeholders, or nothing, which the solver reads as 0:
     the equations then start with residuals of 1e7 although every state is right.
     """
-    of_states = {id(v) for sb in unit.component_objects(pyo.Block, descend_into=True) if isinstance(sb, StateBlock)
-                 for v in _data_objects(sb, pyo.Var)}
-    placeholders = [(v, v.value) for v in unit.component_data_objects(pyo.Var, descend_into=True)
-                    if not v.fixed and id(v) not in of_states]
-    for v, _ in placeholders:
+    states = [sb for sb in unit.component_objects(pyo.Block, descend_into=True) if isinstance(sb, StateBlock)]
+    of_states = {id(c) for sb in states for ctype in (pyo.Var, pyo.Constraint) for c in _data_objects(sb, ctype)}
+    placeholders = {id(v): (v, v.value) for v in unit.component_data_objects(pyo.Var, descend_into=True)
+                    if not v.fixed and id(v) not in of_states}
+    for v, _ in placeholders.values():
         v.set_value(None)
-    cons = list(unit.component_data_objects(pyo.Constraint, active=True, descend_into=True))
+    # the equations of the states are left out: reading their variables takes seconds
+    waiting = [(con, [v for v in identify_variables(con.body, include_fixed=False) if id(v) in placeholders])
+               for con in unit.component_data_objects(pyo.Constraint, active=True, descend_into=True)
+               if id(con) not in of_states]
     progress = True
     while progress:
-        progress, waiting = False, []
-        for con in cons:
-            unset = [v for v in identify_variables(con.body, include_fixed=False) if v.value is None]
-            if len(unset) == 1:
+        progress, cons, waiting = False, waiting, []
+        for con, variables in cons:
+            unset = [v for v in variables if v.value is None]
+            if len(unset) > 1:
+                waiting.append((con, variables))
+            elif unset:
                 try:
                     calculate_variable_from_constraint(unset[0], con)
                     progress = True
                 except Exception as err:
                     unset[0].set_value(None)
                     _log.debug("could not seed %s: %s", unset[0].name, str(err)[:80])
-            elif unset:
-                waiting.append(con)
-        cons = waiting
-    for v, value in placeholders:
+    for v, value in placeholders.values():
         if v.value is None:
             v.set_value(value, skip_validation=True)
 
@@ -621,6 +627,28 @@ def _init_state_block(sb, outlvl) -> None:
     except Exception:
         _restore(snapshot)
         sb.initialize(outlvl=outlvl, optarg=dict(WARM_START))
+
+
+def hold_state(states):
+    """Solve a feed state block at its present state and keep that state fixed.
+
+    Uses the routine of IDAES and, where that fails, a flash as the starting point.
+    Returns the flags for ``states.release_state``.
+    """
+    snapshot = _snapshot(states)
+    try:
+        return states.initialize(outlvl=logging.CRITICAL, hold_state=True)
+    except Exception as err:
+        _restore(snapshot)
+        _log.debug("%s not initialised by IDAES: %s", states.name, str(err)[:120])
+    flags = fix_state_vars(states, {})
+    for sb in states.values():
+        if seed_from_flash(sb):
+            drop_excluded_root_conditions(sb)
+    if not _quiet_solve(states):
+        _restore(snapshot)
+        raise InitializationError(f"{states.name}: neither the routine of IDAES nor a flash solves this state")
+    return flags
 
 
 def _square_unit_solve(unit) -> bool:
@@ -862,6 +890,82 @@ def _initialize_unit(unit, outlvl) -> bool:
     return False
 
 
+def _start_unit(unit, outlvl) -> bool:
+    """Initialise one unit of whatever kind at the values loaded into it."""
+    name = unit.local_name
+    if purefluid.is_pure_unit(unit):
+        snapshot = _snapshot(unit)
+        if purefluid.initialize_unit(unit, outlvl):
+            return True
+        _restore(snapshot)
+        _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
+        return False
+    if hasattr(unit, "hold_products"):
+        snapshot = _snapshot(unit)
+        try:
+            unit.initialize(outlvl=outlvl)
+            return True
+        except Exception as err:
+            _restore(snapshot)
+            # a column that does not solve on its own would only spoil the full solve
+            unit.hold_products()
+            for sb in vle_states(unit):
+                seed_from_flash(sb)
+            _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
+                         name, str(err)[:200])
+            return False
+    if _initialize_unit(unit, outlvl):
+        return True
+    _log.warning("could not initialise %s; continuing from a flash at the DWSIM values", name)
+    return False
+
+
+# Two ends of a connection further apart than this are brought together by _reconcile()
+RECONCILE_DT_K, RECONCILE_DF = 0.5, 1e-3
+RECONCILE_PASSES = 8
+
+
+def _reconcile(m) -> bool:
+    """Pass calculated outlet states on to the units after them, as a sequential simulator does.
+
+    Every unit starts at its own DWSIM inlet, so the values at both ends of a connection
+    agree as far as the results in the file agree with the model. They do not where DWSIM left
+    a recycle open (a stream saved at 389 K behind a column that delivers 319 K), or where
+    a unit is modelled differently. Newton's method may not bridge such a gap in all units
+    at once. Returns False if there is no such gap.
+    """
+    t = _t0(m)
+    arcs = list(m.fs.component_objects(Arc, descend_into=False))
+    moved = False
+    with fast_statistics(), _feed_vf_relaxed(m), _flash_temperatures_fixed(m):
+        for _ in range(RECONCILE_PASSES):
+            units = {}
+            for arc in arcs:
+                try:
+                    (T1, F1), (T2, F2) = ((pyo.value(p.temperature[t]), pyo.value(p.flow_mol[t]))
+                                          for p in (arc.source, arc.destination))
+                except (AttributeError, KeyError, ValueError):
+                    continue                # not a connection between two material states
+                if abs(T1 - T2) > RECONCILE_DT_K or abs(F1 - F2) > RECONCILE_DF * max(abs(F1), abs(F2)):
+                    propagate_state(arc)
+                    unit = arc.destination.parent_block()
+                    units[id(unit)] = unit
+            if not units:
+                break
+            moved = True
+            for unit in units.values():
+                before = _snapshot(unit)
+                if hasattr(unit, "hold_products"):
+                    try:                    # never give up a column here
+                        unit.initialize(outlvl=logging.CRITICAL)
+                    except Exception:
+                        _restore(before)
+                elif not (purefluid.initialize_unit(unit, logging.CRITICAL) if purefluid.is_pure_unit(unit)
+                          else _initialize_unit(unit, logging.CRITICAL)):
+                    _restore(before)
+    return moved
+
+
 def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WARNING) -> List[str]:
     """Initialise the flowsheet without sequential decomposition.
 
@@ -884,24 +988,9 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
             unit = get(m, name)
             for arc in internal.get(id(unit), ()):
                 propagate_state(arc)        # the part before it is already initialised
-            if purefluid.is_pure_unit(unit):
-                snapshot = _snapshot(unit)
-                if not purefluid.initialize_unit(unit, outlvl):
-                    _restore(snapshot)
-                    failed.append(name)
-                    _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
-                continue
+            if not _start_unit(unit, outlvl):
+                failed.append(name)
             if hasattr(unit, "hold_products"):
-                snapshot = _snapshot(unit)
-                try:
-                    unit.initialize(outlvl=outlvl)
-                except Exception as err:
-                    _restore(snapshot)
-                    # a column that does not solve on its own would only spoil the full solve
-                    unit.hold_products()
-                    failed.append(name)
-                    _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
-                                 name, str(err)[:200])
                 for arc in m.fs.component_objects(Arc, descend_into=False):
                     behind = arc.destination.parent_block()
                     if arc.source.parent_block() is unit and not hasattr(behind, "hold_products"):
@@ -909,10 +998,6 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
                         # with IDAES' smoothing of 0.01 K the next unit would still split it.
                         propagate_state(arc)
                         set_vle_smoothing(behind)
-                continue
-            if not _initialize_unit(unit, outlvl):
-                failed.append(name)
-                _log.warning("could not initialise %s; continuing from a flash at the DWSIM values", name)
     return failed
 
 
@@ -1016,10 +1101,17 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
 
     The VLE smoothing parameters are first scaled to ``smoothing`` times each
     stream's flow (see :func:`set_vle_smoothing`) and IPOPT is warm-started
-    (:data:`WARM_START`). If that does not converge, the starting point is
-    restored and IPOPT's cold-start defaults are tried, and finally IDAES'
-    default smoothing. ``results.dwsim2idaes_smoothing`` records the
-    smoothing that was used. Pass ``options`` to give IPOPT options yourself.
+    (:data:`WARM_START`). If that does not converge, the starting point is restored and
+
+    1. IDAES' default smoothing is tried. Where it is wider than the scaled one, the model
+       is solved again with the scaled one from that solution;
+    2. IPOPT starts further inside the bounds (:data:`WARM_START_INSIDE`);
+    3. outlet states are passed on to the units after them where the two ends of a
+       connection disagree (:func:`_reconcile`);
+    4. IPOPT's cold-start defaults are used.
+
+    ``results.dwsim2idaes_smoothing`` is ``None`` for a solution with the default
+    smoothing, otherwise ``smoothing``. Pass ``options`` to give IPOPT options yourself.
 
     If none of that converges and two-phase feeds are fixed by their vapour
     fraction, everything is tried once more with those feeds fixed at their
@@ -1076,7 +1168,7 @@ def _solve_with_feed_fallback(m, tee, solver, options, smoothing):
         return results
     start = _snapshot(m)
     try:
-        results = _solve_ladder(m, tee, solver, options, smoothing)
+        results = _solve_ladder(m, tee, solver, options, smoothing, quick=True)
         if _ok(results):
             results.dwsim2idaes_feed_spec = "vapor_fraction"
             return results
@@ -1092,18 +1184,13 @@ def _solve_with_feed_fallback(m, tee, solver, options, smoothing):
     return results
 
 
-def _solve_ladder(m, tee, solver, options, smoothing):
-    if options is not None:
-        attempts = [(options, smoothing)]
-    else:
-        attempts = [(WARM_START, smoothing), ({}, smoothing)]
-        if smoothing is not None:
-            attempts.append((WARM_START, None))
-    snapshot = _snapshot(m) if len(attempts) > 1 else None
-    results = None
-    for i, (opts, eps) in enumerate(attempts):
-        if i > 0:
-            _restore(snapshot)
+def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
+    """Try the solver settings described in :func:`solve` one after another.
+
+    ``quick`` leaves out the last ones, for a caller that has something better to try.
+    """
+    def attempt(opts, eps, last=False):
+        """Solve from the present values; None if the solver stopped without an answer."""
         if eps is None:
             _reset_vle_smoothing(m)
         else:
@@ -1111,27 +1198,72 @@ def _solve_ladder(m, tee, solver, options, smoothing):
         opt = get_solver(solver, options=dict(opts)) if solver else get_solver(options=dict(opts))
         pyomo_log = logging.getLogger("pyomo")
         level = pyomo_log.level
-        if i < len(attempts) - 1:
+        if not last:
             pyomo_log.setLevel(logging.CRITICAL)      # a failed first attempt is not news
         try:
             results = opt.solve(m, tee=tee, load_solutions=False)
         except Exception as err:
-            if i == len(attempts) - 1:
+            if last:
                 raise
-            _log.info("solve attempt %d raised %s; trying the next settings", i + 1, str(err)[:120])
-            continue
+            _log.info("a solve attempt raised %s; trying the next settings", str(err)[:120])
+            return None
         finally:
             pyomo_log.setLevel(level)
         if len(results.solution) > 0:
             m.solutions.load_from(results)
         results.dwsim2idaes_smoothing = eps
+        return results
+
+    if options is not None:
+        results = attempt(options, smoothing, last=True)
         if _ok(results):
-            if eps is None and smoothing is not None:
-                _log.warning("converged only with the default VLE smoothing of IDAES; phase "
-                             "fractions close to a phase boundary are approximate")
             purefluid.warn_left_regimes(m)
-            break
+        return results
+    start = _snapshot(m)
+    results = attempt(WARM_START, smoothing)
+    if _ok(results):
+        purefluid.warn_left_regimes(m)
+        return results
+    default, wider = None, False
+    if smoothing is not None:
+        # The smoothing IDAES declares is the same for every stream: wider than ours for a
+        # small one, narrower for a large one. Either can be the easier problem.
+        _restore(start)
+        default = attempt(WARM_START, None)
+        if _ok(default):
+            default_point = _snapshot(m)
+            wider = _default_is_wider(m, smoothing)
+            # its solution is close enough to start the narrower one from
+            results = attempt(WARM_START_INSIDE, smoothing) if wider else default
+    if not _ok(results):
+        _restore(start)
+        results = attempt(WARM_START_INSIDE, smoothing)
+    if not (_ok(results) or _ok(default) or quick):
+        _restore(start)
+        if _reconcile(m):
+            results = attempt(WARM_START, smoothing)
+        if not _ok(results):
+            _restore(start)
+            results = attempt({}, smoothing, last=True)
+    if not _ok(results) and _ok(default):
+        _restore(default_point)
+        results = default
+        _log.warning("converged only with the default VLE smoothing of IDAES; phase "
+                     "fractions close to a phase boundary are approximate")
+    if _ok(results):
+        purefluid.warn_left_regimes(m)
     return results
+
+
+def _default_is_wider(m, smoothing: float) -> bool:
+    """Whether the smoothing IDAES declares blurs any state more than :func:`set_vle_smoothing`."""
+    params = list(_smoothing_params(m))
+    default = [pyo.value(p) for p in params]
+    set_vle_smoothing(m, smoothing)
+    wider = any(d > pyo.value(p) for d, p in zip(default, params))
+    for d, p in zip(default, params):
+        p.set_value(d)
+    return wider
 
 
 def _reset_vle_smoothing(m):
