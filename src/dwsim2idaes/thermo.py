@@ -1008,6 +1008,8 @@ def _henry_entries(fs: Flowsheet, pkg: PropertyPackage, names: Iterable[str], t_
     found, notes = {}, []
     for n in names:
         c = fs.compounds[n]
+        if not c.tc > 0:
+            continue                            # thermo_spec reports it
         with_n = [s for s in streams if s.z.get(n, 0.0) > 1e-9]
         wet = [s for s in with_n if s.vapor_fraction < 1.0 - 1e-6]
         tr = [s.temperature / c.tc for s in (wet or with_n)]
@@ -1023,7 +1025,10 @@ def _henry_entries(fs: Flowsheet, pkg: PropertyPackage, names: Iterable[str], t_
 
         def ln_f(constants, T):
             if constants is None:
-                return value(corr.ln_psat_value(psat, T, c.tc, c.pc, c.omega))
+                try:
+                    return value(corr.ln_psat_value(psat, T, c.tc, c.pc, c.omega))
+                except (ValueError, ArithmeticError):       # negative or infinite above Tc
+                    return math.nan
             return corr.ln_henry_value({"hcp": constants[0], "c": constants[1]}, T)
 
         # y*P/x of the stored two-phase streams is Henry's constant itself

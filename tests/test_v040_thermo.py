@@ -619,6 +619,22 @@ def test_one_rule_for_all_compounds_of_a_file(tmp_path, compounds):
     assert _entry(spec, "Hydrogen")["hcp"] == 7.8e-6
 
 
+@pytest.mark.parametrize("eq, A, B", [("2", 1e6, -4e3), ("12", 1.0, 5.0)])     # negative; infinite
+def test_vapour_pressure_equation_that_fails_above_tc_does_not_stop_the_conversion(tmp_path, eq, A, B):
+    def edit(fs, pkg):
+        c = fs.compounds["Hydrogen"].psat
+        c.eq, c.A, c.B, c.C, c.D, c.E = eq, A, B, 0.0, 0.0, 0.0
+    spec, _ = _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94), edit)
+    assert _entry(spec, "Hydrogen")["hcp"] == 7.8e-6
+
+
+@pytest.mark.parametrize("name", ["Hydrogen", "Water"])
+def test_compound_without_critical_temperature_is_named(tmp_path, name):
+    with pytest.raises(th.ThermoError, match=f"'{name}' has no critical properties"):
+        _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94),
+              lambda fs, pkg: setattr(fs.compounds[name], "tc", 0.0))
+
+
 def test_subcritical_henry_constants_of_dwsim_8_4_0_are_reported(tmp_path):
     for version, told in (("8.4.0.0", True), ("8.4.3.0", True), ("8.4.5.0", False), ("8.3.5.0", False)):
         spec, _ = _spec(_flash_file(tmp_path / "f.dwxmz", {"Ethanol": 0.5, "Water": 0.5}, package="Raoult"),
@@ -711,6 +727,27 @@ def test_flash_with_a_dissolved_gas_solves(tmp_path):
     k = pyo.value(b.mole_frac_phase_comp["Vap", "Hydrogen"] / b.mole_frac_phase_comp["Liq", "Hydrogen"])
     assert k == pytest.approx(H / P, rel=1e-4)
     assert t_bub_ok(b)
+
+
+@pytest.mark.solve
+@need_ipopt
+@pytest.mark.parametrize("package", ["Raoult", "NRTL"])
+def test_flash_far_from_the_critical_temperature_of_a_crossing_compound(tmp_path, compounds, package):
+    """The dew point lies at 1.33 Tc of CO2.  The AMPL library cannot differentiate tanh(x) beyond x = 710,
+    which the smooth switch reached there: "can't evaluate tanh'"."""
+    compounds(**{"Carbon dioxide": _compound(*_CRITICAL["Carbon dioxide"])})
+    path = _with_gas(tmp_path / "c.dwxml", "Carbon dioxide", 330.0, 1e-3, 0.98, package=package, extra=(290.0,))
+    spec, _ = _spec(path)
+    assert _entry(spec, "Carbon_dioxide")["switch"] == {"Raoult": "tc", "NRTL": "blend"}[package]
+    T, P = 330.0, 1e6
+    m, b = _state(spec, T, P, {"Carbon_dioxide": 0.4, "Water": 0.6})
+    m.fs.s.initialize()
+    rt.set_vle_smoothing(m)
+    b.temperature.fix(T)
+    assert pyo.check_optimal_termination(get_solver().solve(m))
+    k = pyo.value(b.mole_frac_phase_comp["Vap", "Carbon_dioxide"] / b.mole_frac_phase_comp["Liq", "Carbon_dioxide"])
+    assert k == pytest.approx(_henry_pa(3.3e-4, 2400.0, T) / P, rel=2e-3)
+    assert pyo.value(b.temperature_dew["Vap", "Liq"]) > 1.3 * 304.21
 
 
 def t_bub_ok(b):

@@ -555,6 +555,12 @@ def always_henry(henry) -> bool:
     return bool(henry) and henry["switch"] is None
 
 
+def _smooth_step(a):
+    """``0.5*(1 + tanh(a))``.  The AMPL library behind IPOPT stops with "can't evaluate tanh'"
+    beyond ``|a| = 710``, so the argument saturates at 300, where tanh is 1 to the last digit."""
+    return 0.5 * (1.0 + tanh(300.0 * a / (a**2 + 9e4) ** 0.5))
+
+
 def henry_weight(henry: dict, T, tc: float):
     """Share of Henry's law in the liquid reference fugacity, 0 far below and 1 far above Tc.
 
@@ -566,10 +572,10 @@ def henry_weight(henry: dict, T, tc: float):
     and round the upper end by up to 4 %.
     """
     if henry["switch"] == "tc":
-        return 0.5 * (1.0 + tanh((T / tc - 1.0) / 0.001))
+        return _smooth_step((T / tc - 1.0) / 0.001)
     u = (T / tc - 0.98) / 0.04
     d = 0.005
-    ramp = 0.5 * (1.0 + tanh(u / (2.0 * d))) * (u**2 + d**2) ** 0.5
+    ramp = _smooth_step(u / (2.0 * d)) * (u**2 + d**2) ** 0.5
     return ramp / (1.0 + ramp**16) ** (1.0 / 16.0)
 
 
