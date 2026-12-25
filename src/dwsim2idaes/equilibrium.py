@@ -407,6 +407,16 @@ def saturation(model, T: float, z: np.ndarray, kind: str):
     return 0.5 * (lo + hi), w / w.sum()
 
 
+def _temperature_of_one_root(model, T: float, z: np.ndarray, direction: float) -> Optional[float]:
+    """The first temperature from ``T`` upwards (or downwards) where vapour and liquid of
+    composition ``z`` are the same fluid; None within a factor of 3."""
+    for step in range(56):
+        t = T * math.exp(0.02 * step * direction)
+        if np.abs(model.ln_phi(t, "Liq", z) - model.ln_phi(t, "Vap", z)).max() < 1e-9:
+            return t
+    return None
+
+
 # ---------------------------------------------------------------------------
 # starting values for a state block
 # ---------------------------------------------------------------------------
@@ -439,6 +449,12 @@ def seed_from_flash(sb, ln_k: Optional[np.ndarray] = None) -> bool:
                     except ArithmeticError:
                         if smooth:
                             raise           # T_bub and T_dew are variables there
+                        # No such point, e.g. for a gas above its critical temperature or a
+                        # liquid far above its critical pressure. The equations hold for two
+                        # equal phases instead, where the cubic has one root.
+                        same = _temperature_of_one_root(model, T, z, 1.0 if kind == "bubble" else -1.0)
+                        if same is not None:
+                            ends[kind] = same, z
     except Exception as err:                # a starting value is best effort
         _log.debug("no flash for %s: %s", sb.name, str(err)[:120])
         return False
