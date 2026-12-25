@@ -45,6 +45,8 @@ ENERGY_FLOOR = 5.0
 # a recycle block passes its stream on with DWSIM's convergence tolerance
 RECYCLE_TOL = 0.01
 NEGLIGIBLE_FLOW = 1e-9
+# a stream with a compound above this mole fraction is a pure fluid
+PURE = 1.0 - 1e-6
 
 EXIT_AGREES, EXIT_MODEL, EXIT_NOTHING, EXIT_FILE = 0, 1, 2, 3
 
@@ -188,8 +190,13 @@ class _Package:
             raise ValueError("no phase compositions")
         return vf * self.phase_enthalpy("Vap", y) + (1.0 - vf) * self.phase_enthalpy("Liq", x)
 
-    def equilibrium(self, s: Stream) -> dict:
-        """K-values at the stored phase compositions, and a flash at the stored T, P, z."""
+    def equilibrium(self, s: Stream, k_limit: float) -> dict:
+        """K-values at the stored phase compositions, and a flash at the stored T, P, z.
+
+        ``saturated`` replaces ``phase`` for a pure fluid whose K-value is within
+        ``k_limit`` of 1: its T and P do not fix the split. Vapour pressures that differ
+        by 1 % (0.3 K) would otherwise turn all of its vapour into liquid.
+        """
         import numpy as np
         from .equilibrium import compare_split, fugacity_model, k_value_gap
         z = self.composition(s.z)
@@ -200,7 +207,15 @@ class _Package:
         T, comps, vf = s.temperature, model.comps, s.vapor_fraction
         out: dict = {}
         x = y = None
-        if TWO_PHASE_VF < vf < 1.0 - TWO_PHASE_VF:
+        zs = np.array([max(z[j], 1e-60) for j in comps])
+        two_phase = TWO_PHASE_VF < vf < 1.0 - TWO_PHASE_VF
+        pure, ln_k = int(zs.argmax()), 0.0
+        if zs[pure] > PURE:
+            ln_k = float((model.ln_phi(T, "Liq", zs) - model.ln_phi(T, "Vap", zs))[pure])
+            if two_phase and ln_k != 0.0:       # 0: one compressibility root, no two phases
+                out["k_value"] = {"compound": comps[pure], "stored": 1.0,
+                                  "found": math.exp(min(ln_k, 700.0)), "deviation": ln_k}
+        elif two_phase:
             xd, yd = self.composition(s.liquid.x), self.composition(s.vapor.x)
             if xd is not None and yd is not None:
                 x, y = (np.array([d[j] for j in comps]) for d in (xd, yd))
@@ -208,8 +223,11 @@ class _Package:
                 if gap is not None:
                     out["k_value"] = gap
         try:
-            found, same = compare_split(model, T, np.array([max(z[j], 1e-60) for j in comps]), vf, x, y)
+            found, same = compare_split(model, T, zs, vf, x, y)
         except ArithmeticError:         # not converged, close to a critical point
+            return out
+        if not same and 0.0 < abs(ln_k) <= k_limit:
+            out["saturated"] = True
             return out
         if found.phase == "fluid":
             # one compressibility root: "vapour" and "liquid" are only names for it
@@ -329,6 +347,13 @@ def _molar_mass(fs: Flowsheet, s: Stream) -> float:
     return sum(v * fs.compounds[n].mw for n, v in s.z.items() if n in fs.compounds) / total / 1000.0
 
 
+def _mass_flow(fs: Flowsheet, s: Stream) -> float:
+    """kg/s, the basis of the stored enthalpies. The stored value comes first: molar flow
+    times molar mass differs from it where the mole fractions do not add up to 1 and
+    where DWSIM took another molar mass (CoolProp's incompressible fluids)."""
+    return s.flow_mass if s.flow_mass > 0.0 else s.flow_mol * _molar_mass(fs, s)
+
+
 def _stores_enthalpies(fs: Flowsheet) -> bool:
     """False for a file written by another program that left them at zero."""
     return any(math.isfinite(s.enth_mass) and s.enth_mass != 0.0 for s in fs.streams.values())
@@ -352,8 +377,12 @@ def _check_streams(fs: Flowsheet, packages: Dict[str, _Package], audit: Audit, f
             continue
         checks: Dict[str, dict] = {}
         try:
-            checks.update(package.equilibrium(s))
-            if "phase" not in checks:
+            checks.update(package.equilibrium(s, audit.limits["k_value"]))
+            if checks.pop("saturated", False):
+                audit.skipped.append({"what": f"phase split of stream {s.tag}",
+                                      "reason": "a pure fluid within the K-value limit of its boiling point, "
+                                                "where temperature and pressure do not fix the split"})
+            elif "phase" not in checks:
                 audit.skipped.append({"what": f"phase split of stream {s.tag}",
                                       "reason": "the flash did not converge (near a critical point?)"})
         except NotImplementedError:
@@ -549,14 +578,18 @@ def _check_units(fs: Flowsheet, packages: Dict[str, _Package], audit: Audit, fma
                 mixed.append(u.tag)
                 return
             feed = sum(s.flow_mol for s in a)
-            file_q = sum(s.enth_mass * s.flow_mol * _molar_mass(fs, s) for s in b) \
-                - sum(s.enth_mass * s.flow_mol * _molar_mass(fs, s) for s in a) + extra
+            m_in, m_out = (sum(_mass_flow(fs, s) for s in side) for side in (a, b))
+            file_q = sum(s.enth_mass * _mass_flow(fs, s) for s in b) \
+                - sum(s.enth_mass * _mass_flow(fs, s) for s in a) + extra
             if stored is not None and math.isfinite(stored) and math.isfinite(file_q):
                 limit = max(limits["balance"] * max(abs(stored), abs(extra)), ENERGY_FLOOR * feed)
+                if abs(m_out - m_in) <= REFERENCE_MASS_TOL * max(m_in, m_out):
+                    # a gap the mass balance accepts carries an enthalpy with an arbitrary zero
+                    limit += abs(m_out - m_in) * max(abs(s.enth_mass) for s in a + b)
                 audit.units.append(_row(u, what, stored, file_q, limit, "W", "file"))
             missing = float("nan")      # no enthalpy: outside the model, see audit.skipped
-            model_q = sum(s.flow_mol * enthalpy.get(s.id, missing) for s in b) \
-                - sum(s.flow_mol * enthalpy.get(s.id, missing) for s in a) + extra
+            model_q = sum(_mass_flow(fs, s) * enthalpy.get(s.id, missing) / _molar_mass(fs, s) for s in b) \
+                - sum(_mass_flow(fs, s) * enthalpy.get(s.id, missing) / _molar_mass(fs, s) for s in a) + extra
             if math.isfinite(file_q) and math.isfinite(model_q):
                 limit = max(limits["duty"] * abs(file_q), limits["enthalpy"] * feed)
                 audit.units.append(_row(u, what, file_q, model_q, limit, "W", "model"))

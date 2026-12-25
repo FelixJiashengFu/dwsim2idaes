@@ -551,3 +551,55 @@ def test_audit_lists_what_the_file_lacks(tmp_path):
     text = audit_flowsheet(fs).report()
     assert "1 of 1 pairs have no NRTL parameters and are treated as ideal: Ethanol/Water" in text
     assert "liquid density from the Rackett equation: Ethanol, Water" in text
+
+
+def test_audit_takes_the_stored_mass_flow(tmp_path, package):
+    """Stored enthalpies are per kg. DWSIM's mass flow is not always molar flow times molar
+    mass: CoolProp's incompressible fluids have another one, and mole fractions of a custom
+    unit need not add up to 1."""
+    fs = read_flowsheet(_file(tmp_path / "a.dwxml", package))
+    for s in fs.streams.values():
+        s.flow_mass *= 0.5
+    cooler = next(u for u in fs.units.values() if u.tag == "COOLER")
+    cooler.params["DeltaQ"] = 0.5 * float(cooler.params["DeltaQ"])
+    a = audit_flowsheet(fs)
+    assert a.exit_code == 0 and not a.findings, a.report()
+    for s in fs.streams.values():
+        s.flow_mass = float("nan")              # not stored: molar flow times molar mass
+    assert _found(audit_flowsheet(fs)) == {("file", "COOLER", "energy balance")}
+
+
+def test_audit_accepts_the_enthalpy_of_an_accepted_mass_gap(tmp_path, package):
+    """0.07 % too much liquid passes the mass balance. Its enthalpy, 9 J per mole of feed
+    from an arbitrary zero, is the same gap and no second contradiction."""
+    a = audit_file(_file(tmp_path / "g.dwxml", package, liquid=1.0011))
+    rows = {u["check"]: u for u in a.units if u["unit"] == "FLASH" and u["origin"] == "file"}
+    assert 5e-4 < abs(rows["mass balance"]["found"]) < 1e-3
+    assert abs(rows["energy balance"]["deviation"]) > audit_module.ENERGY_FLOOR * F2
+    assert not a.findings and a.exit_code == 0
+
+
+def _pure_propane(path, T, vf):
+    """A valve that lets propane down to 4.73 bar, where the converted model boils it at 273.10 K."""
+    z = {"Propane": 1.0}
+    return fixture.write(path, [
+        fixture.stream("MAT-in", "IN", 290.0, 1.5e6, 1.0, z, 0.0),
+        fixture.stream("MAT-out", "OUT", T, 4.73e5, 1.0, z, vf),
+    ], [fixture.unit("VALV-1", "V", "Valve", ["MAT-in"], ["MAT-out"], CalcMode="OutletPressure",
+                     OutletPressure=4.73e5)], compounds=("Propane",))
+
+
+@pytest.mark.parametrize("vf", [0.56, 1.0])
+def test_audit_of_a_boiling_pure_fluid(tmp_path, vf):
+    """0.35 K below the boiling point of the model, 1 % in vapour pressure: T and P do not say
+    how much of it is vapour, so a flash that finds none contradicts nothing."""
+    a = audit_file(_pure_propane(tmp_path / "p.dwxml", 272.753, vf))
+    out = next(s for s in a.streams if s["stream"] == "OUT")
+    assert a.exit_code == 0 and not a.findings and "phase" not in out["checks"]
+    assert any(s["what"] == "phase split of stream OUT" and "pure fluid" in s["reason"] for s in a.skipped)
+    if vf < 1.0:
+        assert out["checks"]["k_value"]["deviation"] == pytest.approx(-0.0094, abs=2e-4)
+    # 5 K are another vapour pressure (16 %), whatever the phase
+    a = audit_file(_pure_propane(tmp_path / "q.dwxml", 268.0, vf))
+    assert a.exit_code == 1 and ("model", "OUT", "phase") in _found(a)
+    assert vf == 1.0 or ("model", "OUT", "k_value") in _found(a)
