@@ -33,13 +33,15 @@ import numpy as np
 import pyomo.environ as pyo
 from pyomo.common.config import ConfigValue
 from pyomo.common.numeric_types import native_types
-from pyomo.core.expr.visitor import StreamBasedExpressionVisitor
+from pyomo.core.expr.calculus.derivatives import Modes, differentiate
+from pyomo.core.expr.visitor import StreamBasedExpressionVisitor, identify_variables
 from pyomo.environ import exp, log, units as pyunits
 from pyomo.network import Port  # noqa: F401  (re-exported for users of the ports)
 
 from idaes.core import UnitModelBlockData, declare_process_block_class
 from idaes.core.util.config import is_physical_parameter_block
 from idaes.core.util.exceptions import ConfigurationError, InitializationError
+from idaes.core.util.initialization import fix_state_vars
 from idaes.models.properties.modular_properties.eos.ideal import Ideal
 
 from . import correlations as corr
@@ -917,8 +919,7 @@ class MeshColumnData(UnitModelBlockData):
         col = self.config.column
         flags = {}
         for name in col["feeds"]:
-            states = getattr(self, name + "_state")
-            flags[name] = states.initialize(outlvl=logging.CRITICAL, hold_state=True)
+            flags[name] = _start_state(getattr(self, name + "_state"), hold_state=True)
         try:
             self._copy_inlet_states()
             outlets = [getattr(self, n + s) for n in col["products"]
@@ -993,14 +994,7 @@ class MeshColumnData(UnitModelBlockData):
         sb.temperature.set_value(pyo.value(self.liquid[j].temperature + getattr(self, name + "_temperature_offset")))
         if mode in ("bubble", "dew"):
             self._initialize_saturation(name, sb, j, mode)
-        snapshot = rt._snapshot(sb)
-        states = sb.parent_component()
-        try:
-            # released separately, because IDAES forgets outlvl when initialize() releases the state
-            states.release_state(states.initialize(outlvl=logging.CRITICAL, hold_state=True), outlvl=logging.CRITICAL)
-        except Exception as err:               # the unit solve that follows may still succeed
-            rt._restore(snapshot)
-            _log.debug("product %s of %s not initialised: %s", name, self.name, str(err)[:120])
+        _start_state(sb.parent_component())
 
     def _solve_saturation(self, name, sb, j, mode) -> Optional[float]:
         """Bubble or dew temperature of a product at its present composition, None without a solution."""
@@ -1067,7 +1061,8 @@ class MeshColumnData(UnitModelBlockData):
         """Take the column out of the equations and fix its products, as if it had been cut.
 
         ``reference`` maps product ports to ``{"flow_mol", "temperature", "pressure", "x"}``; the
-        default is ``column["reference"]``.
+        default is ``column["reference"]``. A product with two phases is fixed by its
+        ``"vapor_fraction"`` if that is given, like the two-phase feeds of a flowsheet.
         """
         reference = reference or self.config.column.get("reference") or {}
         t = self.flowsheet().time.first()
@@ -1094,9 +1089,21 @@ class MeshColumnData(UnitModelBlockData):
                     sb.temperature.unfix()
                 else:
                     sat.deactivate()
-            # a fixed composition already sums to one
-            if hasattr(sb, "sum_mole_frac_out"):
-                sb.sum_mole_frac_out.deactivate()
+        for name in [*self.config.column["feeds"], *self._products]:
+            states = getattr(self, name + "_state")
+            sb = states[t]
+            if name not in self._products and not sb.flow_mol.fixed:
+                sb.deactivate()                # the stream that arrives is calculated at its source
+            elif len(sb.phase_list) > 1:
+                _start_state(states)
+            if name in self._products and hasattr(sb, "sum_mole_frac_out"):
+                sb.sum_mole_frac_out.deactivate()      # a fixed composition already sums to one
+            if len(sb.phase_list) > 1:
+                split = reference[name].get("vapor_fraction") if name in self._products else None
+                if split is not None:
+                    rt.fix_feed(getattr(self, name), flow_mol=reference[name]["flow_mol"], vapor_fraction=split,
+                                temperature=reference[name]["temperature"], pressure=reference[name]["pressure"],
+                                mole_frac=reference[name]["x"])
         for name in ("condenser_duty", "reboiler_duty"):
             var = self.find_component(name)
             if var is not None:                # there is no result to report
@@ -1112,8 +1119,35 @@ class MeshColumnData(UnitModelBlockData):
         return {"vars": out}
 
 
+def _start_state(states, hold_state=False):
+    """Initialise the state block of a port at the values in it.
+
+    If the routine of IDAES fails, the state starts from an independent flash; the solution of the
+    column that follows does the rest. Returns the flags for ``release_state`` with ``hold_state``.
+    """
+    snapshot = rt._snapshot(states)
+    try:
+        flags = states.initialize(outlvl=logging.CRITICAL, hold_state=True)
+    except Exception as err:
+        rt._restore(snapshot)
+        _log.debug("%s not initialised by IDAES: %s", states.name, str(err)[:120])
+        for sb in states.values():
+            if len(sb.phase_list) > 1 and rt.seed_from_flash(sb):
+                rt.drop_excluded_root_conditions(sb)
+        flags = fix_state_vars(states)
+    if hold_state:
+        return flags
+    # released separately, because IDAES forgets outlvl when initialize() releases the state
+    states.release_state(flags, outlvl=logging.CRITICAL)
+    return None
+
+
 def _largest_residual(block) -> float:
-    """Largest violation of the active equality constraints (relative to right-hand sides above 1)."""
+    """Largest violation of the active equality constraints, relative to a tenth of their terms.
+
+    Smaller values than 1 count as 1: the equations of the columns are scaled. An enthalpy balance in W
+    with terms of 4e5 W, on the other hand, holds when 0.1 W are missing.
+    """
     worst, value = 0.0, _Evaluator()
     for c in block.component_data_objects(pyo.Constraint, active=True, descend_into=True):
         if c.upper is None or not c.equality:
@@ -1121,8 +1155,21 @@ def _largest_residual(block) -> float:
         r, rhs = value(c.body), pyo.value(c.upper)
         if not math.isfinite(r):
             return math.inf
-        worst = max(worst, abs(r - rhs) / max(1.0, abs(rhs)))
+        gap = abs(r - rhs)
+        if gap > max(worst, 1e-9):
+            gap /= max(1.0, 0.1 * abs(rhs), 0.1 * _size_of_terms(c))
+            worst = max(worst, gap)
     return worst
+
+
+def _size_of_terms(c) -> float:
+    """Largest ``|v dc/dv|`` over the variables of a constraint."""
+    variables = [v for v in identify_variables(c.body, include_fixed=False) if v.value is not None]
+    try:
+        slopes = differentiate(c.body, wrt_list=variables, mode=Modes.reverse_numeric)
+        return max((abs(v.value * d) for v, d in zip(variables, slopes)), default=0.0)
+    except Exception:                          # an expression without numeric derivatives
+        return 0.0
 
 
 def _small_side(v: float) -> float:
@@ -1245,7 +1292,7 @@ def _free_compositions(m, columns: Dict[str, dict]) -> list:
     return old
 
 
-RESIDUAL_TOL = 1e-5       # stricter than IPOPT's own limit for the unscaled constraints (1e-4)
+RESIDUAL_TOL = 1e-5       # of _largest_residual(); IPOPT's own limit is 1e-4, whatever the terms
 
 
 def _solved(m, results) -> bool:

@@ -511,3 +511,36 @@ def test_mesh_column_without_dwsim(need_ipopt):
         new, stored = cf.solve_profile(kind), cf.profile(kind)
         assert new["temperature"] == pytest.approx(stored["temperature"], abs=1e-4)
         assert new["reboiler_duty"] == pytest.approx(stored["reboiler_duty"], rel=1e-5)
+
+
+@pytest.mark.solve
+def test_held_two_phase_product_keeps_its_split(tmp_path, need_ipopt):
+    """A product that DWSIM flashed into two phases is held by its vapour fraction, not by T."""
+    path = cf.chemsep(tmp_path / "h.dwxmz", distillate_vapor=0.4)
+    c = convert_file(path)
+    (col,) = c.columns.values()
+    assert col["reference"]["distillate"]["vapor_fraction"] == 0.4
+    mod = load_module(c.code)
+    m = mod.build_model()
+    mod.set_specifications(m)
+    mod.initialize(m)
+    from dwsim2idaes.column import hold_columns
+    assert hold_columns(m, mod.COLUMNS) == ["COLUMN"]
+    assert rt.dof(m) == 0 and rt._ok(rt.solve(m))
+    state = m.fs.u_COLUMN.distillate_state[0]
+    assert pyo.value(state.phase_frac["Vap"]) == pytest.approx(0.4, abs=1e-6)
+    for d in rt.unit_duties(m, mod.DUTIES):
+        assert math.isnan(d["idaes_W"]) == d["unit"].startswith("COLUMN")
+
+
+@pytest.mark.solve
+def test_product_leaves_inside_its_phase(tmp_path, need_ipopt):
+    """The cooler behind the column flashes at T and P: it has to see liquid, not a boundary."""
+    from dwsim2idaes.column import PHASE_MARGIN_K
+    v = validate(convert_file(cf.native(tmp_path / "b.dwxmz"), phases="vle"), keep_model=True)
+    assert v.optimal
+    inlet = v.model.fs.u_COOLER.control_volume.properties_in[0]
+    assert set(inlet.phase_list) == {"Liq", "Vap"} and pyo.value(inlet.phase_frac["Vap"]) < 1e-3
+    col = v.model.fs.u_COLUMN
+    assert pyo.value(col.distillate.temperature[0]) == pytest.approx(
+        pyo.value(col.temperature[1]) - PHASE_MARGIN_K, abs=1e-9)

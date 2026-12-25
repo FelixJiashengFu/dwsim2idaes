@@ -33,7 +33,7 @@ def profile(kind: str) -> dict:
         return json.load(fh)[kind]
 
 
-def _flowsheet_parts(p, column, bottoms_shift=0.0):
+def _flowsheet_parts(p, column, bottoms_shift=0.0, distillate_vapor=0.0):
     """Streams and units around the column; ``p`` is the stored profile."""
     dist = {n: v for n, v in zip(NAMES, p["x"][0])}
     bot = {n: v for n, v in zip(NAMES, p["x"][-1])}
@@ -42,7 +42,7 @@ def _flowsheet_parts(p, column, bottoms_shift=0.0):
     streams = [
         s("MAT-feed", "FEED", 320.0, P, FLOW, Z, 0.0),
         s("MAT-s1", "S1", p["feed_temperature"], P, FLOW, Z, 0.0),
-        s("MAT-dist", "DIST", p["temperature"][0], P, D, dist, 0.0),
+        s("MAT-dist", "DIST", p["temperature"][0], P, D, dist, distillate_vapor),
         s("MAT-bot", "BOT", p["temperature"][-1] + bottoms_shift, P, B, bot, 0.0),
         s("MAT-cold", "COLD", 310.0, P, D, dist, 0.0),
     ]
@@ -221,7 +221,7 @@ def chemsep_text(p, operation="2 Operation Column", kind="1 Operation kind Simpl
     return "\n".join(L) + "\n"
 
 
-def chemsep(path, profile_edit=None, text=None, **kw):
+def chemsep(path, profile_edit=None, text=None, distillate_vapor=0.0, **kw):
     """The plant with a ChemSep column."""
     p = profile("chemsep")
     if profile_edit:
@@ -229,7 +229,7 @@ def chemsep(path, profile_edit=None, text=None, **kw):
     body = text if text is not None else chemsep_text(p, **kw)
     data = base64.b64encode(b"\x00\x01head" + body.replace("\n", "\r\n").encode("latin-1")).decode()
     unit = fixture.unit("CO-1", "COLUMN", "CapeOpenUO", ["MAT-s1"], ["MAT-dist", "MAT-bot"], PersistedData=data)
-    streams, units = _flowsheet_parts(p, unit)
+    streams, units = _flowsheet_parts(p, unit, distillate_vapor=distillate_vapor)
     a12, a21, alpha = NRTL_J_MOL
     cal = 1.98721 / 8.314462618
     nrtl = {NAMES: dict(A12=a12 * cal, A21=a21 * cal, B12=0.0, B21=0.0, C12=0.0, C21=0.0, alpha12=alpha)}

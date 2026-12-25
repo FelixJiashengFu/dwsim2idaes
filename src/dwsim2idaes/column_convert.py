@@ -1078,6 +1078,8 @@ def _plan(ctx, u: Unit, UnitPlan):
         p.out_ports[d["connector"]] = f"{u.key}.{name}"
         reference[name] = {"flow_mol": s.flow_mol, "temperature": s.temperature, "pressure": s.pressure,
                            "x": {ctx.key_of[n]: _digits(v) for n, v in s.z.items() if n in ctx.key_of}}
+        if packages[name] == ctx._props_attr(key, "VLE") and 0.0 < s.vapor_fraction < 1.0:
+            reference[name]["vapor_fraction"] = s.vapor_fraction
     column["reference"] = reference
     column["specs"] = [dict(s, value=_digits(s["value"], 12), component=ctx.key_of.get(s["component"])) for s in c.specs]
     if lost:
