@@ -193,6 +193,7 @@ def test_consistent_reactor_converts_without_a_note(tmp_path):
 
 @pytest.mark.parametrize("change, message", [
     (dict(r=dict(phase="Liquid")), "runs in the liquid"),
+    (dict(r=dict(phase="Solid")), "runs in the solid"),
     (dict(r=dict(k_type="Expression", expression="-7.35+(2.64/T)")), r"as 'Expression' \(-7.35"),
     (dict(r=dict(basis="PartialPress")), "uses the basis 'PartialPress'"),
     (dict(r=dict(k_type="Constant", k_value=0.0)), "equilibrium constant of 0"),
@@ -212,10 +213,52 @@ def test_missing_formation_data_and_dependent_reactions_are_refused(tmp_path):
     with pytest.raises(ConversionError, match="not independent"):
         convert_file(write(tmp_path / "d.dwxml", [{"Propane": 10.0}], {"Propane": 7.0, "Propylene": 3.0, "Hydrogen": 3.0},
                            850.0, 1.2e5, reactions=double))
-    for tag in ("IG_Enthalpy_of_Formation_25C", "IG_Gibbs_Energy_of_Formation_25C"):
+    # one database has the enthalpy, but not the Gibbs energy of some compounds (saved as 0)
+    for tag in ("IG_Gibbs_Energy_of_Formation_25C", "IG_Enthalpy_of_Formation_25C"):
         fixture.COMPOUNDS["Propylene"][tag] = "0"
-    with pytest.raises(ConversionError, match="formation for Propylene$"):         # hydrogen's zeros are right
-        convert_file(dehydrogenation(tmp_path / "r.dwxml"))
+        with pytest.raises(ConversionError, match="formation for Propylene$"):     # hydrogen's zeros are right
+            convert_file(dehydrogenation(tmp_path / "r.dwxml"))
+
+
+def test_shorthand_formula_is_not_an_element_balance(tmp_path):
+    """User compounds carry names such as OOO (triolein) in the formula field, which reads as ozone."""
+    fixture.COMPOUNDS["Propane"]["Formula"] = "OOO"
+    p = write(tmp_path / "g.dwxml", [{"Propane": 1.0, "Water": 1.0, "Hydrogen": 1.0}],
+              {"Propane": 1.0, "Water": 1.0, "Hydrogen": 1.0}, 850.0, 1.2e5, kind="Reactor_Gibbs",
+              ComponentIDs=["Propane", "Water", "Hydrogen"])
+    with pytest.raises(ConversionError, match="OOO of Propane.* contradict the molar masses"):
+        convert_file(p)
+
+
+def test_refused_reactor_leaves_no_trace(tmp_path):
+    """With --cut-unsupported the rest of the flowsheet is converted; it must not hold a dead reaction package."""
+    from dwsim2idaes.codegen import _Ctx
+    fs = read_flowsheet(dehydrogenation(tmp_path / "r.dwxml", x=0.6, ReactorOperationMode="NonIsothermalNonAdiabatic"))
+    ctx = _Ctx(fs)
+    with pytest.raises(ConversionError, match="is not supported"):
+        rx.equilibrium_reactor(ctx, fs.units["RX"])
+    assert not (ctx.reactions or ctx.notes or ctx.imports or ctx.phase_sets)
+
+
+def test_used_up_compounds_are_not_compared_with_the_equilibrium(tmp_path):
+    """DWSIM saves 0 for a compound of which 1e-20 is left; that agrees with any small amount."""
+    def notes(name, saved, k):
+        r = reaction("PDH", "Propane", PDH, k_type="Constant", k_value=k)
+        # a trace of the products in the feed, else the compounds are not part of the model
+        p = write(tmp_path / name, [{"Propane": 10.0, "Propylene": 1e-9, "Hydrogen": 1e-9}], saved, 850.0, 1.2e5,
+                  reactions=[r])
+        return [n for n in convert_file(p).notes if "not at the equilibrium" in n]
+    gone, untouched = {"Propane": 0.0, "Propylene": 10.0, "Hydrogen": 10.0}, {"Propane": 10.0}
+    assert notes("a.dwxml", gone, 1e20) == [] == notes("b.dwxml", untouched, 1e-25)
+    assert "reaction quotient above 2" in notes("c.dwxml", gone, 1.0)[0]
+    assert "reaction quotient below -4" in notes("d.dwxml", untouched, 1.0)[0]
+
+
+def test_unreadable_approach_is_no_approach(tmp_path):
+    r = reaction("PDH", "Propane", PDH)
+    r["k"]["Approach"] = "NaN"
+    conv = convert_file(dehydrogenation(tmp_path / "r.dwxml", r=r))
+    assert "approach" not in conv.code
 
 
 def test_inconsistent_dwsim_results_are_reported(tmp_path):

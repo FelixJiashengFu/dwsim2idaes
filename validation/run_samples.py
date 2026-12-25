@@ -49,6 +49,10 @@ if c is not None:
         out.update(status=v.status, optimal=v.optimal, seconds=round(v.seconds, 1),
                    init_failed=len(v.init_failed), summary=v.summary,
                    max_duty_dev=max((abs(d["rel"]) for d in duties), default=None))
+        check = getattr(v, "equilibrium", None)         # versions before 0.4 have no flash check
+        if check:
+            out.update(states_checked=check["checked"], states_unknown=len(check["unknown"]),
+                       states_false=[r["block"] for r in check["false_equilibrium"]])
     except Exception as e:
         out.update(status="error: " + str(e)[:150], optimal=False)
 print("RESULT " + json.dumps(out))
@@ -73,6 +77,18 @@ def fmt(x, spec):
     return "" if x is None or (isinstance(x, float) and not math.isfinite(x)) else format(x, spec)
 
 
+def flash_check(rows):
+    """A line on the vapour-liquid states of optimal solutions that are no equilibrium."""
+    checked = sum(r.get("states_checked", 0) for r in rows)
+    if not checked:
+        return []
+    false = [os.path.basename(r["file"]) for r in rows if r.get("states_false")]
+    return [f"- vapour-liquid states contradicted by an independent flash: "
+            f"{sum(len(r.get('states_false', [])) for r in rows)} of {checked}"
+            + (f" (in {', '.join(false)})" if false else "")
+            + f"; no answer for {sum(r.get('states_unknown', 0) for r in rows)} more"]
+
+
 def report(rows, timeout=600, jobs=None) -> str:
     conv = [r for r in rows if r.get("mode")]
     ok = [r for r in conv if r.get("optimal")]
@@ -86,7 +102,8 @@ def report(rows, timeout=600, jobs=None) -> str:
          f"- input files: {len(rows)}",
          f"- per-file timeout: {timeout:g} s ({timeouts} timeouts)" + (f", {jobs} workers" if jobs else ""),
          f"- convertible: {len(conv)} ({len(strict)} without cutting anything)",
-         f"- solved to an optimal point: {len(ok)} of {len(conv)}", "",
+         f"- solved to an optimal point: {len(ok)} of {len(conv)}",
+         *flash_check(ok), "",
          "Columns: units converted / cut; worst absolute temperature deviation (K), worst relative",
          "flow deviation (normalized by peak reference flow), worst vapour-fraction deviation over calculated streams, worst relative",
          "deviation of duties above 1 W in magnitude. Only optimal solutions show deviations.",
@@ -143,6 +160,7 @@ def compare(old, new) -> str:
         ("models generated", lambda rows: count(rows, lambda r: r.get("mode"))),
         ("... without cuts", lambda rows: count(rows, lambda r: r.get("mode") == "strict")),
         ("optimal", lambda rows: count(rows, lambda r: r.get("optimal"))),
+        ("... contradicted by the flash check", lambda rows: count(rows, lambda r: r.get("states_false"))),
         ("... within 1 K and 1 % flow", lambda rows: count(rows, within)),
         ("... worst duty within 1 %", lambda rows: duty(rows, 0.01)),
         ("... worst duty within 10 %", lambda rows: duty(rows, 0.1)),

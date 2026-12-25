@@ -204,9 +204,11 @@ def test_unknown_group_stops_the_conversion(tmp_path):
         convert_file(path)
 
 
-def test_unreadable_group_stops_the_conversion(tmp_path):
-    with pytest.raises(ConversionError, match="'Water'"):
-        convert_file(_flash(tmp_path, water={"UNIFACGroups": {"x": 1}}))
+@pytest.mark.parametrize("entry", [{"x": 1}, {17: "x"}, {17: "0.5"}, {17: "1.5"}, {"17,9": 1}, {17: "Infinity"}])
+def test_unreadable_group_stops_the_conversion(tmp_path, entry):
+    # cut to integers, 0.5 would drop the group, 1.5 count it once and 17,9 stand for another group
+    with pytest.raises(ConversionError, match="'Water' has an unreadable entry in its UNIFAC group list"):
+        convert_file(_flash(tmp_path, water={"UNIFACGroups": entry}))
 
 
 def test_missing_group_list_stops_the_conversion(tmp_path):
@@ -224,6 +226,31 @@ def test_parameter_notes():
         "UNIFAC", {15: 1, 2: 1, 30: 1})
     assert "H2O/ACNH2 differ from the published table" in notes("UNIFAC", {17: 1}, {10: 5, 37: 1})
     assert notes("UNIFAC", {17: 1}, {1: 1, 2: 1, 15: 1}) == ""
+
+
+@pytest.mark.parametrize("model,a,b,label", [
+    # heptane, benzene and water with NMP; water with diethylene glycol; methanol amide; HFC
+    ("UNIFAC", {1: 2, 2: 5}, {85: 1}, "CH2/NMP"), ("UNIFAC", {10: 6}, {85: 1}, "ACH/NMP"),
+    ("UNIFAC", {17: 1}, {85: 1}, "H2O/NMP"), ("UNIFAC", {17: 1}, {2: 2, 15: 1, 100: 1}, "H2O/OCCOH"),
+    ("UNIFAC", {15: 1, 2: 1, 1: 1}, {1: 1, 95: 1}, "OH/CON(AM)"), ("UNIFAC", {10: 6}, {71: 6}, "ACH/ACF"),
+    ("MODFAC", {1: 2, 16: 1}, {110: 1}, None), ("MODFAC", {5: 1, 1: 1}, {110: 1, 78: 2}, "C=C/SULFONE"),
+])
+def test_every_pair_that_differs_from_dwsim_is_announced(model, a, b, label):
+    """heptane at 5 % in NMP: gamma is 7.7 with the published parameters and 1.2 with those DWSIM ends up with."""
+    notes = [n for n in uf.unifac_spec(model, {"a": a, "b": b}, {"a": "a", "b": "b"})[1] if "differ from the" in n]
+    assert (label is None and not notes) or (len(notes) == 1 and label in notes[0])
+
+
+def test_differing_pairs_are_pairs_of_the_table():
+    for model, pairs in uf._DIFFERS_IN_DWSIM.items():
+        mains = {g.main for g in uf.subgroup_table(model).values()}
+        assert all(m < n and {m, n} <= mains for m, n in pairs)
+        assert not pairs & {tuple(sorted(k)) for k in uf._FITTED_TO_DWSIM[model]}
+
+
+def test_differing_surface_area_is_announced():
+    notes = uf.unifac_spec("UNIFAC", {"dcm": {48: 1}, "ethanol": {1: 1, 2: 1, 15: 1}}, {"dcm": "dcm", "ethanol": "e"})[1]
+    assert len(notes) == 1 and "surface area 1.998 for the subgroup CH2CL2" in notes[0]
 
 
 def test_supported_and_still_unsupported_packages(tmp_path):
@@ -282,6 +309,21 @@ def test_supercritical_compound_without_groups_gets_no_gamma(tmp_path):
     c = convert_file(path)
     assert c.thermo["unifac"]["wilson_k"] == []
     assert any("no groups for Hydrogen" in n and "critical temperature" in n for n in c.notes)
+
+
+def test_compound_that_crosses_its_critical_temperature_is_announced(tmp_path):
+    path = _two_compounds(tmp_path, ("Propane", "Ethanol"), {"Propane": NO_GROUPS, "Ethanol": ETHANOL})
+    fs = read_flowsheet(path)
+    s1, s2 = fs.streams.values()
+
+    def spec_and_notes(T1, T2):
+        s1.temperature, s2.temperature = T1, T2                # propane: Tc = 369.83 K
+        spec = thermo_spec(fs, fs.packages[fixture.PACKAGE_ID])
+        return spec["unifac"]["wilson_k"], [n for n in spec["notes"] if "Propane also occurs below" in n]
+    assert spec_and_notes(300.0, 340.0) == (["Propane"], [])
+    assert spec_and_notes(400.0, 420.0) == ([], [])
+    wilson, notes = spec_and_notes(300.0, 400.0)
+    assert wilson == [] and len(notes) == 1 and "Wilson's K-value" in notes[0]
 
 
 def test_package_options_are_those_of_the_other_activity_models(tmp_path):

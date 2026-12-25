@@ -121,6 +121,7 @@ class Stream:
     flow_mol: float = float("nan")              # mol/s
     flow_mass: float = float("nan")             # kg/s
     enth_mass: float = float("nan")             # J/kg (DWSIM reference state)
+    density: float = float("nan")               # kg/m3, of the whole stream
     vapor_fraction: float = float("nan")        # molar
     z: Dict[str, float] = field(default_factory=dict)
     vapor: PhaseState = field(default_factory=PhaseState)
@@ -173,6 +174,7 @@ class Flowsheet:
     reaction_defs: Dict[str, Reaction] = field(default_factory=dict)
     reaction_sets: Dict[str, ReactionSet] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    display_units: Dict[str, str] = field(default_factory=dict)     # selected unit system: quantity -> unit
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)

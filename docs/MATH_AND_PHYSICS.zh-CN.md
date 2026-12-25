@@ -244,15 +244,15 @@ s^E = \frac{h^E - g^E}{T}.
 \end{cases}
 ```
 
-其中 $`\rho_w/M_w = 996/18\ \mathrm{kmol/m^3}`$；两个温度之间对逸度作线性插值（DWSIM 5.8 之前在 $`T_c`$ 处直接切换）；$`\varepsilon = 100\ \mathrm{Pa}`$ 用来磨圆绝对值的尖角，便于 IPOPT 求解。$`H^{cp}`$ 与 $`C`$ 取自 Sander 的汇编（Atmos. Chem. Phys. 23, 10901, 2023）；不在 DWSIM 列表中的组分使用氮气的数值，较新的版本则外推蒸气压方程。转换器会用文件中保存的两相物流核对所选数值，并写入转换说明。在最冷物流的温度以下，$`H_i`$ 被向下弯折，使光滑 VLE 公式求解的泡点留在温度上下界之内。
+其中 $`\rho_w/M_w = 996/18\ \mathrm{kmol/m^3}`$；两个温度之间对逸度作线性插值（Raoult 物性包没有这个区间，在 $`T_c`$ 处直接切换）；$`\varepsilon = 100\ \mathrm{Pa}`$ 用来磨圆绝对值的尖角，便于 IPOPT 求解。$`H^{cp}`$ 与 $`C`$ 取自 Sander 的汇编（Atmos. Chem. Phys. 23, 10901, 2023）；DWSIM 8.4.5 及以后的版本有 168 种组分的常数，其余组分外推蒸气压方程；更早的版本只有 18 种，其余组分使用氮气的数值。转换器会用文件中保存的两相物流核对所选数值，并写入转换说明。在明显低于最冷物流的温度（转换说明中给出具体数值），$`H_i`$ 被向下弯折，使光滑 VLE 公式求解的泡点留在温度上下界之内。
 
 焓的算法也由文件指定：
 
 | 设置 | 模型中的液相焓 |
 |---|---|
-| Ideal | $`h^{ig} - \Delta h^{vap} + P V^L`$ |
-| Excess | 同上 $`+\,h^E`$，其中 DWSIM 的 $`h^E = -RT^2\sum_i x_i\,\partial\gamma_i/\partial T`$（Gibbs–Helmholtz 求和的每一项乘以 $`\gamma_i`$） |
-| Lee–Kesler（5.8 起的默认值） | $`h^{ig}`$ + Lee–Kesler (1975) 状态方程的偏离焓，汽相同样处理 |
+| Ideal | $`h^{ig} - \Delta h^{vap} + P V^L`$；较旧版本的文件不含 $`P V^L`$（活度系数物性包 5.2.6800 之前，Raoult 物性包 5.6 之前） |
+| Excess（6.7 至 8.6.1 的默认值） | 同上 $`+\,h^E`$；DWSIM 8.6.5 之前的版本是减去这一项，对应文件取 $`-\,h^E`$；其中 DWSIM 的 $`h^E = -RT^2\sum_i x_i\,\partial\gamma_i/\partial T`$（Gibbs–Helmholtz 求和的每一项乘以 $`\gamma_i`$） |
+| Lee–Kesler（5.8 至 6.6 以及 8.7 起的默认值） | $`h^{ig}`$ + Lee–Kesler (1975) 状态方程的偏离焓，汽相同样处理 |
 
 Lee–Kesler 偏离焓需要简单流体和正辛烷在 $`T_r`$、$`P_r`$ 下的对比密度 $`y`$：$`P_r/T_r = y\,Z(T_r, y)`$。它们是状态块中的变量，该方程是相应的约束。$`T_r`$ 与 $`P_r/T_r`$ 被限制在该相所在的分支内（饱和或亚稳态），因为不存在的那一相没有自己的根。
 
@@ -337,7 +337,7 @@ UNIFAC 中 $`b = c = 0`$。组合项与温度无关，记 $`A_m = \sum_i x_i a_{
 h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_m^{(i)\prime}}{S_m^{(i)}}\right].
 ```
 
-没有基团数据的化合物（如氨、硫酸）与 DWSIM 一样采用 Wilson 关联式的 K 值，且不计入上述求和。遇到未知基团时转换会报错停止；缺少参数的主基团对会写入转换说明。
+没有基团数据的化合物（如氨、硫酸）与 DWSIM 一样采用 Wilson 关联式的 K 值，且不计入上述求和。遇到未知基团时转换会报错停止；缺少参数的主基团对会写入转换说明。DWSIM 自带参数表与文献值不一致的主基团对（UNIFAC 中有 74 对，主要涉及 NMP、酰胺、二醇醚、含氟和含硅基团）同样会写入说明；此时采用文献值，活度系数可能与 DWSIM 相差很大。
 
 ---
 
@@ -357,13 +357,26 @@ h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_
 
 它在全域满足严格一致误差上界 $`0 \le \min(a, b) - \mathrm{smin}_\varepsilon(a, b) \le \frac{1}{2}\sqrt{\varepsilon}`$（在 $`a = b`$ 处取等）。
 
-2. **立方互补 VLE（`PR`、`PR78`、`SRK`）**：以光滑 Fischer–Burmeister 互补约束替代泡露点方程（天然兼容含 $`\mathrm{CH}_4`$/$`\mathrm{H}_2`$ 等超临界轻组分的体系），并通过 `set_vle_smoothing(m, rel=1e-4)` 将每股物流的平滑参数按流量缩放为 $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$，避免 IDAES 默认的 `eps = 1 mol/s` 模糊小流量流股的相边界。
+2. **立方互补 VLE（`PR`、`PR78`、`SRK`）**：以光滑 Fischer–Burmeister 互补约束替代泡露点方程（天然兼容含 $`\mathrm{CH}_4`$/$`\mathrm{H}_2`$ 等超临界轻组分的体系），并通过 `set_vle_smoothing(m, rel=1e-4)` 将每股物流的平滑参数按流量缩放为 $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$，避免 IDAES 固定的默认值 `1e-4 mol/s` 模糊小流量流股的相边界。
 
 ### 5.2 按单元相态裁剪与吉布斯相律奇异性
 
 单相物流若放进两相 VLE 模型，消失相的组成位于病态互补流形上。`phases="auto"` 会根据 DWSIM 算出的周围物流相态，自动为纯气相或纯液相单元绑定 `m.fs.props_vap` 或 `m.fs.props_liq`。由于三者共用完全相同的 `FTPx` 状态变量 $`(F, T, P, \mathbf{z})`$，不同相态集合甚至**多物性包流程中的不同物性包**之间均可直接用标准 Pyomo `Arc` 相连。
 
-**纯物质相变奇异性（吉布斯相律）**：当 $`N_c = 1`$ 且两相共存（$`\Pi = 2`$）时，$`F_{\mathrm{Gibbs}} = N_c - \Pi + 2 = 1`$，压力唯一决定饱和温度 $`P = P^{\mathrm{sat}}(T)`$，导致汽化率 $`\beta \in [0, 1]`$ 无法由 $`(T, P)`$ 确定。`_blocker()` 会显式拦截单组分跨相变单元，绝不生成奇异方程组。
+**沸腾或冷凝的纯物质（吉布斯相律）**：当 $`N_c = 1`$ 且两相共存（$`\Pi = 2`$）时，$`F_{\mathrm{Gibbs}} = N_c - \Pi + 2 = 1`$，压力沿 $`P = P^{\mathrm{sat}}(T)`$ 唯一决定温度，汽化率 $`\beta \in [0, 1]`$ **无法**由 $`(T, P)`$ 确定。因此这类单元（以及换热器中发生相变的一侧）使用只含一种组分、两相并存且**不写相平衡条件**的物性包（[`purefluid.py`](../src/dwsim2idaes/purefluid.py)），每个状态由 DWSIM 结果中的相态来封闭：
+
+| 相态 | 封闭方程 | 由能量衡算决定 |
+|---|---|---|
+| 液相 | $`\beta = 0`$ | $`T`$ |
+| 两相 | $`\ln P^{\mathrm{sat}}(T) = \ln P`$ | $`\beta`$，来自 $`h = (1-\beta)\,h_L(T,P) + \beta\,h_V(T,P)`$ |
+| 气相 | $`\beta = 1`$ | $`T`$ |
+
+* 两相物流除 $`(F, T, P, \mathbf{z})`$ 外还传递 $`\beta`$；分流器各出口的 $`\beta`$ 等于入口值。进入含其他组分的单元时，去掉该入口状态的相平衡方程：两相组成都等于物流组成，$`T`$、$`P`$ 和 $`\beta`$ 取自上游。
+* 若规定的是两相状态的出口温度，则改为固定 DWSIM 结果中的汽化率，并写入转换说明。
+* 即使使用立方型状态方程，$`P^{\mathrm{sat}}(T)`$ 也取该组分的蒸气压关联式。DWSIM 对单一组分就是这样计算的：DWSIM 样例中 19 股沸腾纯物质物流有 16 股的温度偏差在 0.001 K 以内（另外 3 股来自组分分离器或精馏塔）；而令 PR 或 SRK 两个根的逸度相等，同样这些物流会偏离 0.05 到 0.9 K。
+* 相态是输入，不是计算结果。`purefluid.check_regimes(m)` 会把每个状态与 $`T^{\mathrm{sat}}(P)`$ 比较；若有状态离开原相态，`rt.solve()` 会记录警告；参数扫描、灵敏度分析和优化会把这样的点计为失败。
+
+**水蒸气表**：DWSIM 的 `SteamTables` 物性包（IAPWS-IF97）映射到 IDAES 的 IAPWS-95 Helmholtz 物性包，状态变量为 $`(F, P, h)`$（[`steam.py`](../src/dwsim2idaes/steam.py)）。压力和焓在任何相态下都能确定水的状态，因此不需要假设相态。温度规定写成约束 $`T(h, P) = T_{\mathrm{spec}}`$，汽化率规定写成 $`h = (1-\beta)\,h_L^{\mathrm{sat}}(P) + \beta\,h_V^{\mathrm{sat}}(P)`$。单相物流进入使用其他物性包的单元时，与 DWSIM 一样传递温度和压力。
 
 ---
 
@@ -395,6 +408,26 @@ h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_
 
 它彻底消除了标准 LMTD 在 $`\Delta T_1 = \Delta T_2`$ 处的 $`0/0`$ 可去奇点，在 $`\Delta T_1 = \Delta T_2`$ 处严格精确，且在 $`\Delta T_1/\Delta T_2 \in [0.5, 2]`$ 区间内与精确对数平均温差偏差低于 `0.15%`。
 
+### 6.1 平衡级塔（`MeshColumn`）
+
+DWSIM 自带的 `DistillationColumn` / `AbsorptionColumn` 与 ChemSep 塔（`CapeOpenUO`）转换为 [`MeshColumn`](../src/dwsim2idaes/column.py)：每级各有一个液相和一个气相状态块，取自两个单相物性包，级号自塔顶起。记气相 $`V_j`$、液相 $`L_j`$、侧线采出 $`W_j`$（气）与 $`U_j`$（液，第 1 级为馏出液）、组分进料 $`F_{j,i}`$：
+
+```math
+\begin{aligned}
+V_{j+1} y_{j+1,i} + L_{j-1} x_{j-1,i} + F_{j,i} &= (V_j + W_j)\, y_{j,i} + (L_j + U_j)\, x_{j,i}, \\
+\hat{f}_i^V(T_j, P_j, \mathbf{y}_j) &= \hat{f}_i^L(T_j, P_j, \mathbf{x}_j)\,
+\exp\!\left[a_i + b_i\left(\frac{1}{T_j} - \frac{1}{T_m}\right) + \delta_{j,i}\right], \\
+\sum_i y_{j,i} &= \sum_i x_{j,i}, \\
+V_{j+1} h^V_{j+1} + L_{j-1} h^L_{j-1} + Q^F_j + Q_j + q_j &= (V_j + W_j)\, h^V_j + (L_j + U_j)\, h^L_j.
+\end{aligned}
+```
+
+每一级上气液两相必然共存，因此即使采用立方型状态方程也无需互补条件。$`Q_1`$ 与 $`Q_N`$ 为冷凝器和再沸器热负荷；塔的两个规定量（回流比、流量、热负荷、温度、摩尔分数、回收率等）使方程组自由度为零。
+
+文件中没有 ChemSep 的蒸气压常数，因此 $`a_i`$、$`b_i`$ 由保存的各级 K 值回归得到，剩余偏差作为常数 $`\delta_{j,i}`$ 与 $`q_j`$ 保留，使保存的塔内分布成为基准工况的精确解。DWSIM 物性包的 K 值若与保存值相差超过 $`10^{-3}`$，也作同样处理。这样做是因为萃取精馏塔和共沸塔会放大 $`K`$ 的误差：在样例 `Acetonitrile.dwxmz` 的萃取精馏塔中，校正后 $`K`$ 的误差中位数为 0.12%，最差一级为 2.5%，再沸器热负荷却因此偏低 46%；加上偏移量后偏差只有 0.1%。每次校正都会写入转换说明；`unit.anchor.set_value(0)` 可去掉这些偏移量。若校正后级组成误差的中位数仍大于 0.01、或任一级大于 0.1，或保存的分布本身不满足衡算，则该塔保持切除。
+
+DWSIM 中看似收敛的溶剂循环，其补充量与损失量可能并不相等（例如进 0.0023 mol/s、出 0.0001 mol/s）。闭合后的稳态会远离保存的结果，所以这类循环保留为给定物流，并写入说明。
+
 ---
 
 ## 7. 免撕裂热启动初始化、IPOPT 障碍参数调优与 EO 灵敏度/优化
@@ -405,7 +438,7 @@ h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_
 
 ### 7.2 IPOPT 热启动障碍参数
 
-默认冷启动参数（`bound_push = 0.01`, `mu_init = 0.1`）会把贴近下界的消失相流量 $`F_p \approx 0`$ 强行推离边界从而破坏初值。`WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}` 使 IPOPT 停留在牛顿法局部二次收敛域内，仅在必要时自动回退冷启动。
+默认冷启动参数（`bound_push = 0.01`, `mu_init = 0.1`）会把贴近下界的消失相流量 $`F_p \approx 0`$ 强行推离边界从而破坏初值。`WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}` 使 IPOPT 停留在牛顿法局部二次收敛域内，仅在必要时自动回退：先改用 IDAES 自带的 VLE 平滑参数（固定的 $`10^{-4}`$ mol/s 与 0.01 K，对小流股比按流量缩放的更宽，对大流股更窄），若缩放后的更窄，再从该解出发重新求解；最后才使用冷启动默认参数。
 
 ### 7.3 隐函数定理灵敏度与联立非线性优化
 

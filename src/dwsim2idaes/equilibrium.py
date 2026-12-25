@@ -31,6 +31,8 @@ VF_TOL = 0.01
 # point, and for a nearly pure fluid, the smoothing of the VLE formulation and the
 # solver tolerance move the split at practically the same temperature.
 T_TOL = 0.1
+# A stream with a compound above this mole fraction can boil completely within T_TOL
+NEARLY_PURE = 0.99
 # streams below this share of the largest flow in the model are not checked
 NEGLIGIBLE_FLOW = 1e-6
 # ln K below this for every compound: both phases are the same fluid
@@ -95,6 +97,10 @@ class _BlockFugacity:
     def ln_k_guess(self, T: float, z: np.ndarray) -> np.ndarray:
         return self.ln_phi(T, "Liq", z) - self.ln_phi(T, "Vap", z)
 
+    def one_fluid(self, T: float, x: np.ndarray) -> bool:
+        """Whether a vapour and a liquid of composition ``x`` are the same fluid in the model."""
+        return np.abs(self.ln_phi(T, "Liq", x) - self.ln_phi(T, "Vap", x)).max() < 1e-9
+
 
 class _CubicFugacity(_BlockFugacity):
     """The same for a cubic equation of state with van der Waals mixing rules, in numpy.
@@ -138,17 +144,40 @@ class _CubicFugacity(_BlockFugacity):
             self._a_at[T] = np.sqrt(np.outer(a, a)) * (1.0 - self.kij)
         return self._a_at[T]
 
-    def ln_phi(self, T, phase, x):
+    def _real_roots(self, T, x):
+        """``(A, B, real roots Z, a_ij @ x)``."""
         RT, u, w = self.R * T, self.u, self.w
         ax = self._aij(T) @ x
-        am, bm = x @ ax, x @ self.b
-        A, B = am * self.P / RT**2, bm * self.P / RT
+        A, B = (x @ ax) * self.P / RT**2, (x @ self.b) * self.P / RT
         roots = np.roots([1.0, -(1.0 + B - u * B), A + w * B**2 - u * B - u * B**2,
                           -(A * B + w * B**2 + w * B**3)])
-        real = [r.real for r in roots if abs(r.imag) < 1e-9 and r.real > B]
+        return A, B, [r.real for r in roots if abs(r.imag) < 1e-9], ax
+
+    def _root(self, T, phase, x):
+        """``(A, B, Z, a_ij @ x)`` of a phase."""
+        A, B, roots, ax = self._real_roots(T, x)
+        real = [r for r in roots if r > B]
         if not real:
             raise ArithmeticError("no compressibility root above the covolume")
-        Z = min(real) if phase == "Liq" else max(real)
+        return A, B, min(real) if phase == "Liq" else max(real), ax
+
+    def one_fluid(self, T, x):
+        """A hot gas has two more real roots below the covolume (a < b R T, hydrogen even at
+        room temperature). They are no liquid, but IDAES takes the lowest root for one."""
+        return len(self._real_roots(T, x)[2]) == 1
+
+    def is_liquid_like(self, T, x) -> bool:
+        """For a fluid with one compressibility root: whether IDAES takes it for a liquid.
+
+        Its complementarity form decides by the curvature of the cubic at the root.
+        """
+        _, B, Z, _ = self._root(T, "Liq", x)
+        return 3.0 * Z < 1.0 + B - self.u * B
+
+    def ln_phi(self, T, phase, x):
+        u, w = self.u, self.w
+        A, B, Z, ax = self._root(T, phase, x)
+        am, bm = x @ ax, x @ self.b
         s = math.sqrt(u * u - 4.0 * w)
         ln = math.log((2.0 * Z + B * (u + s)) / (2.0 * Z + B * (u - s)))
         return self.b / bm * (Z - 1.0) - math.log(Z - B) + A / (B * s) * (self.b / bm - 2.0 * ax / am) * ln
@@ -327,7 +356,7 @@ def saturation(model, T: float, z: np.ndarray, kind: str):
     with a compound far above its critical temperature.
     """
     z = np.maximum(z / z.sum(), _TINY)
-    sign, start = 1.0 if kind == "bubble" else -1.0, T
+    sign = 1.0 if kind == "bubble" else -1.0
 
     def incipient(t, ln_w):
         """ln of the mole numbers of the new phase in equilibrium with the feed at ``t``."""
@@ -359,39 +388,17 @@ def saturation(model, T: float, z: np.ndarray, kind: str):
         if abs(step) < 1e-9 and moved < 1e-7:
             w = np.exp(np.clip(ln_w - total(ln_w), -300.0, 0.0))
             return T, w / w.sum()
-    if isinstance(model, _CubicFugacity):   # the two phases have become the same fluid
-        raise NotConverged(f"no {kind} point found")
+    raise NotConverged(f"no {kind} point found")
 
-    # Newton's method cannot cross a jump: DWSIM changes from vapour pressure to Henry's
-    # law at the critical temperature of a compound, which moves ln(K) by up to 10. The
-    # sign of f does not mind, so the root nearest to the first temperature is bracketed.
-    def settled(t, ln_w):
-        for _ in range(model.max_iter):
-            new = incipient(t, ln_w)
-            moved = np.abs(new - ln_w).max()
-            ln_w = new
-            if moved < 1e-9:
-                break
-        return sign * total(ln_w), ln_w
 
-    f, ln_w = settled(start, np.log(z) + sign * model.ln_k_guess(start, z))
-    direction = -1.0 if f > 0.0 else 1.0
-    here = start
-    while True:
-        there = here * math.exp(0.04 * direction)
-        if not 5.0 < there < 5000.0:
-            raise NotConverged(f"no {kind} point found")
-        g, ln_w = settled(there, ln_w)
-        if (g > 0.0) != (f > 0.0):
-            break
-        here = there
-    lo, hi = min(here, there), max(here, there)
-    while hi - lo > 1e-9 * hi:
-        mid = 0.5 * (lo + hi)
-        f, ln_w = settled(mid, ln_w)
-        lo, hi = (lo, mid) if f > 0.0 else (mid, hi)
-    w = np.exp(np.clip(ln_w - total(ln_w), -300.0, 0.0))
-    return 0.5 * (lo + hi), w / w.sum()
+def _temperature_of_one_root(model, T: float, z: np.ndarray, direction: float) -> Optional[float]:
+    """The first temperature from ``T`` upwards (or downwards) where vapour and liquid of
+    composition ``z`` are the same fluid; None within a factor of 3."""
+    for step in range(56):
+        t = T * math.exp(0.02 * step * direction)
+        if model.one_fluid(t, z):
+            return t
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -411,6 +418,10 @@ def seed_from_flash(sb, ln_k: Optional[np.ndarray] = None) -> bool:
         ends = {}
         with _untouched(sb):
             found = flash(model, T, z, ln_k)
+            if found.phase == "fluid":
+                # one root: whichever phase the VLE formulation accepts it for
+                liquid = model.is_liquid_like(T, z)
+                found = Flash("Liq" if liquid else "Vap", 0.0 if liquid else 1.0)
             smooth = sb.component("_t1_" + "_".join(model.pair)) is not None
             for kind, phase in (("bubble", "Liq"), ("dew", "Vap")):
                 # A block has the variable if a specification asks for it. Without a start,
@@ -422,6 +433,12 @@ def seed_from_flash(sb, ln_k: Optional[np.ndarray] = None) -> bool:
                     except ArithmeticError:
                         if smooth:
                             raise           # T_bub and T_dew are variables there
+                        # No such point, e.g. for a gas above its critical temperature or a
+                        # liquid far above its critical pressure. The equations hold for two
+                        # equal phases instead, where the cubic has one root.
+                        same = _temperature_of_one_root(model, T, z, 1.0 if kind == "bubble" else -1.0)
+                        if same is not None:
+                            ends[kind] = same, z
     except Exception as err:                # a starting value is best effort
         _log.debug("no flash for %s: %s", sb.name, str(err)[:120])
         return False
@@ -430,8 +447,6 @@ def seed_from_flash(sb, ln_k: Optional[np.ndarray] = None) -> bool:
     # phase, at the bubble or dew point
     vf, x, y, t_eq = found.vapor_fraction, found.x, found.y, T
     if found.phase != "two":
-        if not math.isfinite(vf):
-            vf = 1.0
         x = y = z
         if vf == 0.0 and "bubble" in ends:
             t_eq, y = ends["bubble"]
@@ -668,6 +683,11 @@ def _check_block(sb, tol: float, t_tol: float, saturated: Optional[str] = None) 
     x, y = (np.array([max(pyo.value(sb.mole_frac_phase_comp[p, j]), _TINY) for j in model.comps])
             for p in ("Liq", "Vap"))
     with _untouched(sb):
+        if z.max() / z.sum() > NEARLY_PURE and {
+                flash(model, T + dt, z).phase for dt in (-t_tol, t_tol)} == {"Liq", "Vap"}:
+            # compare_split() would accept every split, which confirms none
+            raise NotConverged(f"a nearly pure fluid at its boiling point: within {t_tol:g} K the flash "
+                               "goes from all liquid to all vapour")
         found, ok = compare_split(model, T, z, row["vapor_fraction"], x, y, tol, t_tol)
         if saturated:
             T_sat = pyo.value(sb.component(f"temperature_{saturated}")[model.pair])
@@ -683,6 +703,14 @@ def _check_block(sb, tol: float, t_tol: float, saturated: Optional[str] = None) 
                    compound_in_vapor=float(own[worst]), flash_compound_in_vapor=float(other[worst]))
     row["false"] = not ok
     return row
+
+
+def is_contradicted(sb) -> bool:
+    """Whether a flash finds another phase split than one solved state block has."""
+    try:
+        return _check_block(sb, VF_TOL, T_TOL)["false"]
+    except Exception:                   # one phase only, or no answer from the flash
+        return False
 
 
 def check_equilibrium(m, tol: float = VF_TOL, t_tol: float = T_TOL) -> dict:

@@ -21,7 +21,7 @@ Use `convert -o model.py` to find the unit names and `set_specifications()` to s
 
 * Each axis needs a distinct fixed scalar variable and a nonempty array of unique, finite values inside its bounds. Values use the model's units. JSON paths identify model objects and do not evaluate Python expressions.
 * Each output names a scalar variable or expression. Axis and output labels are unique identifiers using ASCII letters, digits and underscores. The names `optimal`, `status` and `seconds` are reserved.
-* The number of solves grows as the product of the axis lengths, plus the base case. The last axis varies fastest. Every point starts from the most recent successful solution. A failed point has an explicit status, empty output cells in CSV and `null` outputs in JSON.
+* The number of solves grows as the product of the axis lengths, plus the base case. The last axis varies fastest. Every point starts from the most recent converged solution. A failed point has an explicit status, empty output cells in CSV and `null` outputs in JSON. A point that the [flash check](#independent-flash-check) contradicts has failed, even if the solver calls it optimal.
 * For a study likely to cross phase boundaries, inspect the phase choices in the generated model. The default `auto` retains the phase sets inferred from the original case throughout the scan. Consider `--phases vle` where supported. A converged point alone does not validate extrapolated properties.
 
 ### Python API
@@ -77,7 +77,7 @@ Use `0.01` for a 1% relative tolerance or one percentage point of fraction. Feed
 
 `optimal` means that IPOPT satisfied the equations. The smooth phase-equilibrium equations also have solutions that are no equilibrium, such as an all-vapour stream that should have condensed in part. After every solve, each vapour-liquid state is flashed again at its temperature, pressure and composition by a stability test and successive substitution, with the fugacities of the same property package. If the part of the stream, or of any compound above a mole fraction of 0.001, that is in the vapour differs by more than 0.01, and still does 0.1 K away, the state is wrong. A temperature specified as a bubble or dew point must also be one: the two-phase region has to end within 0.1 K of it, because the bubble and dew equations of a cubic equation of state hold at other temperatures too, with a second phase that is the feed itself. Where a state is wrong, the units around the state are started again from the flash and the flowsheet is solved once more. A contradiction that remains is listed as `false_equilibrium` in the text, HTML, JSON and CSV reports and fails the assessment.
 
-A state near a critical point, where the flash does not converge, is reported as not checked. The check covers vapour-liquid equilibrium with one liquid; it does not look for a second liquid or a solid.
+A state near a critical point, where the flash does not converge, is reported as not checked. So is a nearly pure fluid at its boiling point, where 0.1 K separate all liquid from all vapour and any split would pass. The check covers vapour-liquid equilibrium with one liquid; it does not look for a second liquid or a solid.
 
 ## Check the reference without solving
 
@@ -91,10 +91,10 @@ dwsim2idaes audit --json --limit enthalpy=50 flowsheet.dwxmz > audit.json
 | Origin | Check | Limit |
 |---|---|---|
 | `model` | `k_value`: largest \|ln(K model / K file)\| of a two-phase stream at the saved phase compositions, for compounds above 1e-5 in both phases | 0.05 |
-| `model` | `phase`: vapour fraction from a flash at the saved T, P and composition (same 0.1 K allowance as above) | 0.01 |
+| `model` | `phase`: vapour fraction from a flash at the saved T, P and composition (same 0.1 K allowance as above). A pure fluid whose K-value is within the `k_value` limit of 1 is at its boiling point, where T and P do not fix the split: listed as not checked | 0.01 |
 | `model` | `enthalpy`: molar enthalpy with the saved phase split | 100 J/mol |
 | `model` | `duty`: enthalpy change across a unit, model against saved stream enthalpies | 5 % or the enthalpy limit |
-| `file` | `balance`: saved duty against the saved stream enthalpies, with the heat of reaction for conversion, equilibrium and stirred-tank reactors | 1 % or 5 J/mol |
+| `file` | `balance`: saved duty against the saved stream enthalpies, with the heat of reaction for conversion, equilibrium and stirred-tank reactors | 1 % or 5 J/mol, plus the enthalpy of a mass gap below 0.1 % |
 | `file` | mass balances (0.1 %), outlet temperatures, pressures, vapour fractions and split ratios against the specification, and recycle blocks that did not converge (1 %) | fixed |
 
 `--limit METRIC=VALUE` changes the first five. `--verbose` lists every comparison. The report also names correlations and binary parameters the file lacks, and everything that was not checked with the reason: streams with a second liquid or a solid, unsupported property packages, and units whose streams use different packages. Streams written by a CAPE-OPEN or custom unit may carry the phase split of another property model; the report says so where it applies.

@@ -1,4 +1,5 @@
 """Flash check of solved states, `audit`, and the diagnostics fixed in v0.4.0."""
+import importlib.util
 import json
 import logging
 import math
@@ -15,7 +16,7 @@ import fixture
 from dwsim2idaes import audit as audit_module
 from dwsim2idaes import runtime as rt
 from dwsim2idaes.analysis import (
-    _resolve_target, optimize_flowsheet, parametric_sweep, sensitivity_analysis)
+    _resolve_target, grid_sweep, optimize_flowsheet, parametric_sweep, sensitivity_analysis)
 from dwsim2idaes.api import Validation, convert_file, load_module, validate
 from dwsim2idaes.audit import audit_file, audit_flowsheet
 from dwsim2idaes.cli import main
@@ -551,3 +552,138 @@ def test_audit_lists_what_the_file_lacks(tmp_path):
     text = audit_flowsheet(fs).report()
     assert "1 of 1 pairs have no NRTL parameters and are treated as ideal: Ethanol/Water" in text
     assert "liquid density from the Rackett equation: Ethanol, Water" in text
+
+
+def test_audit_takes_the_stored_mass_flow(tmp_path, package):
+    """Stored enthalpies are per kg. DWSIM's mass flow is not always molar flow times molar
+    mass: CoolProp's incompressible fluids have another one, and mole fractions of a custom
+    unit need not add up to 1."""
+    fs = read_flowsheet(_file(tmp_path / "a.dwxml", package))
+    for s in fs.streams.values():
+        s.flow_mass *= 0.5
+    cooler = next(u for u in fs.units.values() if u.tag == "COOLER")
+    cooler.params["DeltaQ"] = 0.5 * float(cooler.params["DeltaQ"])
+    a = audit_flowsheet(fs)
+    assert a.exit_code == 0 and not a.findings, a.report()
+    for s in fs.streams.values():
+        s.flow_mass = float("nan")              # not stored: molar flow times molar mass
+    assert _found(audit_flowsheet(fs)) == {("file", "COOLER", "energy balance")}
+
+
+def test_audit_accepts_the_enthalpy_of_an_accepted_mass_gap(tmp_path, package):
+    """0.07 % too much liquid passes the mass balance. Its enthalpy, 9 J per mole of feed
+    from an arbitrary zero, is the same gap and no second contradiction."""
+    a = audit_file(_file(tmp_path / "g.dwxml", package, liquid=1.0011))
+    rows = {u["check"]: u for u in a.units if u["unit"] == "FLASH" and u["origin"] == "file"}
+    assert 5e-4 < abs(rows["mass balance"]["found"]) < 1e-3
+    assert abs(rows["energy balance"]["deviation"]) > audit_module.ENERGY_FLOOR * F2
+    assert not a.findings and a.exit_code == 0
+
+
+def _pure_propane(path, T, vf):
+    """A valve that lets propane down to 4.73 bar, where the converted model boils it at 273.10 K."""
+    z = {"Propane": 1.0}
+    return fixture.write(path, [
+        fixture.stream("MAT-in", "IN", 290.0, 1.5e6, 1.0, z, 0.0),
+        fixture.stream("MAT-out", "OUT", T, 4.73e5, 1.0, z, vf),
+    ], [fixture.unit("VALV-1", "V", "Valve", ["MAT-in"], ["MAT-out"], CalcMode="OutletPressure",
+                     OutletPressure=4.73e5)], compounds=("Propane",))
+
+
+@pytest.mark.parametrize("vf", [0.56, 1.0])
+def test_audit_of_a_boiling_pure_fluid(tmp_path, vf):
+    """0.35 K below the boiling point of the model, 1 % in vapour pressure: T and P do not say
+    how much of it is vapour, so a flash that finds none contradicts nothing."""
+    a = audit_file(_pure_propane(tmp_path / "p.dwxml", 272.753, vf))
+    out = next(s for s in a.streams if s["stream"] == "OUT")
+    assert a.exit_code == 0 and not a.findings and "phase" not in out["checks"]
+    assert any(s["what"] == "phase split of stream OUT" and "pure fluid" in s["reason"] for s in a.skipped)
+    if vf < 1.0:
+        assert out["checks"]["k_value"]["deviation"] == pytest.approx(-0.0094, abs=2e-4)
+    # 5 K are another vapour pressure (16 %), whatever the phase
+    a = audit_file(_pure_propane(tmp_path / "q.dwxml", 268.0, vf))
+    assert a.exit_code == 1 and ("model", "OUT", "phase") in _found(a)
+    assert vf == 1.0 or ("model", "OUT", "k_value") in _found(a)
+
+
+def test_split_of_a_nearly_pure_fluid_is_not_confirmed(package):
+    """Any vapour fraction fits within the 0.1 K of the check, so none is confirmed."""
+    sb = package.sb
+    z = {"Methane": 1e-7, "Propane": 1.0 - 1e-7}
+    _put(sb, 0.3, z, z, 300.0)
+    sb.pressure.set_value(4.73e5)
+    model = fugacity_model(sb)
+    T, _ = saturation(model, 273.0, np.array([z[j] for j in model.comps]), "bubble")
+    for off, checked in ((0.0, 0), (5.0, 1)):
+        for v in (sb.temperature, *sb._teq.values()):
+            v.set_value(T + off)
+        for n, v in z.items():
+            sb.mole_frac_comp[n].set_value(v)
+        for phase, share in (("Vap", 1.0), ("Liq", 0.0)):
+            sb.phase_frac[phase].set_value(share)
+        check = check_equilibrium(package._m)
+        assert check["checked"] == checked and not check["false_equilibrium"]
+        assert len(check["unknown"]) == 1 - checked
+    _put(sb, *_split(package), T2)
+
+
+def test_log_messages_stay_out_of_the_json(capfd, monkeypatch):
+    """IDAES sends its log to stdout. One Pyomo error there made `validate --json` unreadable."""
+    from dwsim2idaes.cli import _quiet
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])    # Pyomo is silent if pytest has one there
+    _quiet()
+    for name in ("pyomo.core", "idaes.init"):
+        logging.getLogger(name).error("no value for a variable")
+    out, err = capfd.readouterr()
+    assert out == "" and err.count("no value for a variable") == 2
+
+
+def test_survey_counts_contradicted_states():
+    path = os.path.join(os.path.dirname(__file__), "..", "validation", "run_samples.py")
+    spec = importlib.util.spec_from_file_location("run_samples", path)
+    survey = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(survey)
+    row = {"mode": "strict", "units": 1, "cut": 0, "model": "PR", "status": "optimal", "optimal": True, "summary": {}}
+    old = [dict(row, file="a.dwxmz"), dict(row, file="b.dwxmz")]        # written before the check existed
+    new = [dict(old[0], states_checked=3, states_unknown=0, states_false=["u_T.properties_out[0.0]"]),
+           dict(old[1], states_checked=2, states_unknown=1, states_false=[])]
+    assert "contradicted" not in survey.report(old)
+    assert "independent flash: 1 of 5 (in a.dwxmz); no answer for 1 more" in survey.report(new)
+    assert "| ... contradicted by the flash check | 0 | 1 |" in survey.compare(old, new)
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_studies_reject_a_false_equilibrium(tmp_path, monkeypatch):
+    """At 70 bar the solver leaves the feed "all vapour" at some temperatures, and the duty is
+    7.5 % off. Such a point was an optimal row of a sweep, with a line in the log at most."""
+    m = validate(convert_file(fixture.cooler_flash(tmp_path / "cf.dwxmz")), keep_model=True).model
+    real = rt.solve
+
+    def solve(model, **kwargs):
+        results = real(model, **kwargs)
+        if pyo.value(model.fs.u_COOLER.outlet.temperature[0]) > 230.5:
+            results.dwsim2idaes_equilibrium["false_equilibrium"] = [{"block": "u_COOLER.x"}]
+        return results
+
+    monkeypatch.setattr(rt, "solve", solve)
+    path, duty = "u_COOLER.outlet.temperature", {"Q": "u_COOLER.heat_duty"}
+    good, bad = grid_sweep(m, {"T": (path, [230.0, 231.0])}, duty).rows
+    assert good["optimal"] and good["status"] == "optimal" and good["outputs"]["Q"] < 0.0
+    assert not bad["optimal"] and bad["status"] == "no phase equilibrium in u_COOLER.x"
+    assert math.isnan(bad["outputs"]["Q"])
+    # the next point starts from the converged state, and the model is left at a solved point
+    starts = []
+    monkeypatch.setattr(rt, "solve", lambda model, **kw: (
+        starts.append(pyo.value(model.fs.u_COOLER.heat_duty[0])), solve(model, **kw))[1])
+    base = pyo.value(m.fs.u_COOLER.heat_duty[0])
+    rows = parametric_sweep(m, path, [231.0, 230.0, 232.0], duty, restore=False).rows
+    assert [r["optimal"] for r in rows] == [False, True, False]
+    assert starts[0] == base and starts[1] != pytest.approx(base, rel=1e-4)
+    assert pyo.value(m.fs.u_COOLER.outlet.temperature[0]) == 230.0
+    assert pyo.value(m.fs.u_COOLER.heat_duty[0]) == pytest.approx(rows[1]["outputs"]["Q"])
+    monkeypatch.setattr(rt, "solve", solve)
+    # one side of the difference is left, as after a failed solve
+    assert math.isfinite(sensitivity_analysis(m, {"T": path}, duty, rel_step=0.004).jacobian["Q"]["T"])
+    r = optimize_flowsheet(m, m.fs.u_COOLER.heat_duty[0], {"T": (path, 231.0, 240.0)}, sense="maximize")
+    assert not r.optimal and "no phase equilibrium" in r.status and math.isnan(r.optimal_decisions["T"])

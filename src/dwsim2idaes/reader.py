@@ -130,8 +130,9 @@ def _groups(c: ET.Element, tag: str) -> Optional[Dict[int, int]]:
     out: Dict[int, int] = {}
     for item in e.findall("Item"):
         gid, n = _f(item.get("GroupID")), _f(item.get("Value"))
-        # an unreadable entry must not vanish: id -1 is unknown to every table and stops the conversion
-        gid, n = (int(gid), int(n)) if math.isfinite(gid) and math.isfinite(n) else (-1, 1)
+        # an entry that is no pair of integers must not vanish or be rounded into another group:
+        # id -1 is unknown to every table and stops the conversion
+        gid, n = (int(gid), int(n)) if gid.is_integer() and n.is_integer() else (-1, 1)
         if n != 0:
             out[gid] = out.get(gid, 0) + n
     return out
@@ -272,6 +273,7 @@ def _read_reactions(root: ET.Element, fs: Flowsheet) -> None:
             dh_j_mol = sum(nu * fs.compounds[c].ig_hf for c, nu in stoich.items()) / abs(stoich[base])
         else:
             dh_j_mol = 0.0
+        approach = _f(r.findtext("Approach"), 0.0)
         fs.reaction_defs[rid] = Reaction(
             id=rid,
             name=(r.findtext("Name") or rid).strip(),
@@ -285,7 +287,7 @@ def _read_reactions(root: ET.Element, fs: Flowsheet) -> None:
             k_type=(r.findtext("KExprType") or "").strip(),
             k_value=_f(r.findtext("ConstantKeqValue")),
             k_basis=(r.findtext("ReactionBasis") or "").strip(),
-            k_approach=_f(r.findtext("Approach"), 0.0) or 0.0,
+            k_approach=approach if math.isfinite(approach) else 0.0,
         )
     for rs in root.findall("ReactionSets/ReactionSet"):
         rsid = (rs.findtext("ID") or "").strip()
@@ -356,6 +358,7 @@ def _read_stream(obj: ET.Element, sid: str) -> Stream:
     s.flow_mass = mix.get("massflow", float("nan"))
     h = mix.get("enthalpy", float("nan"))           # kJ/kg
     s.enth_mass = h * 1000.0
+    s.density = mix.get("density", float("nan"))    # kg/m3
     s.z = _phase_x(_phase(obj, _PH_MIX))
     s.vapor = PhaseState(fraction=frac(vap), x=_phase_x(vap_ph))
     s.liquid = PhaseState(fraction=frac(liq), x=_phase_x(liq_ph))
@@ -451,6 +454,9 @@ def read_flowsheet(path: str) -> Flowsheet:
 
     fs = Flowsheet(name=os.path.splitext(os.path.basename(path))[0], source_file=os.path.basename(path))
     fs.dwsim_version = (root.findtext("GeneralInfo/BuildVersion") or "").strip()
+    for tag in ("SelectedUnitSystem1", "SelectedUnitSystem"):
+        for c in root.findall(f"Settings/{tag}/*"):
+            fs.display_units.setdefault(c.tag, (c.text or "").strip())
     _read_compounds(root, fs)
     _read_packages(root, fs)
     _read_reactions(root, fs)
@@ -486,6 +492,9 @@ def read_flowsheet(path: str) -> Flowsheet:
                 params=_unit_params(obj),
                 package_id=(obj.findtext("PropertyPackage") or "").strip(),
                 calculated=_b(obj.findtext("Calculated")))
+            if cls in ("DistillationColumn", "AbsorptionColumn"):
+                from .column_convert import read_native_column
+                fs.units[oid].params["Column"] = read_native_column(obj)     # stages, specs, profile
 
     # --- connectivity -----------------------------------------------------------
     for uid, unit in fs.units.items():

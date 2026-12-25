@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import pyomo.environ as pyo
 
+from . import purefluid
 from . import runtime as rt
 
 
@@ -73,6 +74,11 @@ def _fixed_variable(m, target: Union[str, Any], name: str):
     var = _resolve_target(m, target)
     if not getattr(var, "is_variable_type", lambda: False)() or not var.fixed:
         raise ValueError(f"{name} must refer to a fixed scalar variable")
+    unit = var.parent_block()
+    while unit is not None and not getattr(unit, "held", False):
+        unit = unit.parent_block()
+    if unit is not None and not any(var.parent_block() is state for state, _, _ in unit._products.values()):
+        raise ValueError(f"{name} has no effect: column {unit.local_name} did not solve and is held at its DWSIM products")
     return var
 
 
@@ -85,6 +91,24 @@ def _eval_output(m, spec: Union[str, Callable, Any]) -> float:
         return float(pyo.value(val))
     except Exception:
         return float("nan")
+
+
+def _outcome(m, res) -> Tuple[bool, str]:
+    """(usable, status) of a solve.
+
+    Two kinds of converged points count as failures. In one, the flash check contradicts a
+    state, whatever the solver says: the duty of a stream that should have condensed is
+    wrong by a heat of vaporisation. In the other, a pure fluid has left the phase it was
+    modelled in.
+    """
+    status = str(res.solver.termination_condition)
+    if not rt._ok(res):
+        return False, status
+    false = getattr(res, "dwsim2idaes_equilibrium", {}).get("false_equilibrium")
+    if false:
+        return False, "no phase equilibrium in " + ", ".join(r["block"] for r in false)
+    invalid = purefluid.invalid_states(m)
+    return not invalid, "; ".join(invalid) or status
 
 
 @dataclass
@@ -137,27 +161,33 @@ def parametric_sweep(
 
 def _sweep_points(m, variables, points, outputs, restore, solve_kwargs):
     initial = rt._snapshot(m) if restore else None
+    good = None                 # the last solved point, once the model has left it
     rows = []
     try:
         for point in points:
             before = rt._snapshot(m)
+            good = good or before
             start = time.perf_counter()
             for v, value in zip(variables.values(), point):
                 v.fix(value)
             try:
                 res = rt.solve(m, **(solve_kwargs or {}))
-                ok = rt._ok(res)
-                status = str(res.solver.termination_condition)
+                converged = rt._ok(res)
+                ok, status = _outcome(m, res)
             except Exception as err:
-                ok, status = False, f"error: {str(err)[:120]}"
-            if not ok:
-                rt._restore(before)
+                ok, converged, status = False, False, f"error: {str(err)[:120]}"
+            if ok:
+                good = None
+            elif not converged:
+                rt._restore(before)     # a converged false equilibrium is still the better start
             values = {k: _eval_output(m, spec) if ok else float("nan") for k, spec in outputs.items()}
             rows.append(dict(inputs=dict(zip(variables, point)), optimal=ok, status=status,
                              seconds=time.perf_counter() - start, outputs=values))
     finally:
         if initial is not None:
             rt._restore(initial)
+        elif good is not None:
+            rt._restore(good)
     return rows
 
 
@@ -297,7 +327,7 @@ def sensitivity_analysis(
                 v.fix(u0 + sign * h)
                 try:
                     res = rt.solve(m, **kw)
-                    if rt._ok(res):
+                    if _outcome(m, res)[0]:
                         vals_pm[sign] = {o: _eval_output(m, ospec) for o, ospec in outputs.items()}
                 except Exception:
                     pass
@@ -392,8 +422,8 @@ def optimize_flowsheet(
         ``"minimize"`` (default) or ``"maximize"``.
 
     Raises ``ValueError``, with all specifications unchanged, if freeing the decision
-    variables does not give one degree of freedom each.  If the solve fails, the
-    optimal objective and decisions are NaN.
+    variables does not give one degree of freedom each.  If the solve fails, or ends in
+    a state that is no phase equilibrium, the optimal objective and decisions are NaN.
     """
     if sense not in ("minimize", "maximize"):
         raise ValueError("sense must be 'minimize' or 'maximize'")
@@ -442,8 +472,7 @@ def optimize_flowsheet(
     dof = rt.dof(m)
     t0 = time.time()
     res = rt.solve(m, tee=tee, solver=solver, options=options, smoothing=smoothing)
-    ok = rt._ok(res)
-    status = str(res.solver.termination_condition)
+    ok, status = _outcome(m, res)
     opt_obj = float(pyo.value(obj_expr)) if ok else float("nan")
     # a failed run leaves the last iterate in the model; it is not a result
     opt_dec = {k: float(pyo.value(v)) if ok else float("nan") for k, v in resolved_dec.items()}

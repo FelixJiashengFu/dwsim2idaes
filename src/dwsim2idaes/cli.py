@@ -20,7 +20,12 @@ from .thermo import SUPPORTED_PACKAGES
 
 def _quiet():
     for name in ("idaes", "pyomo"):
-        logging.getLogger(name).setLevel(logging.ERROR)
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.ERROR)
+        for handler in logger.handlers:
+            # IDAES logs to the stdout it found when it was imported, which breaks --json
+            if type(handler) is logging.StreamHandler:
+                handler.setStream(sys.__stderr__ or sys.stderr)
 
 
 def _conversion_args(p):
@@ -47,8 +52,10 @@ def _cmd_inspect(a) -> int:
     print(f"  material streams: {len(fs.streams)}, energy streams: {len(fs.energy_streams)}")
     print("  unit operations:")
     for kind, n in sorted(info["unit_kinds"].items()):
-        state = ("converted" if kind in SUPPORTED_UNITS else
-                 "unsupported" if kind in info["unsupported_units"] else "passed through / ignored")
+        state = ("unsupported" if kind in info["unsupported_units"] else
+                 "converted" if kind in SUPPORTED_UNITS else "passed through / ignored")
+        if state == "unsupported" and kind in SUPPORTED_UNITS and n > 1:
+            state = "not all convertible"       # columns are judged one by one
         print(f"    {n:3d} x {kind:<28} {state}")
     try:
         from .codegen import convert
@@ -375,7 +382,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         epilog="exit codes:\n"
                "  0  the converted property model reproduces the stored results\n"
                "  1  the converted property model deviates by more than a limit\n"
-               "  2  the file cannot be read, or none of its property packages can be converted\n"
+               "  2  the file cannot be read, or no stored stream has a convertible property package\n"
                "  3  the property model agrees, but numbers inside the file contradict each other\n"
                "     (an unconverged or edited flowsheet)")
     p.add_argument("file")

@@ -244,15 +244,15 @@ The equations above are the textbook form. DWSIM multiplies the liquid fugacity 
 \end{cases}
 ```
 
-with $`\rho_w/M_w = 996/18\ \mathrm{kmol/m^3}`$, a linear blend of the two fugacities in between (a switch at $`T_c`$ before DWSIM 5.8), and $`\varepsilon = 100\ \mathrm{Pa}`$ to round the corner for IPOPT. $`H^{cp}`$ and $`C`$ come from Sander's compilation (Atmos. Chem. Phys. 23, 10901, 2023); compounds outside DWSIM's list get nitrogen's values, or an extrapolated vapour pressure in newer versions. The choice is checked against the two-phase streams stored in the file and reported in the conversion notes. Below the coldest stream $`H_i`$ is bent down, so that the bubble point that the smooth VLE formulation solves for stays inside the temperature bounds.
+with $`\rho_w/M_w = 996/18\ \mathrm{kmol/m^3}`$, a linear blend of the two fugacities in between (Raoult's law has no such interval and switches at $`T_c`$), and $`\varepsilon = 100\ \mathrm{Pa}`$ to round the corner for IPOPT. $`H^{cp}`$ and $`C`$ come from Sander's compilation (Atmos. Chem. Phys. 23, 10901, 2023); DWSIM 8.4.5 and later have constants for 168 compounds and extrapolate the vapour pressure of the others; earlier versions had 18 and used nitrogen's values for the rest. The choice is checked against the two-phase streams stored in the file and reported in the conversion notes. Well below the coldest stream (the note names the temperature) $`H_i`$ is bent down, so that the bubble point that the smooth VLE formulation solves for stays inside the temperature bounds.
 
 The file also names the enthalpy method:
 
 | Setting | Liquid enthalpy of the model |
 |---|---|
-| Ideal | $`h^{ig} - \Delta h^{vap} + P V^L`$ |
-| Excess | the same $`+\,h^E`$, with DWSIM's $`h^E = -RT^2\sum_i x_i\,\partial\gamma_i/\partial T`$ (each term of the Gibbs–Helmholtz sum weighted with $`\gamma_i`$) |
-| Lee–Kesler (default since 5.8) | $`h^{ig}`$ + departure of the Lee–Kesler (1975) equation of state, for the vapour as well |
+| Ideal | $`h^{ig} - \Delta h^{vap} + P V^L`$; without $`P V^L`$ in files of older builds (activity packages before 5.2.6800, Raoult's law before 5.6) |
+| Excess (default from 6.7 to 8.6.1) | the same $`+\,h^E`$, or $`-\,h^E`$ in files of DWSIM before 8.6.5, which subtracts it, with DWSIM's $`h^E = -RT^2\sum_i x_i\,\partial\gamma_i/\partial T`$ (each term of the Gibbs–Helmholtz sum weighted with $`\gamma_i`$) |
+| Lee–Kesler (default from 5.8 to 6.6 and since 8.7) | $`h^{ig}`$ + departure of the Lee–Kesler (1975) equation of state, for the vapour as well |
 
 The Lee–Kesler departure needs the reduced densities $`y`$ of the simple fluid and of n-octane at $`T_r`$, $`P_r`$: $`P_r/T_r = y\,Z(T_r, y)`$. They are variables of the state block, with that equation as constraint. $`T_r`$ and $`P_r/T_r`$ are limited to the branch of the phase (saturated or metastable), because an absent phase has no root of its own.
 
@@ -337,7 +337,7 @@ UNIFAC has $`b = c = 0`$. The combinatorial part does not depend on temperature,
 h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_m^{(i)\prime}}{S_m^{(i)}}\right].
 ```
 
-A compound without groups (ammonia, sulfuric acid) gets Wilson's K-value as in DWSIM and is left out of the sums. An unknown group stops the conversion; a main-group pair without parameters is reported in the conversion notes.
+A compound without groups (ammonia, sulfuric acid) gets Wilson's K-value as in DWSIM and is left out of the sums. An unknown group stops the conversion; a main-group pair without parameters is reported in the conversion notes. So is every pair whose value in DWSIM's own table is not the published one (74 pairs in UNIFAC, mostly with NMP, amides, glycol ethers, fluorinated and silicon groups); the published value is used there, and activity coefficients can then differ a lot from DWSIM.
 
 ---
 
@@ -357,13 +357,26 @@ In an EO solver, phase appearance and disappearance cannot be written as non-dif
 
 which satisfy the tight uniform error bound $`0 \le \min(a, b) - \mathrm{smin}_\varepsilon(a, b) \le \frac{1}{2}\sqrt{\varepsilon}`$ everywhere (achieved at $`a = b`$).
 
-2. **Cubic Complementarity VLE (`PR`, `PR78`, `SRK`)**: Replaces bubble/dew equations (which fail when light supercritical gases like $`\mathrm{CH}_4`$ or $`\mathrm{H}_2`$ are present) with smooth Fischer–Burmeister complementarity between each phase flow $`F_p \ge 0`$ and temperature/root slacks, scaled per stream by `set_vle_smoothing(m, rel=1e-4)` so $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$. This prevents IDAES's default `eps = 1 mol/s` from smearing small streams across the phase boundary.
+2. **Cubic Complementarity VLE (`PR`, `PR78`, `SRK`)**: Replaces bubble/dew equations (which fail when light supercritical gases like $`\mathrm{CH}_4`$ or $`\mathrm{H}_2`$ are present) with smooth Fischer–Burmeister complementarity between each phase flow $`F_p \ge 0`$ and temperature/root slacks, scaled per stream by `set_vle_smoothing(m, rel=1e-4)` so $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$. This prevents IDAES's fixed default of `1e-4 mol/s` from smearing small streams across the phase boundary.
 
 ### 5.2 Per-Unit Phase Pruning and the Gibbs Phase-Rule Singularity
 
 When a stream is strictly single-phase (e.g., superheated gas across a compressor or subcooled liquid across a pump), putting it in a two-phase VLE block forces the vanished phase's mole fractions onto a weakly conditioned complementarity manifold. With `phases="auto"`, `dwsim2idaes` inspects the DWSIM results on every stream touching unit $`u`$ and instantiates `m.fs.props_vap` (vapor-only) or `m.fs.props_liq` (liquid-only) whenever all attached streams share one phase. Because all three blocks expose identical `FTPx` state variables $`(F, T, P, \mathbf{z})`$, units on different phase sets (and even different property packages in multi-package flowsheets!) connect directly via standard Pyomo `Arc`s.
 
-**Pure-fluid phase-change obstruction (Gibbs Phase Rule)**: For $`N_c = 1`$ component in $`\Pi = 2`$ coexisting phases, the Gibbs phase rule yields $`F_{\mathrm{Gibbs}} = N_c - \Pi + 2 = 1`$ intensive degree of freedom—so pressure uniquely fixes temperature along $`P = P^{\mathrm{sat}}(T)`$, leaving the vapor fraction $`\beta \in [0, 1]`$ **undetermined** by $`(T, P)`$. Units where a single pure compound changes phase are therefore detected by `_blocker()` and explicitly rejected (or cut with `--cut-unsupported`) rather than silently generating a singular Jacobian.
+**Pure fluids that boil or condense (Gibbs phase rule)**: For $`N_c = 1`$ component in $`\Pi = 2`$ coexisting phases, the Gibbs phase rule leaves $`F_{\mathrm{Gibbs}} = N_c - \Pi + 2 = 1`$ intensive degree of freedom: pressure fixes temperature along $`P = P^{\mathrm{sat}}(T)`$, and the vapor fraction $`\beta \in [0, 1]`$ is **not determined** by $`(T, P)`$. Such units (and single sides of heat exchangers) therefore get a one-compound property package with both phases and *no* equilibrium condition ([`purefluid.py`](../src/dwsim2idaes/purefluid.py)). The phase regime DWSIM found closes each state:
+
+| regime | closing equation | determined by the energy balance |
+|---|---|---|
+| liquid | $`\beta = 0`$ | $`T`$ |
+| two-phase | $`\ln P^{\mathrm{sat}}(T) = \ln P`$ | $`\beta`$, from $`h = (1-\beta)\,h_L(T,P) + \beta\,h_V(T,P)`$ |
+| vapour | $`\beta = 1`$ | $`T`$ |
+
+* Two-phase streams hand over $`\beta`$ in addition to $`(F, T, P, \mathbf{z})`$; a splitter gives its outlets the $`\beta`$ of its inlet. Where such a stream enters a unit that also holds other compounds, the equilibrium equations of that one inlet state are left out: both phases have the composition of the stream, and $`T`$, $`P`$ and $`\beta`$ come from upstream.
+* A specified outlet temperature of a two-phase state is replaced by the vapor fraction of the DWSIM result (with a conversion note).
+* $`P^{\mathrm{sat}}(T)`$ is the vapour-pressure correlation of the compound, also with a cubic equation of state. That is DWSIM's own choice for a single compound: it reproduces the stored temperature of 16 of the 19 boiling pure streams in the DWSIM samples within 0.001 K (the other three leave a component separator or a distillation column), while equal fugacities of the two PR or SRK roots miss the same streams by 0.05 to 0.9 K.
+* The regimes are inputs, not results. `purefluid.check_regimes(m)` compares every state with $`T^{\mathrm{sat}}(P)`$, and `rt.solve()` logs a warning if one has left its regime. Sweeps, sensitivities and optimizations count such a point as failed.
+
+**Steam tables**: DWSIM's `SteamTables` package (IAPWS-IF97) is mapped to the IAPWS-95 Helmholtz package of IDAES with $`(F, P, h)`$ as state variables ([`steam.py`](../src/dwsim2idaes/steam.py)). Pressure and enthalpy define water in every phase, so no regime is assumed there. A temperature specification becomes the constraint $`T(h, P) = T_{\mathrm{spec}}`$, a vapor fraction $`h = (1-\beta)\,h_L^{\mathrm{sat}}(P) + \beta\,h_V^{\mathrm{sat}}(P)`$. Where a single-phase stream passes to a unit on another property package, temperature and pressure are carried over, as in DWSIM.
 
 ---
 
@@ -395,6 +408,26 @@ Notice the **Underwood (1970) LMTD approximation** used in `HeatExchanger`:
 
 Unlike the logarithmic mean $`(\Delta T_1 - \Delta T_2)/\ln(\Delta T_1/\Delta T_2)`$, $`\Delta T_{\mathrm{U}}`$ has **no $`0/0`$ removable singularity at $`\Delta T_1 = \Delta T_2`$**, equals $`\Delta T`$ identically when $`\Delta T_1 = \Delta T_2`$, is strictly monotonic, and matches exact LMTD within `0.15%` for $`\Delta T_1/\Delta T_2 \in [0.5, 2]`$.
 
+### 6.1 Equilibrium-Stage Columns (`MeshColumn`)
+
+DWSIM's own `DistillationColumn` / `AbsorptionColumn` and ChemSep columns (`CapeOpenUO`) become a [`MeshColumn`](../src/dwsim2idaes/column.py): one liquid and one vapour state block per stage from two single-phase packages, stages numbered from the top. With vapour $`V_j`$, liquid $`L_j`$, side draws $`W_j`$ (vapour) and $`U_j`$ (liquid, on stage 1 the distillate) and component feeds $`F_{j,i}`$:
+
+```math
+\begin{aligned}
+V_{j+1} y_{j+1,i} + L_{j-1} x_{j-1,i} + F_{j,i} &= (V_j + W_j)\, y_{j,i} + (L_j + U_j)\, x_{j,i}, \\
+\hat{f}_i^V(T_j, P_j, \mathbf{y}_j) &= \hat{f}_i^L(T_j, P_j, \mathbf{x}_j)\,
+\exp\!\left[a_i + b_i\left(\frac{1}{T_j} - \frac{1}{T_m}\right) + \delta_{j,i}\right], \\
+\sum_i y_{j,i} &= \sum_i x_{j,i}, \\
+V_{j+1} h^V_{j+1} + L_{j-1} h^L_{j-1} + Q^F_j + Q_j + q_j &= (V_j + W_j)\, h^V_j + (L_j + U_j)\, h^L_j.
+\end{aligned}
+```
+
+Both phases are known to exist on a stage, so no complementarity is needed, also with a cubic equation of state. $`Q_1`$ and $`Q_N`$ are the condenser and reboiler duties; the two specifications of the column (ratio, flow, duty, temperature, mole fraction, recovery, ...) close the system with zero degrees of freedom.
+
+ChemSep's vapour-pressure constants are not in the file. $`a_i`$ and $`b_i`$ are therefore regressed on the stored stage K-values, and what then remains is kept as the constant offsets $`\delta_{j,i}`$ and $`q_j`$, so that the stored profile is the base case. The same is done for a package of DWSIM whose K-values miss the stored ones by more than $`10^{-3}`$. This matters because extractive and azeotropic columns multiply an error in $`K`$: in the extractive column of the sample `Acetonitrile.dwxmz` the calibrated $`K`$ are off by 0.12% in the median and 2.5% on the worst stage, which makes the reboiler duty 46% too low; with the offsets it is off by 0.1%. A conversion note reports every calibration, and `unit.anchor.set_value(0)` removes the offsets. A column whose calibrated model still misses the stage compositions by more than 0.01 in the median or 0.1 on any stage, or whose stored profile does not close its own balances, stays cut.
+
+A solvent loop can look converged in DWSIM while its make-up and its losses differ (0.0023 mol/s in, 0.0001 mol/s out). The steady state of the closed loop is then far from the stored one, so such a recycle stays a specified stream, with a note.
+
 ---
 
 ## 7. Tear-Free Warm-Start Initialization, IPOPT Barrier Tuning & EO Optimization
@@ -405,7 +438,7 @@ Conventional IDAES flowsheet initialization requires topological sorting, select
 
 ### 7.2 IPOPT Warm-Start Barrier Parameters
 
-Default IPOPT cold-start settings (`bound_push = 0.01`, `mu_init = 0.1`) push variables away from their bounds to center the barrier trajectory. For a converged DWSIM state where vanished phases sit at $`F_p \approx 0`$, pushing away from bounds destroys the warm start. `WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}` keeps IPOPT in the local quadratic-convergence basin of Newton's method, falling back automatically to cold-start defaults only if needed.
+Default IPOPT cold-start settings (`bound_push = 0.01`, `mu_init = 0.1`) push variables away from their bounds to center the barrier trajectory. For a converged DWSIM state where vanished phases sit at $`F_p \approx 0`$, pushing away from bounds destroys the warm start. `WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}` keeps IPOPT in the local quadratic-convergence basin of Newton's method, falling back automatically only if needed: first to the VLE smoothing that IDAES declares (a fixed $`10^{-4}`$ mol/s and 0.01 K, wider than the scaled one for small streams and narrower for large ones), from whose solution the model is solved again with the scaled smoothing where that is the narrower one, and last to cold-start defaults.
 
 ### 7.3 Implicit Function Theorem Sensitivities & Simultaneous EO Optimization
 
