@@ -20,6 +20,10 @@ VF_TOL = 0.01
 
 
 def _split_error(row):
+    if row.get("not_saturated"):
+        return 1.0                              # the split fits a temperature that was not asked for
+    if row.get("compound"):
+        return abs(row["compound_in_vapor"] - row["flash_compound_in_vapor"])
     error = abs(row["vapor_fraction"] - row["flash_vapor_fraction"])
     return error if math.isfinite(error) else 1.0  # two phases where a flash finds one fluid
 
