@@ -1,4 +1,5 @@
 """Flash check of solved states, `audit`, and the diagnostics fixed in v0.4.0."""
+import importlib.util
 import json
 import logging
 import math
@@ -635,3 +636,17 @@ def test_log_messages_stay_out_of_the_json(capfd, monkeypatch):
         logging.getLogger(name).error("no value for a variable")
     out, err = capfd.readouterr()
     assert out == "" and err.count("no value for a variable") == 2
+
+
+def test_survey_counts_contradicted_states():
+    path = os.path.join(os.path.dirname(__file__), "..", "validation", "run_samples.py")
+    spec = importlib.util.spec_from_file_location("run_samples", path)
+    survey = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(survey)
+    row = {"mode": "strict", "units": 1, "cut": 0, "model": "PR", "status": "optimal", "optimal": True, "summary": {}}
+    old = [dict(row, file="a.dwxmz"), dict(row, file="b.dwxmz")]        # written before the check existed
+    new = [dict(old[0], states_checked=3, states_unknown=0, states_false=["u_T.properties_out[0.0]"]),
+           dict(old[1], states_checked=2, states_unknown=1, states_false=[])]
+    assert "contradicted" not in survey.report(old)
+    assert "independent flash: 1 of 5 (in a.dwxmz); no answer for 1 more" in survey.report(new)
+    assert "| ... contradicted by the flash check | 0 | 1 |" in survey.compare(old, new)
