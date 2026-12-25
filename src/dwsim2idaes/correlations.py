@@ -513,6 +513,16 @@ def always_henry(henry) -> bool:
     return bool(henry) and henry["switch"] is None
 
 
+def _step(u):
+    """``(1 + tanh(u)) / 2`` for ``u`` of any size.
+
+    The solver library behind IPOPT computes the derivative of tanh from cosh(u), which
+    overflows for ``|u| > 710``: IPOPT then stops before its first step. Far from the
+    switch u reaches thousands. Limited to 30 the result is 0 or 1 within 1e-26.
+    """
+    return 0.5 * (1.0 + tanh(smooth_max(smooth_min(u, 30.0), -30.0)))
+
+
 def henry_weight(henry: dict, T, tc: float):
     """Share of Henry's law in the liquid reference fugacity, 0 far below and 1 far above Tc.
 
@@ -524,10 +534,10 @@ def henry_weight(henry: dict, T, tc: float):
     and round the upper end by up to 4 %.
     """
     if henry["switch"] == "tc":
-        return 0.5 * (1.0 + tanh((T / tc - 1.0) / 0.001))
+        return _step((T / tc - 1.0) / 0.001)
     u = (T / tc - 0.98) / 0.04
     d = 0.005
-    ramp = 0.5 * (1.0 + tanh(u / (2.0 * d))) * (u**2 + d**2) ** 0.5
+    ramp = _step(u / (2.0 * d)) * (u**2 + d**2) ** 0.5
     return ramp / (1.0 + ramp**16) ** (1.0 / 16.0)
 
 
