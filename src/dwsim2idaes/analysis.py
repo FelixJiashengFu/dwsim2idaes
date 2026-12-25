@@ -74,6 +74,11 @@ def _fixed_variable(m, target: Union[str, Any], name: str):
     var = _resolve_target(m, target)
     if not getattr(var, "is_variable_type", lambda: False)() or not var.fixed:
         raise ValueError(f"{name} must refer to a fixed scalar variable")
+    unit = var.parent_block()
+    while unit is not None and not getattr(unit, "held", False):
+        unit = unit.parent_block()
+    if unit is not None and not any(var.parent_block() is state for state, _, _ in unit._products.values()):
+        raise ValueError(f"{name} has no effect: column {unit.local_name} did not solve and is held at its DWSIM products")
     return var
 
 

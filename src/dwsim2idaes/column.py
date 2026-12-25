@@ -1387,5 +1387,6 @@ def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs)
                          "converged only" if done else "not even converged", ", ".join(held))
     if "results" not in last:
         raise last["error"]
-    last["results"].dwsim2idaes_held_columns = held
+    # those that initialize() gave up are held as well
+    last["results"].dwsim2idaes_held_columns = [col["tag"] for unit, col in _columns(m, columns) if unit.held]
     return last["results"]

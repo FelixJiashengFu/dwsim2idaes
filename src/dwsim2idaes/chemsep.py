@@ -42,6 +42,7 @@ K_MODELS = {"1": "raoult", "2": "eos", "3": "gamma_phi", "4": "dechema", "5": "c
             "7": "liquid_liquid", "10": "relative_volatility"}
 ACTIVITY_MODELS = {"*": "ideal", "1": "ideal", "5": "wilson", "6": "nrtl", "7": "uniquac", "8": "unifac",
                    "11": "modified_unifac"}
+VAPORS = {"*": "ideal gas", "1": "ideal gas", "2": "virial", "3": "cubic"}      # with the gamma-phi model only
 CUBICS = {"3": "SRK", "5": "PR", "8": "PR78"}
 _CUBIC_SECTIONS = {"SRK": "Soave-RK Data", "PR": "Peng-Robinson 76 Data", "PR78": "Peng-Robinson 78 Data"}
 ENTHALPIES = {"1": "none", "2": "ideal", "3": "excess", "4": "SRK", "6": "PR", "9": "PR78"}
@@ -96,6 +97,7 @@ class ChemSepColumn:
     n_stages: int = 0
     condenser: str = "none"
     reboiler: str = "none"
+    subcooling: float = 0.0            # K, of the reflux or the bottoms; superheating of the boilup
     condenser_spec: Optional[Tuple[str, float, Optional[int]]] = None   # (type, value, component index)
     reboiler_spec: Optional[Tuple[str, float, Optional[int]]] = None
     efficiency: float = 1.0
@@ -109,10 +111,9 @@ class ChemSepColumn:
     k_model: str = ""
     activity: str = ""
     cubic: str = ""
+    vapor_model: str = "ideal gas"
     uniquac_q_prime: bool = False
     enthalpy: str = ""
-    enthalpy_vaporization_reference: bool = False    # adds Hvap(298.15 K) to both phases
-    formation_enthalpies: bool = False
     bip: Dict[str, Dict[Tuple[int, int], List[float]]] = field(default_factory=dict)   # J/mol
     unifac: Optional[dict] = None
     feeds: List[Feed] = field(default_factory=list)
@@ -395,12 +396,12 @@ def parse(text: str) -> ChemSepColumn:
     c.activity = ACTIVITY_MODELS.get(act, act)
     eos = _field(th, "Cubic EOS")
     c.cubic = CUBICS.get(eos, "" if eos in ("", "*") else eos)
+    eos = _field(th, "Equation of State", "*")
+    c.vapor_model = VAPORS.get(eos, eos)
     c.uniquac_q_prime = _field(th, "UNIQUAC model") == "2"
     en = _last(S, "Enthalpy")
     code = _field(en, "Enthalpy")
     c.enthalpy = ENTHALPIES.get(code, code)
-    c.enthalpy_vaporization_reference = _field(en, "Enthalpy reference state") == "2"
-    c.formation_enthalpies = _field(en, "Formation enthalpies") == "2"
     if c.own_thermo:
         unit = _field_eq(_last(S, "Units"), "Interaction parameter") or "J/mol"
         for key, name, n_par, scaled in (("NRTL", "nrtl", 3, 2), ("UNIQUAC", "uniquac", 2, 2),
@@ -429,6 +430,8 @@ def parse(text: str) -> ChemSepColumn:
         c.condenser_spec = _spec(_last(S, "Condenser"), "Qcondenser")
     if c.reboiler != "none":
         c.reboiler_spec = _spec(_last(S, "Reboiler"), "Qreboiler")
+    c.subcooling = max((abs(_number(_field(_last(S, end), what)) or 0.0) for end in ("Condenser", "Reboiler")
+                        for what in ("Subcooling", "Superheating")), default=0.0)
 
     # --- results --------------------------------------------------------------
     results = _last(S, "Results")
@@ -528,6 +531,8 @@ def unsupported_reason(c: ChemSepColumn) -> Optional[str]:
         return "it has side heaters or coolers"
     if c.n_pumparounds:
         return "it has pumparounds"
+    if c.subcooling:
+        return f"its condenser or reboiler works {c.subcooling:g} K away from saturation"
     if c.n_efficiencies:
         return "it has different efficiencies per stage"
     if not c.has_profile:
@@ -550,8 +555,6 @@ def unsupported_reason(c: ChemSepColumn) -> Optional[str]:
             return f"activity-coefficient model '{c.activity}' is not supported"
         if c.enthalpy not in ENTHALPIES.values():
             return f"enthalpy model '{c.enthalpy or '?'}' is not supported"
-        if c.formation_enthalpies and c.n_reactions:
-            return "formation enthalpies are included"
     if not c.feeds or c.top is None or c.bottom is None:
         return "its feed or product records are missing"
     if any(not 1 <= f.stage <= c.n_stages for f in c.feeds):

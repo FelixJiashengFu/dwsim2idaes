@@ -30,6 +30,7 @@ _DUTY = {"": 1e3, "kW": 1e3, "W": 1.0, "MW": 1e6, "kJ/h": 1 / 3.6, "kcal/h": 418
 # Median over the stages of the largest |ln K_model - ln K_stored| of the components that matter.
 K_CLOSE = 1e-3            # as good as the digits of a stored profile: nothing to calibrate
 MAX_X_ERROR = 0.01        # median error in mole fraction beyond which the model does not describe the stored column
+MAX_X_ERROR_STAGE = 0.1   # and on any stage: many equal stages of a pinch hide the others from the median
 K_TRACE = 0.1             # a trace compound off by more than this is calibrated as well
 MAX_OFFSET = 3.0          # ln K, reached by dissolved gases only
 HEAT_CLOSE = 1e-3         # part of the internal heat flow that a stage balance may miss without an offset
@@ -468,6 +469,8 @@ def chemsep_thermo(fs: Flowsheet, cs: chemsep.ChemSepColumn, names: List[str], n
         return spec
     activity = "ideal" if cs.k_model == "raoult" else cs.activity
     par: dict = {"activity": activity, "enthalpy": "excess" if cs.enthalpy == "excess" else "ideal"}
+    if cs.k_model == "gamma_phi" and cs.vapor_model != "ideal gas":
+        notes.append(f"its {cs.vapor_model} equation of state for the vapour is replaced by an ideal gas in the K-values")
     if cs.enthalpy in ("PR", "PR78", "SRK"):
         notes.append(f"its {cs.enthalpy} enthalpies are replaced by ideal-gas enthalpy minus heat of vaporisation")
     to_cal = R_CAL / chemsep.R_GAS              # thermo's functions take cal/mol
@@ -511,11 +514,12 @@ UNIQUAC_Q_PRIME = {"7732-18-5": 1.00, "67-56-1": 0.96, "64-17-5": 0.92, "71-23-8
 # ---------------------------------------------------------------------------
 # checks against the stored profile
 # ---------------------------------------------------------------------------
-def _k_deviation(ln_k, c: _Column) -> Tuple[float, float, float]:
+def _k_deviation(ln_k, c: _Column) -> Tuple[float, float, float, float]:
     """Median and maximum over the stages of the worst |d ln K| of the significant components.
 
-    Third value: the median of what this means in mole fractions, min(x, y) |d ln K|. A wrong K-value
-    of a dissolved gas or of a heavy absorbent changes next to nothing, one of a main component does.
+    Third and fourth value: the median and the maximum of what this means in mole fractions,
+    min(x, y) |d ln K|. A wrong K-value of a dissolved gas or of a heavy absorbent changes next to
+    nothing, one of a main component does.
     """
     worst, moved = [], []
     for j in range(c.n):
@@ -524,7 +528,9 @@ def _k_deviation(ln_k, c: _Column) -> Tuple[float, float, float]:
             d = np.abs(ln_k[j][sel] - np.log(c.k[j][sel]))
             worst.append(d.max())
             moved.append((np.minimum(c.x[j][sel], c.y[j][sel]) * d).max())
-    return (float(np.median(worst)), float(np.max(worst)), float(np.median(moved))) if worst else (0.0, 0.0, 0.0)
+    if not worst:
+        return 0.0, 0.0, 0.0, 0.0
+    return float(np.median(worst)), float(np.max(worst)), float(np.median(moved)), float(np.max(moved))
 
 
 def _feed_states(c: _Column) -> List[Tuple[float, float, np.ndarray, np.ndarray]]:
@@ -759,6 +765,8 @@ def _check_specs(c: _Column, fs: Flowsheet, duties: Dict[str, float]) -> None:
         if s["type"] == "duty":
             # the file repeats the specified duty as the result, even if the profile belongs to another one
             stored = duties.get(s["section"], float("nan"))
+            if stored * s["value"] < 0:        # the sign DWSIM saves depends on its version, as in UnitPlan.duties
+                s["value"] = -s["value"]
         if math.isfinite(stored) and abs(stored - s["value"]) > 0.02 * max(abs(s["value"]), abs(stored)):
             c.notes.append(f"the {what} is specified as {s['value']:.5g}, but the stored profile and the streams around the "
                            f"column belong to {stored:.5g}: the file was changed after the last run. The model uses "
@@ -984,10 +992,15 @@ def _plan(ctx, u: Unit, UnitPlan):
     if fit[2] > MAX_X_ERROR:
         raise ColumnError(f"the {model} model does not reproduce its stored K-values (median |d ln K| = {fit[0]:.2g}, "
                           f"about {fit[2]:.2g} in mole fraction)")
+    used = ref["ln_k"] if correction is None else _corrected(ref["ln_k"], c, correction, Tm)
+    worst_stage = _k_deviation(used, c)[3]
+    if worst_stage > MAX_X_ERROR_STAGE:
+        # An offset of that size would replace the model on this stage instead of correcting it.
+        raise ColumnError(f"the {model} model does not reproduce its stored K-values on every stage (an error of about "
+                          f"{worst_stage:.2g} in mole fraction on the worst one)")
     if traces:
-        c.notes.append(f"K-values of the trace compound(s) {', '.join(traces)} calibrated to the stored stage profile, two "
-                       f"constants each; the {model} model is off by a median |d ln K| of "
-                       f"{max(off[n] for n in traces):.2g} there")
+        c.notes.append(f"K-values of {', '.join(traces)} alone calibrated to the stored stage profile, two constants each; "
+                       f"the {model} model is off by a median |d ln K| of {max(off[n] for n in traces):.2g} there")
     elif correction is not None:
         c.notes.append(f"K-values calibrated to the stored stage profile, two constants per compound: median |d ln K| "
                        f"{raw[0]:.2g} -> {fit[0]:.2g}, worst stage {fit[1]:.2g}")
@@ -1001,7 +1014,6 @@ def _plan(ctx, u: Unit, UnitPlan):
     # as a constant per stage, the stored profile is the base case and the model answers to changes.
     k_offset = None
     if raw[0] > K_CLOSE or raw[1] > 10 * K_CLOSE:
-        used = ref["ln_k"] if correction is None else _corrected(ref["ln_k"], c, correction, Tm)
         k_offset = _offsets(used, c)
     start: Dict[str, float] = {}
     for section, j in (("condenser", 0), ("reboiler", -1)):
