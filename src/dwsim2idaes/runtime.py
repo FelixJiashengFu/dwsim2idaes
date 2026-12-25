@@ -22,6 +22,8 @@ from idaes.core.util.initialization import solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
+from .thermo import refresh_lee_kesler
+
 _log = logging.getLogger("dwsim2idaes")
 
 MIN_MOLE_FRAC = 1e-8
@@ -409,6 +411,7 @@ def set_initial_guess(m, streams: Dict[str, dict]):
             sb = state_block(port, t)
             if sb is not None:
                 _set_state_guess(sb, ref)
+    refresh_lee_kesler(m)
 
 
 def _data_objects(block, ctype):
@@ -480,6 +483,7 @@ def _seed_energy_terms(unit, t):
     bal = getattr(cv, "enthalpy_balances", None) if cv is not None else None
     if bal is None:
         return
+    refresh_lee_kesler(unit)
     for name in ("heat_duty", "work_mechanical"):
         var = getattr(unit, name, None)
         if var is not None and not var[t].fixed:

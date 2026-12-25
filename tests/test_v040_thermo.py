@@ -13,6 +13,7 @@ from idaes.models.properties.modular_properties import GenericParameterBlock
 
 import fixture
 from dwsim2idaes import correlations as corr
+from dwsim2idaes import lee_kesler
 from dwsim2idaes import runtime as rt
 from dwsim2idaes import thermo as th
 from dwsim2idaes.reader import read_flowsheet
@@ -248,11 +249,13 @@ def test_excess_enthalpy_follows_the_file(tmp_path, options, mode, excess):
     spec, fs = _spec(path)
     (pkg,) = fs.packages.values()
     assert enthalpy_mode(pkg) == mode and spec["excess_enthalpy"] is excess
+    assert spec.get("lee_kesler", False) == (mode == "LeeKesler") == any("Lee-Kesler" in n for n in spec["notes"])
     x = {"Ethanol": 0.3, "Water": 0.7}
-    with_, without = (_liquid_enthalpy(dict(spec, excess_enthalpy=e), 340.0, x) for e in (True, False))
+    other = {k: v for k, v in spec.items() if k != "lee_kesler"}
+    with_, without = (_liquid_enthalpy(dict(other, excess_enthalpy=e), 340.0, x) for e in (True, False))
     assert abs(with_ - without) > 50.0
-    assert _liquid_enthalpy(spec, 340.0, x) == (with_ if excess else without)
-    assert any("Lee-Kesler" in n for n in spec["notes"]) == (mode == "LeeKesler")
+    if mode != "LeeKesler":
+        assert _liquid_enthalpy(spec, 340.0, x) == (with_ if excess else without)
 
 
 @pytest.mark.parametrize("package", ["PengRobinson", "SRK", "Raoult"])
@@ -497,7 +500,7 @@ def test_gas_keeps_its_henry_constant_in_streams_without_it(tmp_path):
     A colder stream in which DWSIM has none of the gas must not see the bent curve:
     the trace would vanish from its vapour (y < 1e-20, below the bounds of IDAES).
     """
-    path = _with_gas(tmp_path / "h.dwxml", "Hydrogen", 480.0, 1e-4, 0.94)
+    path = tmp_path / "h.dwxml"
     cold = fixture.stream("MAT-cold", "COLD", 334.0, 19323.0, 1.0, {"Hydrogen": 0.0, "Water": 1.0}, 1.0)
     tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", 480.0, 2e6, 10.0, {"Hydrogen": 0.5, "Water": 0.5}, 0.5,
                                              x={"Hydrogen": 1e-4, "Water": 1 - 1e-4}, y={"Hydrogen": 0.94, "Water": 0.06}),
@@ -543,3 +546,124 @@ def test_flash_with_a_dissolved_gas_solves(tmp_path):
 def t_bub_ok(b):
     v = b.temperature_bubble["Vap", "Liq"]
     return v.lb < pyo.value(v) < pyo.value(b.temperature)
+
+
+# ---------------------------------------------------------------------------
+# Lee-Kesler enthalpies of activity-coefficient packages
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("phase, tr, pr, z0, z1, h0, h1", [
+    # tables of the 1975 paper: Z(0), Z(1), -(H-H_ig)/(R*Tc) of the simple fluid and its deviation
+    ("Liq", 0.30, 0.01, 0.0029, -0.0008, 6.045, 11.098),
+    ("Liq", 0.50, 0.01, 0.0021, -0.0009, 5.465, 8.868),
+    ("Vap", 0.70, 0.01, 0.9904, -0.0093, 0.020, 0.034),
+    ("Vap", 1.20, 1.00, 0.7858, 0.0719, 0.857, 0.349),
+])
+def test_lee_kesler_tables(phase, tr, pr, z0, z1, h0, h1):
+    out = []
+    for f in lee_kesler.FLUIDS.values():
+        t, pt = lee_kesler.limited_state(f, phase, tr, pr / tr)
+        y = lee_kesler.density(f, phase, t, pt)
+        out.append((pt / y, -lee_kesler.reduced_departures(f, t, pt, y)[0]))
+    (za, ha), (zb, hb) = out
+    assert za == pytest.approx(z0, abs=1e-4) and (zb - za) / 0.3978 == pytest.approx(z1, abs=2e-4)
+    assert ha == pytest.approx(h0, abs=2e-3) and (hb - ha) / 0.3978 == pytest.approx(h1, abs=5e-3)
+
+
+_MEOH_DMC = {"DMC": (557.0, 4.8e6, 0.336), "Methanol": (512.64, 8.097e6, 0.565)}
+
+
+@pytest.mark.parametrize("phase, T, P", [("Liq", 320.0, 1e5), ("Liq", 460.0, 3e6), ("Vap", 420.0, 1e5),
+                                         ("Vap", 470.0, 1.5e6), ("Vap", 700.0, 5e6)])
+def test_lee_kesler_enthalpy_and_entropy_are_consistent(phase, T, P):
+    """(dH/dT)_P = T*(dS/dT)_P and (dH/dP)_T = T*(dS/dP)_T + V, for the departures from the ideal gas."""
+    x = {"DMC": 0.4, "Methanol": 0.6}
+    f = lambda T, P: lee_kesler.departures(phase, T, P, x, _MEOH_DMC)
+    dT, dP = 0.01, P * 1e-4
+    hT, sT = ((b - a) / (2 * dT) for a, b in zip(f(T - dT, P), f(T + dT, P)))
+    assert hT == pytest.approx(T * sT, rel=1e-5)
+    # the residual volume follows from the entropy: V - RT/P = (dH/dP) - T*(dS/dP)
+    hP, sP = ((b - a) / (2 * dP) for a, b in zip(f(T, P - dP), f(T, P + dP)))
+    v_res = hP - T * sP
+    Z = 1.0 + v_res * P / (lee_kesler.R_DWSIM * T)
+    assert (0.0 < Z < 0.2) if phase == "Liq" else (0.6 < Z < 1.0)
+    assert lee_kesler.root_error(phase, T, P, x, _MEOH_DMC) < 1e-5
+
+
+def test_lee_kesler_state_without_a_root_is_reported():
+    x = {"DMC": 0.4, "Methanol": 0.6}
+    assert lee_kesler.root_error("Vap", 320.0, 3e6, x, _MEOH_DMC) > 1e-2        # no vapour far above saturation
+    assert lee_kesler.root_error("Liq", 530.0, 1e5, x, _MEOH_DMC) > 1e-2        # no liquid far below it
+    for phase, T, P in (("Vap", 320.0, 3e6), ("Liq", 530.0, 1e5), ("Liq", 900.0, 1e5), ("Vap", 200.0, 5e7)):
+        h, s = lee_kesler.departures(phase, T, P, x, _MEOH_DMC)                 # yet both phases have a value
+        assert -2e5 < h < 0.0 and math.isfinite(s)
+
+
+def _lk_file(tmp_path, streams):
+    path = str(tmp_path / "lk.dwxml")
+    nrtl = {("Ethanol", "Water"): dict(A12=-109.63, A21=1332.31, alpha12=0.3031)}
+    fixture.build_xml(streams, [], compounds=("Ethanol", "Water"), package="NRTL", nrtl=nrtl).write(path)
+    _edit_package(path, {"EnthalpyEntropyCpCvCalculationMode": "LeeKesler"})
+    return path
+
+
+def test_lee_kesler_enthalpy_in_the_state_block(tmp_path):
+    z = {"Ethanol": 0.35, "Water": 0.65}
+    spec, fs = _spec(_lk_file(tmp_path, [fixture.stream("MAT-in", "FEED", 355.0, 101325.0, 10.0, z, 0.0)]))
+    assert spec["lee_kesler"] is True
+    crit = {k: (c["tc"], c["pc"], c["omega"]) for k, c in spec["components"].items()}
+    _, b = _state(spec, 340.0, 101325.0, z)
+    x, y = {"Ethanol": 0.3, "Water": 0.7}, {"Ethanol": 0.6, "Water": 0.4}
+    _set_phases(b, x, y)
+
+    def expected(phase, comp, T, P):
+        h, s = lee_kesler.departures(phase, T, P, comp, crit)
+        for j, c in spec["components"].items():
+            h += comp[j] * pyo.value(corr.enth_ig_value(c["cp_ig"], T, 298.15))
+            s -= R * comp[j] * math.log(comp[j] * P / 101325.0)
+        return h, s
+
+    ig = {j: pyo.value(th.DwsimPure.entr_mol_ig_comp.return_expression(b, b.params.get_component(j), b.temperature))
+          for j in x}
+    for phase, comp in (("Liq", x), ("Vap", y)):
+        h, s = expected(phase, comp, 340.0, 101325.0)
+        assert pyo.value(b.enth_mol_phase[phase]) == pytest.approx(h, abs=1e-3)
+        assert pyo.value(b.entr_mol_phase[phase]) == pytest.approx(s + sum(comp[j] * ig[j] for j in comp), abs=1e-6)
+        # the densities satisfy their equations at the start already
+        lk = b.component(f"lee_kesler_{phase}")
+        for c in lk.component_data_objects(pyo.Constraint, descend_into=True):
+            assert abs(pyo.value(c.body) - pyo.value(c.upper)) < 1e-8
+    # a state written into the block needs a refresh, or a solve
+    b.temperature.set_value(350.0)
+    th.refresh_lee_kesler(b.parent_block())
+    assert pyo.value(b.enth_mol_phase["Liq"]) == pytest.approx(expected("Liq", x, 350.0, 101325.0)[0], abs=1e-3)
+
+
+def test_lee_kesler_note_for_a_stream_without_a_root(tmp_path):
+    z = {"Ethanol": 0.35, "Water": 0.65}
+    good = fixture.stream("MAT-1", "GOOD", 355.0, 101325.0, 1.0, z, 0.0)
+    # DWSIM calls this one a liquid although it is 200 K above the bubble point
+    bad = fixture.stream("MAT-2", "BAD", 600.0, 101325.0, 1.0, z, 0.0)
+    spec, _ = _spec(_lk_file(tmp_path, [good, bad]))
+    (note,) = [n for n in spec["notes"] if "no root" in n]
+    assert "BAD" in note and "GOOD" not in note
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_lee_kesler_flash_solves(tmp_path):
+    z = {"Ethanol": 0.35, "Water": 0.65}
+    spec, _ = _spec(_lk_file(tmp_path, [fixture.stream("MAT-in", "FEED", 355.0, 101325.0, 10.0, z, 0.3)]))
+    m, b = _state(spec, 355.0, 101325.0, z)
+    b.enth_mol, b.entr_mol                                  # build the enthalpy before solving
+    for T in (355.0, 320.0, 420.0):                          # two phases, liquid only, vapour only
+        b.temperature.fix(T)
+        m.fs.s.initialize()
+        b.temperature.fix(T)
+        rt.set_vle_smoothing(m)
+        assert pyo.check_optimal_termination(get_solver().solve(m))
+        crit = {k: (c["tc"], c["pc"], c["omega"]) for k, c in spec["components"].items()}
+        for phase in ("Liq", "Vap"):
+            x = {j: pyo.value(b.mole_frac_phase_comp[phase, j]) for j in z}
+            h = lee_kesler.departures(phase, T, 101325.0, x, crit)[0] + sum(
+                x[j] * pyo.value(corr.enth_ig_value(c["cp_ig"], T, 298.15)) for j, c in spec["components"].items())
+            assert pyo.value(b.enth_mol_phase[phase]) == pytest.approx(h, abs=0.05)

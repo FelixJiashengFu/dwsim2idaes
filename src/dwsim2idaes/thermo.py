@@ -5,10 +5,11 @@ so that generated model scripts can carry their own property data.
 """
 from __future__ import annotations
 
+import logging
 import math
 from typing import Dict, Iterable, Optional
 
-from pyomo.environ import exp, log, value, units as pyunits
+from pyomo.environ import Block, Constraint, Expression, Var, exp, log, value, units as pyunits
 
 from idaes.core import Component, LiquidPhase, VaporPhase
 from idaes.models.properties.modular_properties.eos import ceos, ceos_common
@@ -27,7 +28,10 @@ from idaes.models.properties.modular_properties.reactions.dh_rxn import constant
 from idaes.models.properties.modular_properties.state_definitions import FTPx
 
 from . import correlations as corr
+from . import lee_kesler
 from .ir import Flowsheet, PropertyPackage
+
+_log = logging.getLogger("dwsim2idaes")
 
 R_CAL = 1.98721  # cal/(mol*K), exact constant used in DWSIM NRTL/UNIQUAC/Wilson
 
@@ -614,6 +618,8 @@ class _ActivityLiquidBase(Ideal):
 
     @classmethod
     def enth_mol_phase(cls, b, p):
+        if cls._option(b, "lee_kesler"):
+            return _ig_mixture(b, p, "enth_mol_ig_comp") + _lee_kesler_departures(b, p)[0]
         h = Ideal.enth_mol_phase(b, p)
         if cls._option(b, "excess_enthalpy"):
             hE = cls._excess_enthalpy(b, p, cls._phase_x(b, p), _T(b, b.temperature))
@@ -622,6 +628,8 @@ class _ActivityLiquidBase(Ideal):
 
     @classmethod
     def entr_mol_phase(cls, b, p):
+        if cls._option(b, "lee_kesler"):
+            return _ig_entropy(b, p) + _lee_kesler_departures(b, p)[1]
         s = Ideal.entr_mol_phase(b, p)
         if cls._option(b, "excess_enthalpy"):
             Tk = _T(b, b.temperature)
@@ -629,6 +637,106 @@ class _ActivityLiquidBase(Ideal):
             sE = (hE - gE) / Tk * pyunits.J / pyunits.mol / pyunits.K
             s = s + pyunits.convert(sE, b.params.get_metadata().derived_units.ENTROPY_MOLE)
         return s
+
+
+def _ig_mixture(b, p, method: str):
+    """Mole-fraction average of an ideal-gas property over the components of phase ``p``."""
+    mf = b.get_mole_frac(p)
+    return sum(mf[p, j] * getattr(DwsimPure, method).return_expression(b, b.params.get_component(j), b.temperature)
+               for j in b.components_in_phase(p))
+
+
+def _ig_entropy(b, p):
+    """Entropy of phase ``p`` as an ideal-gas mixture at its temperature and pressure."""
+    mf = b.get_mole_frac(p)
+    mixing = sum(mf[p, j] * log(mf[p, j] * b.pressure / b.params.pressure_ref) for j in b.components_in_phase(p))
+    return _ig_mixture(b, p, "entr_mol_ig_comp") - Ideal.gas_constant(b) * mixing
+
+
+def _lee_kesler_departures(b, p):
+    """``(enthalpy, entropy)`` departure of phase ``p`` from the ideal gas, with units.
+
+    Adds the reduced temperature of the phase and the reduced densities of the two
+    reference fluids to the state block, with their equations.  They start at the
+    solution for the present state, so a value read from a solved model is right even
+    if it is the first use of the enthalpy; :func:`refresh_lee_kesler` repeats that
+    after a state has been written into the block without solving it.
+    """
+    lk = b.component(f"lee_kesler_{p}")
+    if lk is None:
+        crit = {}
+        for j in b.components_in_phase(p):
+            d = _dw(b.params.get_component(j))
+            crit[j] = (d["tc"], d["pc"], d["omega"])
+        mf = b.get_mole_frac(p)
+        phase = "Vap" if b.params.get_phase(p).is_vapor_phase() else "Liq"
+        T = _T(b, b.temperature)
+        P = pyunits.convert(b.pressure, to_units=pyunits.Pa) / pyunits.Pa
+        tc, vc, omega = lee_kesler.pseudo_critical({j: mf[p, j] for j in crit}, crit)
+
+        lk = Block(doc="Lee-Kesler equation of state")
+        b.add_component(f"lee_kesler_{p}", lk)
+        lk.tr = Var(initialize=0.7, doc="reduced temperature")
+        lk.y = Var(list(lee_kesler.FLUIDS), initialize=1.0, doc="reduced density of the reference fluids")
+        lk.phase = phase
+        lk.temperature = Expression(expr=T)
+        lk.temperature_crit = Expression(expr=tc)
+        lk.omega = Expression(expr=omega)
+        lk.p_over_t = Expression(expr=lee_kesler.reduced_p_over_t(T, P, vc, omega))
+        lk.tr_eqn = Constraint(expr=lk.tr * lk.temperature_crit == lk.temperature)
+        lk.state = Expression(list(lee_kesler.FLUIDS), ["tr", "p_over_t"])
+        lk.departure = Expression(list(lee_kesler.FLUIDS), ["enth", "entr"])
+        lk.y_eqn = Constraint(list(lee_kesler.FLUIDS))
+        for name, f in lee_kesler.FLUIDS.items():
+            if phase == "Liq":
+                lk.y[name].setlb(lee_kesler.Y_LIQ_MIN)
+            lk.state[name, "tr"], lk.state[name, "p_over_t"] = lee_kesler.limited_state(f, phase, lk.tr, lk.p_over_t)
+            t, pt = lk.state[name, "tr"], lk.state[name, "p_over_t"]
+            lk.y_eqn[name] = lee_kesler.p_over_t(f, t, lk.y[name]) == pt
+            lk.departure[name, "enth"], lk.departure[name, "entr"] = lee_kesler.reduced_departures(f, t, pt, lk.y[name])
+        h, s = lee_kesler.mix(lk.tr, lk.temperature, lk.omega, *(
+            [lk.departure[name, "enth"], lk.departure[name, "entr"]] for name in lee_kesler.FLUIDS))
+        lk.enth, lk.entr = Expression(expr=h), Expression(expr=s)
+        _start_lee_kesler(lk)
+    du = b.params.get_metadata().derived_units
+    return (pyunits.convert(lk.enth * pyunits.J / pyunits.mol, du.ENERGY_MOLE),
+            pyunits.convert(lk.entr * pyunits.J / pyunits.mol / pyunits.K, du.ENTROPY_MOLE))
+
+
+def _start_lee_kesler(lk) -> None:
+    """Solve the equations of one ``lee_kesler_<phase>`` block for the state its parent holds."""
+    try:
+        tr = value(lk.temperature) / value(lk.temperature_crit)
+        lk.tr.set_value(tr)
+        for name, f in lee_kesler.FLUIDS.items():
+            t, pt = lee_kesler.limited_state(f, lk.phase, tr, value(lk.p_over_t))
+            lk.y[name].set_value(lee_kesler.density(f, lk.phase, t, pt))
+    except (ValueError, ArithmeticError, TypeError) as err:      # no state yet
+        _log.debug("no start for %s: %s", lk.name, err)
+
+
+def refresh_lee_kesler(block) -> None:
+    """Bring the Lee-Kesler densities below ``block`` in line with the states written into it.
+
+    The enthalpy of a package with Lee-Kesler departures depends on solved variables.
+    Code that sets temperature, pressure or composition of a state block and reads an
+    enthalpy without solving has to call this first.
+    """
+    for lk in block.component_data_objects(Block, descend_into=True):
+        if lk.local_name.startswith("lee_kesler_"):
+            _start_lee_kesler(lk)
+
+
+class DwsimLeeKeslerVapor(Ideal):
+    """Ideal-gas fugacities with Lee-Kesler enthalpy and entropy, as in DWSIM's activity packages."""
+
+    @staticmethod
+    def enth_mol_phase(b, p):
+        return _ig_mixture(b, p, "enth_mol_ig_comp") + _lee_kesler_departures(b, p)[0]
+
+    @staticmethod
+    def entr_mol_phase(b, p):
+        return _ig_entropy(b, p) + _lee_kesler_departures(b, p)[1]
 
 
 class DwsimNRTL(_ActivityLiquidBase):
@@ -841,6 +949,28 @@ def _henry_entries(fs: Flowsheet, names: Iterable[str], t_min: float, t_lo: floa
     return entries, notes
 
 
+def _outside_lee_kesler(fs: Flowsheet, pkg: PropertyPackage, names) -> list:
+    """Tags of the package's streams at whose state a phase has no Lee-Kesler root.
+
+    :func:`lee_kesler.departures` then gives the value at the end of the branch.
+    """
+    crit = {n: (fs.compounds[n].tc, fs.compounds[n].pc, fs.compounds[n].omega) for n in names}
+    out = []
+    for s in fs.streams.values():
+        if s.package_id != pkg.id or not (s.flow_mol > 0 and s.temperature > 0 and s.pressure > 0):
+            continue
+        for phase, frac, ph in (("Vap", s.vapor_fraction, s.vapor), ("Liq", 1.0 - s.vapor_fraction, s.liquid)):
+            x = {n: v for n, v in (ph.x if 1e-6 < frac < 1.0 - 1e-6 else s.z).items() if n in crit and v > 1e-9}
+            if frac <= 1e-6 or not x:
+                continue
+            total = sum(x.values())
+            x = {n: v / total for n, v in x.items()}
+            if not lee_kesler.root_error(phase, s.temperature, s.pressure, x, crit) < 1e-4:
+                out.append(s.tag)
+                break
+    return out
+
+
 def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterable[str]] = None,
                 t_range=None, p_range=None, flow_max=None) -> dict:
     """Collect everything the IDAES property package needs, as plain data."""
@@ -860,6 +990,8 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
     f_nom = max(fl + [1.0])
 
     comps, notes = {}, []
+    mode = enthalpy_mode(pkg)
+    lk = model in ACTIVITY_MODELS and mode == "LeeKesler"
     needs_hvap = model not in CUBIC_MODELS
     henry = {}
     if model not in CUBIC_MODELS:
@@ -885,7 +1017,7 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
         if needs_hvap:
             hv = corr.hvap_spec(c.db, c.hvap.eq, c.hvap.coeffs, allow_pitzer=True, omega=c.omega,
                                 mw=c.mw, nbp=c.nbp, tc=c.tc)
-            if hv["form"] == "pitzer":
+            if hv["form"] == "pitzer" and not lk:       # Lee-Kesler enthalpies do not use it
                 notes.append(
                     f"compound '{n}' has no Hvap correlation in the file; Pitzer's acentric-factor "
                     "correlation is used for liquid enthalpy"
@@ -943,7 +1075,6 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
             if a in names and b in names:
                 wilson[f"{fs.compounds[a].key}|{fs.compounds[b].key}"] = dict(rec)
 
-    mode = enthalpy_mode(pkg)
     excess = model in ACTIVITY_MODELS and mode in ("Excess", "LiqCp_Excess")
     if model == "Ideal" and mode in ("Excess", "ExpData", "LiqCp_Excess"):
         notes.append(f"DWSIM enthalpy mode '{mode}' is mapped to the ideal form H_liq = H_ig - Hvap")
@@ -951,13 +1082,17 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
         notes.append(
             f"{model} uses an ideal-gas vapour phase with modified Raoult's law "
             f"(gamma-phi VLE{', Poynting factor' if _poynting_enabled(pkg) else ''}; "
-            f"{'with' if excess else 'without'} excess enthalpy, as the file asks)"
+            f"{'Lee-Kesler enthalpies' if lk else 'with excess enthalpy' if excess else 'without excess enthalpy'}, "
+            "as the file asks)"
         )
-        if mode == "LeeKesler":
-            notes.append(
-                "the DWSIM file asks for Lee-Kesler enthalpies with this activity-coefficient package; the "
-                "model uses H_liq = H_ig - Hvap, so liquid enthalpies can differ by some kJ/mol and duties with them"
-            )
+        if lk:
+            outside = _outside_lee_kesler(fs, pkg, names)
+            if outside:
+                notes.append(
+                    f"the Lee-Kesler equation has no root for a phase of stream(s) {', '.join(outside[:5])}"
+                    f"{' ...' if len(outside) > 5 else ''} at the stored state; its enthalpy is taken at the "
+                    "end of the liquid or vapour branch and can differ from DWSIM's"
+                )
         elif mode in ("ExpData", "LiqCp_Excess"):
             notes.append(f"DWSIM enthalpy mode '{mode}' (liquid heat capacities) is replaced by "
                          f"H_liq = H_ig - Hvap{' + excess enthalpy' if excess else ''}")
@@ -988,6 +1123,8 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
     if model in ACTIVITY_MODELS:
         spec["poynting"] = _poynting_enabled(pkg)
         spec["excess_enthalpy"] = excess
+        if lk:
+            spec["lee_kesler"] = True
     return spec
 
 
@@ -1104,6 +1241,11 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
                 "excess_enthalpy": spec.get("excess_enthalpy", True),
             },
         }
+    if activity and spec.get("lee_kesler"):
+        # both phases, whichever activity model the liquid has
+        cfg["parameter_data"].setdefault("dwsim_options", {})["lee_kesler"] = True
+        if "Vap" in cfg["phases"]:
+            cfg["phases"]["Vap"]["equation_of_state"] = DwsimLeeKeslerVapor
     return cfg
 
 
