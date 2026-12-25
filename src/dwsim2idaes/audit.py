@@ -23,7 +23,7 @@ from pyomo.environ import value
 
 from .codegen import LOGICAL, PASSTHROUGH, REFERENCE_MASS_TOL, reference_mass_imbalance
 from .ir import Flowsheet, Stream, Unit
-from .thermo import ACTIVITY_MODELS, CUBIC_MODELS, ThermoError, build_property_config, thermo_spec
+from .thermo import CUBIC_MODELS, ThermoError, build_property_config, thermo_spec
 
 # default limits, see audit_flowsheet()
 LIMITS = {
@@ -251,10 +251,9 @@ def _packages(fs: Flowsheet, audit: Audit) -> Dict[str, _Package]:
                 spec = thermo_spec(fs, pkg, names)
             notes = spec.pop("notes")
             same = next((p for known, p in built if known == spec), None)
-            if same is None:
+            new = same is None
+            if new:
                 same = _Package(spec, names, fs)
-                built.append((spec, same))
-                audit.defaults.extend(d for d in notes + _defaults(spec) if d not in audit.defaults)
         except ThermoError as err:
             audit.skipped.append({"what": f"property package {label}", "reason": str(err)})
             continue
@@ -262,6 +261,9 @@ def _packages(fs: Flowsheet, audit: Audit) -> Dict[str, _Package]:
             audit.skipped.append({"what": f"property package {label}",
                                   "reason": f"IDAES could not build it: {str(err)[:200]}"})
             continue
+        if new:
+            built.append((spec, same))
+            audit.defaults.extend(d for d in notes + _defaults(spec) if d not in audit.defaults)
         out[pid] = same
         audit.models[label if label not in audit.models else f"{label} ({pid})"] = same.model
     return out
@@ -288,7 +290,7 @@ def _defaults(spec: dict) -> List[str]:
         table = spec.get("kij", {})
         known = {frozenset(k.split("|")) for k, v in table.items() if v}
         what = f"{model} pairs have k_ij = 0"
-    elif model in ACTIVITY_MODELS:
+    elif model in ("NRTL", "UNIQUAC", "Wilson"):        # parameters per pair of compounds
         table = spec.get(model.lower(), {})
         known = {frozenset(k.split("|")) for k, rec in table.items()
                  if any(v for name, v in rec.items() if name != "alpha12")}
