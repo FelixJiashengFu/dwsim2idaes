@@ -396,6 +396,13 @@ def test_an_infinite_or_missing_rate_does_not_reach_the_integrator(tmp_path):
             rate({"Ethanol": 24.0, "Isomer": 0.0}, 500.0)
 
 
+def test_absurdly_fast_rates_end_the_integration(tmp_path):
+    path = reactor_file(tmp_path / "a.dwxml", out={"Ethanol": 0.0, ISO: 4.0}, orders=FIRST_ORDER,
+                        law={"A_Forward": 1e150})
+    fs = read_flowsheet(path)
+    assert "too fast to be integrated" in K.blocker(fs, fs.unit_by_tag("RX-1"))
+
+
 def test_a_composition_that_is_not_a_number_is_refused(tmp_path):
     path, _ = first_order(tmp_path / "a.dwxml")
     fs = read_flowsheet(path)

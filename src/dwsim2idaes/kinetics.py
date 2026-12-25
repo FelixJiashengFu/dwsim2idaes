@@ -447,6 +447,25 @@ class ReactorCase:
 MIN_MOLE_FRAC = 1e-8
 
 
+MAX_EVALUATIONS = 20000     # of the rates in one integration; the samples need fewer than 2000
+
+
+def _integrate(slope, end: float, start: np.ndarray, **options):
+    """``solve_ivp`` with LSODA from 0 to ``end``, which gives up on absurd rates instead of never returning."""
+    from scipy.integrate import solve_ivp
+    calls = 0
+
+    def counted(x, y):
+        nonlocal calls
+        calls += 1
+        if calls > MAX_EVALUATIONS:
+            raise KineticsError("its rates change too fast to be integrated")
+        return slope(x, y)
+    with np.errstate(all="ignore"):
+        s = solve_ivp(counted, (0.0, end), start, method="LSODA", **options)
+    return s
+
+
 class _PlugFlow:
     """The plug-flow equations of a case in the relative volume w, unknowns: reaction extents.
 
@@ -491,11 +510,9 @@ class _PlugFlow:
 
     def solve(self):
         """Reference solution as a function of w, with the friction that gives the saved pressure drop."""
-        from scipy.integrate import solve_ivp
         wanted, before = self.case.p0 - self.case.p1, None
         for _ in range(20):
-            with np.errstate(all="ignore"):
-                s = solve_ivp(self, (0.0, 1.0), self.start, method="LSODA", rtol=1e-10, atol=1e-13, dense_output=True)
+            s = _integrate(self, 1.0, self.start, rtol=1e-10, atol=1e-13, dense_output=True)
             if not s.success or not np.isfinite(s.y).all():
                 raise KineticsError("the plug-flow equations could not be integrated")
             now = (self.friction, self.case.p0 * (1.0 - s.y[-1, -1]) - wanted)
@@ -635,7 +652,6 @@ def replay_pfr(case: ReactorCase, step: float, extra_step: bool = False, linear_
     shows whether a difference is this error or a rate law that was read wrongly. Rounding makes
     some DWSIM versions take one step more than 1/dV (``extra_step``).
     """
-    from scipy.integrate import solve_ivp
     steps = max(int(round(1.0 / step)), 1) + int(extra_step)
     ranks = sorted(set(case.ranks))
     friction, before = 1.0, None                        # of the first step, relative to the mean
@@ -651,8 +667,7 @@ def replay_pfr(case: ReactorCase, step: float, extra_step: bool = False, linear_
 
                 def rhs(_, y, T=T, P=P, total=total, flow=flow, active=active):
                     return case.rates(np.maximum(y, 1e-14 * total), T, P, active, total=total, flow=flow) @ case.nu
-                with np.errstate(all="ignore"):
-                    s = solve_ivp(rhs, (0.0, step * case.volume), n, method="LSODA", rtol=1e-7, atol=1e-11 * total)
+                s = _integrate(rhs, step * case.volume, n, rtol=1e-7, atol=1e-11 * total)
                 if not s.success or not np.isfinite(s.y).all():
                     raise KineticsError("the steps DWSIM takes could not be repeated")
                 n = np.maximum(s.y[:, -1], 1e-30)
@@ -1156,9 +1171,9 @@ def check(fs, u) -> dict:
     deviation = case.deviation(run["outlet"])
     if deviation > CHECK_TOL:
         base = case.index[case.laws[0].law["base"]]
-        if case.n0[base] > 0.0:
-            conv = "conversion of {} {:.4g} calculated against {:.4g} saved".format(
-                case.fluid.comps[base]["name"], *(1.0 - n[base] / case.n0[base] for n in (run["outlet"], case.n1)))
+        x = [f"{1.0 - n[base] / case.n0[base]:.4g}" for n in (run["outlet"], case.n1)] if case.n0[base] > 0.0 else []
+        if len(set(x)) == 2:
+            conv = "conversion of {} {} calculated against {} saved".format(case.fluid.comps[base]["name"], *x)
         else:
             conv = f"outlet flows off by {deviation:.1%} of the largest change"
         raise KineticsError(f"the saved rate law does not reproduce the saved outlet ({conv})")
