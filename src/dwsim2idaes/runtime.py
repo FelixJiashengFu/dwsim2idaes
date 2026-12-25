@@ -50,7 +50,7 @@ FEED_VF_MAX_SHIFT_K = 2.0
 # starting point is the converged DWSIM solution, where phase flows sit exactly
 # on their bounds (a vanished phase). These settings keep IPOPT near that point.
 WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}
-# Second attempt for a whole flowsheet: a little further inside the bounds. A variable that
+# A later attempt for a whole flowsheet: a little further inside the bounds. A variable that
 # starts on its bound can stop the first steps of all others, where units still disagree.
 WARM_START_INSIDE = dict(WARM_START, bound_push=1e-6, bound_frac=1e-6)
 
@@ -1093,13 +1093,16 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
     The VLE smoothing parameters are first scaled to ``smoothing`` times each
     stream's flow (see :func:`set_vle_smoothing`) and IPOPT is warm-started
     (:data:`WARM_START`). If that does not converge, the starting point is restored and
-    IPOPT starts further inside the bounds (:data:`WARM_START_INSIDE`). Then the model is
-    solved with IDAES' default smoothing first and, from that solution, with the scaled one.
-    If the default smoothing fails too, outlet states are passed on to the units after them
-    where the two ends of a connection disagree (:func:`_reconcile`), and IPOPT's
-    cold-start defaults come last. A solution with the default smoothing only is kept;
-    ``results.dwsim2idaes_smoothing`` is then ``None``, otherwise ``smoothing``.
-    Pass ``options`` to give IPOPT options yourself.
+
+    1. IDAES' default smoothing is tried. Where it is wider than the scaled one, the model
+       is solved again with the scaled one from that solution;
+    2. IPOPT starts further inside the bounds (:data:`WARM_START_INSIDE`);
+    3. outlet states are passed on to the units after them where the two ends of a
+       connection disagree (:func:`_reconcile`);
+    4. IPOPT's cold-start defaults are used.
+
+    ``results.dwsim2idaes_smoothing`` is ``None`` for a solution with the default
+    smoothing, otherwise ``smoothing``. Pass ``options`` to give IPOPT options yourself.
 
     If none of that converges and two-phase feeds are fixed by their vapour
     fraction, everything is tried once more with those feeds fixed at their
@@ -1156,7 +1159,7 @@ def _solve_with_feed_fallback(m, tee, solver, options, smoothing):
         return results
     start = _snapshot(m)
     try:
-        results = _solve_ladder(m, tee, solver, options, smoothing)
+        results = _solve_ladder(m, tee, solver, options, smoothing, quick=True)
         if _ok(results):
             results.dwsim2idaes_feed_spec = "vapor_fraction"
             return results
@@ -1172,8 +1175,11 @@ def _solve_with_feed_fallback(m, tee, solver, options, smoothing):
     return results
 
 
-def _solve_ladder(m, tee, solver, options, smoothing):
-    """Try the solver settings described in :func:`solve` one after another."""
+def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
+    """Try the solver settings described in :func:`solve` one after another.
+
+    ``quick`` leaves out the last ones, for a caller that has something better to try.
+    """
     def attempt(opts, eps, last=False):
         """Solve from the present values; None if the solver stopped without an answer."""
         if eps is None:
@@ -1209,31 +1215,32 @@ def _solve_ladder(m, tee, solver, options, smoothing):
     if _ok(results):
         purefluid.warn_left_regimes(m)
         return results
-    _restore(start)
-    results = attempt(WARM_START_INSIDE, smoothing)
-    default = None
-    if not _ok(results) and smoothing is not None:
+    default, wider = None, False
+    if smoothing is not None:
         # The smoothing IDAES declares is the same for every stream: wider than ours for a
-        # small one, narrower for a large one. Either can be the easier problem, and its
-        # solution is close enough to start the other from.
+        # small one, narrower for a large one. Either can be the easier problem.
         _restore(start)
         default = attempt(WARM_START, None)
         if _ok(default):
             default_point = _snapshot(m)
-            results = attempt(WARM_START_INSIDE, smoothing)
-    if not _ok(results) and not _ok(default):
+            wider = _default_is_wider(m, smoothing)
+            # its solution is close enough to start the narrower one from
+            results = attempt(WARM_START_INSIDE, smoothing) if wider else default
+    if not _ok(results):
+        _restore(start)
+        results = attempt(WARM_START_INSIDE, smoothing)
+    if not (_ok(results) or _ok(default) or quick):
         _restore(start)
         if _reconcile(m):
             results = attempt(WARM_START, smoothing)
-    if not _ok(results) and not _ok(default):
-        _restore(start)
-        results = attempt({}, smoothing, last=True)
+        if not _ok(results):
+            _restore(start)
+            results = attempt({}, smoothing, last=True)
     if not _ok(results) and _ok(default):
         _restore(default_point)
         results = default
-        if _default_is_wider(m, smoothing):
-            _log.warning("converged only with the default VLE smoothing of IDAES; phase "
-                         "fractions close to a phase boundary are approximate")
+        _log.warning("converged only with the default VLE smoothing of IDAES; phase "
+                     "fractions close to a phase boundary are approximate")
     if _ok(results):
         purefluid.warn_left_regimes(m)
     return results
