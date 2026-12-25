@@ -311,6 +311,21 @@ def test_supercritical_compound_without_groups_gets_no_gamma(tmp_path):
     assert any("no groups for Hydrogen" in n and "critical temperature" in n for n in c.notes)
 
 
+def test_compound_that_crosses_its_critical_temperature_is_announced(tmp_path):
+    path = _two_compounds(tmp_path, ("Propane", "Ethanol"), {"Propane": NO_GROUPS, "Ethanol": ETHANOL})
+    fs = read_flowsheet(path)
+    s1, s2 = fs.streams.values()
+
+    def spec_and_notes(T1, T2):
+        s1.temperature, s2.temperature = T1, T2                # propane: Tc = 369.83 K
+        spec = thermo_spec(fs, fs.packages[fixture.PACKAGE_ID])
+        return spec["unifac"]["wilson_k"], [n for n in spec["notes"] if "Propane also occurs below" in n]
+    assert spec_and_notes(300.0, 340.0) == (["Propane"], [])
+    assert spec_and_notes(400.0, 420.0) == ([], [])
+    wilson, notes = spec_and_notes(300.0, 400.0)
+    assert wilson == [] and len(notes) == 1 and "Wilson's K-value" in notes[0]
+
+
 def test_package_options_are_those_of_the_other_activity_models(tmp_path):
     def options(package):
         fs = read_flowsheet(_flash(tmp_path, package))
