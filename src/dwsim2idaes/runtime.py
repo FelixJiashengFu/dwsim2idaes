@@ -890,6 +890,82 @@ def _initialize_unit(unit, outlvl) -> bool:
     return False
 
 
+def _start_unit(unit, outlvl) -> bool:
+    """Initialise one unit of whatever kind at the values loaded into it."""
+    name = unit.local_name
+    if purefluid.is_pure_unit(unit):
+        snapshot = _snapshot(unit)
+        if purefluid.initialize_unit(unit, outlvl):
+            return True
+        _restore(snapshot)
+        _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
+        return False
+    if hasattr(unit, "hold_products"):
+        snapshot = _snapshot(unit)
+        try:
+            unit.initialize(outlvl=outlvl)
+            return True
+        except Exception as err:
+            _restore(snapshot)
+            # a column that does not solve on its own would only spoil the full solve
+            unit.hold_products()
+            for sb in vle_states(unit):
+                seed_from_flash(sb)
+            _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
+                         name, str(err)[:200])
+            return False
+    if _initialize_unit(unit, outlvl):
+        return True
+    _log.warning("could not initialise %s; continuing from a flash at the DWSIM values", name)
+    return False
+
+
+# Two ends of a connection further apart than this are brought together by _reconcile()
+RECONCILE_DT_K, RECONCILE_DF = 0.5, 1e-3
+RECONCILE_PASSES = 8
+
+
+def _reconcile(m) -> bool:
+    """Pass calculated outlet states on to the units after them, as a sequential simulator does.
+
+    Every unit starts at its own DWSIM inlet, so the values at both ends of a connection
+    agree as far as the results in the file agree with the model. They do not where DWSIM left
+    a recycle open (a stream saved at 389 K behind a column that delivers 319 K), or where
+    a unit is modelled differently. Newton's method may not bridge such a gap in all units
+    at once. Returns False if there is no such gap.
+    """
+    t = _t0(m)
+    arcs = list(m.fs.component_objects(Arc, descend_into=False))
+    moved = False
+    with fast_statistics(), _feed_vf_relaxed(m), _flash_temperatures_fixed(m):
+        for _ in range(RECONCILE_PASSES):
+            units = {}
+            for arc in arcs:
+                try:
+                    (T1, F1), (T2, F2) = ((pyo.value(p.temperature[t]), pyo.value(p.flow_mol[t]))
+                                          for p in (arc.source, arc.destination))
+                except (AttributeError, KeyError, ValueError):
+                    continue                # not a connection between two material states
+                if abs(T1 - T2) > RECONCILE_DT_K or abs(F1 - F2) > RECONCILE_DF * max(abs(F1), abs(F2)):
+                    propagate_state(arc)
+                    unit = arc.destination.parent_block()
+                    units[id(unit)] = unit
+            if not units:
+                break
+            moved = True
+            for unit in units.values():
+                before = _snapshot(unit)
+                if hasattr(unit, "hold_products"):
+                    try:                    # never give up a column here
+                        unit.initialize(outlvl=logging.CRITICAL)
+                    except Exception:
+                        _restore(before)
+                elif not (purefluid.initialize_unit(unit, logging.CRITICAL) if purefluid.is_pure_unit(unit)
+                          else _initialize_unit(unit, logging.CRITICAL)):
+                    _restore(before)
+    return moved
+
+
 def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WARNING) -> List[str]:
     """Initialise the flowsheet without sequential decomposition.
 
@@ -911,30 +987,8 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
             unit = get(m, name)
             for arc in internal.get(id(unit), ()):
                 propagate_state(arc)        # the part before it is already initialised
-            if purefluid.is_pure_unit(unit):
-                snapshot = _snapshot(unit)
-                if not purefluid.initialize_unit(unit, outlvl):
-                    _restore(snapshot)
-                    failed.append(name)
-                    _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
-                continue
-            if hasattr(unit, "hold_products"):
-                snapshot = _snapshot(unit)
-                try:
-                    unit.initialize(outlvl=outlvl)
-                except Exception as err:
-                    _restore(snapshot)
-                    # a column that does not solve on its own would only spoil the full solve
-                    unit.hold_products()
-                    for sb in vle_states(unit):
-                        seed_from_flash(sb)
-                    failed.append(name)
-                    _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
-                                 name, str(err)[:200])
-                continue
-            if not _initialize_unit(unit, outlvl):
+            if not _start_unit(unit, outlvl):
                 failed.append(name)
-                _log.warning("could not initialise %s; continuing from a flash at the DWSIM values", name)
     return failed
 
 
@@ -1040,9 +1094,10 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
     stream's flow (see :func:`set_vle_smoothing`) and IPOPT is warm-started
     (:data:`WARM_START`). If that does not converge, the starting point is restored and
     IPOPT starts further inside the bounds (:data:`WARM_START_INSIDE`). Then the model is
-    solved with IDAES' default smoothing first and, from that solution, with the sharp one.
-    IPOPT's cold-start defaults come last. If only the default smoothing converged, its
-    solution is kept with a warning;
+    solved with IDAES' default smoothing first and, from that solution, with the scaled one.
+    If the default smoothing fails too, outlet states are passed on to the units after them
+    where the two ends of a connection disagree (:func:`_reconcile`), and IPOPT's
+    cold-start defaults come last. A solution with the default smoothing only is kept;
     ``results.dwsim2idaes_smoothing`` is then ``None``, otherwise ``smoothing``.
     Pass ``options`` to give IPOPT options yourself.
 
@@ -1151,34 +1206,48 @@ def _solve_ladder(m, tee, solver, options, smoothing):
         return results
     start = _snapshot(m)
     results = attempt(WARM_START, smoothing)
-    if not _ok(results):
-        _restore(start)
-        results = attempt(WARM_START_INSIDE, smoothing)
-    wide = None
+    if _ok(results):
+        purefluid.warn_left_regimes(m)
+        return results
+    _restore(start)
+    results = attempt(WARM_START_INSIDE, smoothing)
+    default = None
     if not _ok(results) and smoothing is not None:
-        # The equations with IDAES' own, wider smoothing are easier. Their solution is a
-        # few mK or a few 1e-4 mol/s off, and close enough to start the sharp ones from.
+        # The smoothing IDAES declares is the same for every stream: wider than ours for a
+        # small one, narrower for a large one. Either can be the easier problem, and its
+        # solution is close enough to start the other from.
         _restore(start)
-        wide = attempt(WARM_START, None)
-        if _ok(wide):
-            wide_point = _snapshot(m)
+        default = attempt(WARM_START, None)
+        if _ok(default):
+            default_point = _snapshot(m)
             results = attempt(WARM_START_INSIDE, smoothing)
-    if not _ok(results):
+    if not _ok(results) and not _ok(default):
         _restore(start)
-        try:
-            results = attempt({}, smoothing, last=not _ok(wide))
-        except Exception:
-            if wide is None:            # otherwise report the attempt that gave an answer
-                raise
-            results = wide
-        if not _ok(results) and _ok(wide):
-            _restore(wide_point)
-            results = wide
+        if _reconcile(m):
+            results = attempt(WARM_START, smoothing)
+    if not _ok(results) and not _ok(default):
+        _restore(start)
+        results = attempt({}, smoothing, last=True)
+    if not _ok(results) and _ok(default):
+        _restore(default_point)
+        results = default
+        if _default_is_wider(m, smoothing):
             _log.warning("converged only with the default VLE smoothing of IDAES; phase "
                          "fractions close to a phase boundary are approximate")
     if _ok(results):
         purefluid.warn_left_regimes(m)
     return results
+
+
+def _default_is_wider(m, smoothing: float) -> bool:
+    """Whether the smoothing IDAES declares blurs any state more than :func:`set_vle_smoothing`."""
+    params = list(_smoothing_params(m))
+    default = [pyo.value(p) for p in params]
+    set_vle_smoothing(m, smoothing)
+    wider = any(d > pyo.value(p) for d, p in zip(default, params))
+    for d, p in zip(default, params):
+        p.set_value(d)
+    return wider
 
 
 def _reset_vle_smoothing(m):
