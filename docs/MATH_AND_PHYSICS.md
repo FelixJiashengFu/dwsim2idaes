@@ -438,7 +438,7 @@ Conventional IDAES flowsheet initialization requires topological sorting, select
 
 ### 7.2 IPOPT Warm-Start Barrier Parameters
 
-Default IPOPT cold-start settings (`bound_push = 0.01`, `mu_init = 0.1`) push variables away from their bounds to center the barrier trajectory. For a converged DWSIM state where vanished phases sit at $`F_p \approx 0`$, pushing away from bounds destroys the warm start. `WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}` keeps IPOPT in the local quadratic-convergence basin of Newton's method, falling back automatically to cold-start defaults only if needed.
+Default IPOPT cold-start settings (`bound_push = 0.01`, `mu_init = 0.1`) push variables away from their bounds to center the barrier trajectory. For a converged DWSIM state where vanished phases sit at $`F_p \approx 0`$, pushing away from bounds destroys the warm start. `WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}` keeps IPOPT in the local quadratic-convergence basin of Newton's method, falling back automatically only if needed: first to the VLE smoothing that IDAES declares (a fixed $`10^{-4}`$ mol/s and 0.01 K, wider than the scaled one for small streams and narrower for large ones), from whose solution the model is solved again with the scaled smoothing where that is the narrower one, and last to cold-start defaults.
 
 ### 7.3 Implicit Function Theorem Sensitivities & Simultaneous EO Optimization
 
