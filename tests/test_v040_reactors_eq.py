@@ -221,10 +221,11 @@ def test_missing_formation_data_and_dependent_reactions_are_refused(tmp_path):
 def test_inconsistent_dwsim_results_are_reported(tmp_path):
     def notes(name, **kw):
         return [n for n in convert_file(dehydrogenation(tmp_path / name, **kw)).notes if "reactor 'REACTOR'" in n]
+    x = math.sqrt(1 / (1 + 1.2e5 / P0 / math.exp(ln_k(PDH, 850.0))))
     off, = notes("a.dwxml", x=0.6)
     assert "not at the equilibrium of reaction 'PDH'" in off
-    duty, = notes("b.dwxml", DeltaQ=1.0)
-    assert "saved a duty of 1 kW" in duty
+    duty, = notes("b.dwxml", DeltaQ=200.0, x=x)
+    assert "saved a duty of 200 kW" in duty and "leaves out" not in duty
     pressure, = notes("c.dwxml", P_out=1.2001e5, DeltaP=5000.0)
     assert "fixed at the DWSIM result" in pressure
     heat = notes("d.dwxml", r=reaction("PDH", "Propane", PDH, heat=100000.0))
@@ -233,6 +234,14 @@ def test_inconsistent_dwsim_results_are_reported(tmp_path):
     p = write(tmp_path / "e.dwxml", [{"Propane": 10.0}], {"Propane": 6.0, "Propylene": 4.0, "Hydrogen": 3.0},
               850.0, 1.2e5, reactions=[reaction("PDH", "Propane", PDH)])
     assert any("cannot be reached from the saved inlet" in n for n in convert_file(p).notes)
+
+
+def test_saved_duty_without_the_heat_of_reaction_is_completed(tmp_path):
+    """Old DWSIM versions saved zero extents and only the change of the stream enthalpies."""
+    conv = convert_file(dehydrogenation(tmp_path / "r.dwxml", x=0.3, DeltaQ=0.5))
+    assert any("leaves out the heat of reaction" in n for n in conv.notes)
+    # the streams of the fixture carry no enthalpy: 3 mol/s of propane remain as the heat of reaction
+    assert load_module(conv.code).DUTIES["REACTOR"]["dwsim"] == pytest.approx(3.0 * 124910.0)
 
 
 # ---------------------------------------------------------------------------

@@ -365,11 +365,17 @@ def equilibrium_reactor(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
     dq = ctx.f(u, "DeltaQ") * 1000.0
     if math.isfinite(dq) and mode != "Adiabatic":
         p.duty = {"unit": u.key, "var": "heat_duty", "dwsim": dq}
-        own = sum(s.flow_mass * s.enth_mass for s in [out]) \
-            - sum(s.flow_mass * s.enth_mass for s in ins if ctx.label(s)) + q_reaction
-        if math.isfinite(own) and abs(own - dq) > max(1.0, 0.01 * max(abs(own), abs(dq))):
-            ctx.note(f"{what} '{u.tag}': DWSIM saved a duty of {dq / 1000:.6g} kW, but its own streams and extents need "
-                     f"{own / 1000:.6g} kW (stream enthalpies plus heat of reaction); compare the duty with the latter")
+        # DWSIM's own balance: change of the stream enthalpies plus heat of reaction
+        change_h = out.flow_mass * out.enth_mass - sum(s.flow_mass * s.enth_mass for s in ins if ctx.label(s))
+        own = change_h + q_reaction
+        if math.isfinite(own) and abs(own - dq) > max(1.0, 0.01 * abs(own)):
+            msg = (f"{what} '{u.tag}': DWSIM saved a duty of {dq / 1000:.6g} kW, but its own streams and extents need "
+                   f"{own / 1000:.6g} kW (stream enthalpies plus heat of reaction)")
+            if abs(change_h - dq) <= 0.01 * abs(own):
+                # versions that saved zero extents left the heat of reaction out
+                p.duty["dwsim"] = own
+                msg += "; the saved value leaves out the heat of reaction, so the duty is compared with the latter"
+            ctx.note(msg)
     return p
 
 

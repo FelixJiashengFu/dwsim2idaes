@@ -226,9 +226,13 @@ def test_column_balances_and_saturation(tmp_path, condenser, feed):
 
 @pytest.mark.solve
 @need_ipopt
-def test_column_answers_to_reflux_and_feed(tmp_path):
+def test_column_answers_to_reflux_and_feed(tmp_path, capsys):
     v, b = solved(column(tmp_path / "c.dwxmz"))
     m = v.model
+    b.report()                                     # IDAES' report needs a stream table of the three ports
+    text = capsys.readouterr().out
+    assert "Condenser duty" in text and "Distillate" in text and "Bottoms" in text
+    assert [d["unit"] for d in v.duties] == ["COL (condenser)", "COL (reboiler)"]
 
     def state():
         return {k: pyo.value(x) for k, x in dict(

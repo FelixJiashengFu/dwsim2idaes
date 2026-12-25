@@ -31,6 +31,7 @@ from idaes.core.solvers import get_solver
 from idaes.core.util.config import is_physical_parameter_block
 from idaes.core.util.exceptions import ConfigurationError, InitializationError
 from idaes.core.util.model_statistics import degrees_of_freedom
+from idaes.core.util.tables import create_stream_table_dataframe
 import idaes.logger as idaeslog
 
 if TYPE_CHECKING:                                  # codegen imports this module
@@ -747,6 +748,10 @@ class ShortcutColumnData(UnitModelBlockData):
             exprs = {"Minimum reflux ratio": self.minimum_reflux_ratio[t],
                      "Theoretical stages": self.number_of_stages[t], "Feed stage": self.feed_stage[t]}
         return {"vars": rows, "exprs": exprs}
+
+    def _get_stream_table_contents(self, time_point=0):
+        return create_stream_table_dataframe(
+            {"Inlet": self.inlet, "Distillate": self.distillate, "Bottoms": self.bottoms}, time_point=time_point)
 
 
 # ---------------------------------------------------------------------------
