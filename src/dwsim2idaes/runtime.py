@@ -30,6 +30,8 @@ from .thermo import refresh_lee_kesler
 _log = logging.getLogger("dwsim2idaes")
 
 MIN_MOLE_FRAC = 1e-8
+# Flow (mol/s) of an empty feed of a unit that can have two phases, see fix_feed()
+EMPTY_FEED_FLOW = 1e-8
 # name prefix of the vapour-fraction specs that fix_feed() adds for two-phase feeds
 FEED_VF_PREFIX = "dwsim_feed_vapor_fraction"
 # name prefix of the flash-temperature specs of fix_flash_at_inlet_temperature()
@@ -101,11 +103,19 @@ def fix_feed(port, *, flow_mol, temperature, pressure, mole_frac, vapor_fraction
     instead of the temperature: close to a bubble or dew point, a small
     difference between the DWSIM and IDAES property models would otherwise
     move a lot of material from one phase to the other at the given T.
+
+    An empty feed gets a flow of ``EMPTY_FEED_FLOW`` if two phases are possible: at
+    zero the phase fractions drop out of the equations, which IPOPT then refuses
+    ("too few degrees of freedom").
     """
     blk = port.parent_block()
     t = blk.flowsheet().time.first()
     comps = [i[1] for i in port.mole_frac_comp.keys() if i[0] == t]
     xs = clean_composition(mole_frac, comps)
+    if flow_mol == 0.0:
+        phases = getattr(state_block(port, t), "phase_list", ())
+        if "Vap" in phases and "Liq" in phases:
+            flow_mol = EMPTY_FEED_FLOW
     port.flow_mol[t].fix(flow_mol)
     port.temperature[t].fix(temperature)
     port.pressure[t].fix(pressure)

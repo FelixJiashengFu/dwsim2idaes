@@ -356,6 +356,7 @@ def _read_stream(obj: ET.Element, sid: str) -> Stream:
     s.flow_mass = mix.get("massflow", float("nan"))
     h = mix.get("enthalpy", float("nan"))           # kJ/kg
     s.enth_mass = h * 1000.0
+    s.density = mix.get("density", float("nan"))    # kg/m3
     s.z = _phase_x(_phase(obj, _PH_MIX))
     s.vapor = PhaseState(fraction=frac(vap), x=_phase_x(vap_ph))
     s.liquid = PhaseState(fraction=frac(liq), x=_phase_x(liq_ph))
@@ -451,6 +452,9 @@ def read_flowsheet(path: str) -> Flowsheet:
 
     fs = Flowsheet(name=os.path.splitext(os.path.basename(path))[0], source_file=os.path.basename(path))
     fs.dwsim_version = (root.findtext("GeneralInfo/BuildVersion") or "").strip()
+    for tag in ("SelectedUnitSystem1", "SelectedUnitSystem"):
+        for c in root.findall(f"Settings/{tag}/*"):
+            fs.display_units.setdefault(c.tag, (c.text or "").strip())
     _read_compounds(root, fs)
     _read_packages(root, fs)
     _read_reactions(root, fs)

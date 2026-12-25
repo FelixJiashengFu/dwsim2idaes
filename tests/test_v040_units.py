@@ -331,6 +331,36 @@ def test_adiabatic_reactor_keeps_its_energy_stream(tmp_path):
     conv = convert_file(_reactor(tmp_path / "s.dwxml", [("R1", "10", PDH)], mode="Adiabatic",
                                  edits=[add_energy_stream("RX", 0.0)]))
     assert "u.heat_duty.fix(0.0)" in conv.code
+    # DWSIM's loop over the rank groups adds the energy in every pass
+    conv = convert_file(_reactor(tmp_path / "t.dwxml", [("R1", "10", PDH), ("R2", "10", PDH)], mode="Adiabatic",
+                                 ranks={"R1": 0, "R2": 1}, edits=[add_energy_stream("RX", 40.0)]))
+    assert "u.heat_duty.fix(40000.0)" in conv.code and any("each of the 2 rank groups" in n for n in conv.notes)
+
+
+@pytest.mark.parametrize("phase, share", [("Vapor", 0.28), ("Liquid", 0.72), ("Mixture", 1.0)])
+def test_conversion_refers_to_the_base_reactant_in_the_reaction_phase(tmp_path, phase, share):
+    # 40 % vapour with 35 % propane in a feed with 50 %: 0.4 * 0.35 / 0.5 = 28 % of the propane is vapour
+    z = {"Propane": 0.5, "Propylene": 0.3, "Hydrogen": 0.2}
+    y = {"Propane": 0.35, "Propylene": 0.25, "Hydrogen": 0.4}
+    x = {k: (z[k] - 0.4 * y[k]) / 0.6 for k in z}
+    streams = [fixture.stream("F", "FEED", 280.0, 1e6, 10.0, z, 0.4, y=y, x=x),
+               fixture.stream("P", "PRODUCT", 850.0, 1e6, 12.0, z, 1.0)]
+    unit = fixture.unit("RX", "RX", "Reactor_Conversion", ["F"], ["P"], ReactionSetID="RS",
+                        ReactorOperationMode="OutletTemperature", OutletTemperature=850.0)
+    rx = [dict(id=i, name=i, type="Conversion", base="Propane", phase=phase, expression="60", dh_rxn=124300.0,
+               stoich=PDH) for i in ("R1", "R2")]
+
+    def second_rank(root):
+        root.findall("ReactionSets/ReactionSet/Reactions/Reaction")[1].set("Rank", "1")
+
+    path = write(tmp_path / "r.dwxml", streams, [unit], second_rank, compounds=tuple(z), reactions=rx,
+                 reaction_sets=[dict(id="RS", name="Set", reactions=["R1", "R2"])])
+    conv = convert_file(path)
+    assert f"rt.fix_conversion(u, 'R1', 'Propane', {round(0.6 * share, 12)!r}, stoich_base=-1.0)" in conv.code
+    # the state between the rank groups is not saved
+    assert "rt.fix_conversion(u, 'R2', 'Propane', 0.6, stoich_base=-1.0, earlier={'R1': -1.0})" in conv.code
+    assert any("'R1' runs only in" in n and f"holds {100 * share:.4g} %" in n for n in conv.notes) == (share < 1.0)
+    assert any("'R2' runs only in" in n and "is not saved" in n for n in conv.notes) == (share < 1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +419,22 @@ def test_empty_second_liquid_outlet_feeds_another_unit(tmp_path):
     v = validate(conv, keep_model=True)
     assert v.optimal and v.degrees_of_freedom == 0
     assert pyo.value(v.model.fs.u_MIX.outlet.flow_mol[0]) == pytest.approx(4.5564, abs=1e-3)
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_empty_feed_of_a_two_phase_mixer(tmp_path):
+    # with a flow of exactly 0 IPOPT stopped with "too few degrees of freedom"
+    streams = [fixture.stream("A", "IN", 230.0, 1.95e6, 10.0, fixture.Z, 0.544359),
+               fixture.stream("E", "EMPTY", 230.0, 1.95e6, 0.0, fixture.Z, 0.0),
+               fixture.stream("M", "OUT", 230.0, 1.95e6, 10.0, fixture.Z, 0.544359)]
+    unit = fixture.unit("X", "MIX", "Mixer", ["A", "E"], ["M"], PressureCalculation="Minimum")
+    conv = convert_file(write(tmp_path / "m.dwxml", streams, [unit]))
+    assert any("feed 'EMPTY' is empty" in n for n in conv.notes)
+    v = validate(conv, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0
+    assert pyo.value(v.model.fs.u_MIX.inlet_2.flow_mol[0]) == rt.EMPTY_FEED_FLOW
+    assert v.summary["max_abs_dT_K"] < 0.01 and v.summary["max_abs_dvf"] < 1e-3
 
 
 def test_unmapped_outlet_with_flow_cuts_only_that_unit(tmp_path):
@@ -544,6 +590,17 @@ def test_pump_power_that_contradicts_the_saved_density_is_reported(tmp_path):
     assert not any("saved power belongs" in n for n in conv.notes)
 
 
+def test_pump_power_of_older_files_follows_the_density_of_the_whole_inlet(tmp_path):
+    # a trace of vapour (here 0.005 %) makes the two saved densities differ; DWSIM 5 and 6 divided by the first
+    path = _pump(tmp_path / "p.dwxml", 480.0, power_density=470.0)
+    tree = ET.parse(path)
+    set_phase_property("IN", "0", "density", 470.0)(tree.getroot())
+    tree.write(path)
+    conv = convert_file(path)
+    assert "# DWSIM: 470 kg/m3" in conv.code
+    assert not any("saved power belongs" in n for n in conv.notes)
+
+
 # ---------------------------------------------------------------------------
 # DWB-19: heat exchanger that runs backwards in the saved result
 # ---------------------------------------------------------------------------
@@ -647,6 +704,37 @@ def test_controllers_that_would_not_leave_a_square_model_are_skipped(tmp_path):
                        SourceObjectData={"ID": "HT", "Property": "PROP_HT_0"},
                        TargetObjectData={"ID": "HT", "Property": "PROP_HT_3"})
     assert "apply_spec" not in conv.code and any("'CTRL' could not be translated" in n for n in conv.notes)
+
+
+@pytest.mark.parametrize("units, expr, source, ok", [
+    (dict(pressure="Pa", deltaP="Pa"), "5*X+100000", ("HT", "PROP_HT_0"), True),
+    # DWSIM evaluates the expression with bar: 5 * 1 bar + 10 = 15 bar, not 510000 Pa
+    (dict(pressure="bar", deltaP="bar"), "5*X+10", ("HT", "PROP_HT_0"), False),
+    (dict(pressure="bar", deltaP="Pa"), "0.5*X", ("HT", "PROP_HT_0"), False),
+    (dict(pressure="bar"), "0.5*X", ("A", "PROP_MS_1"), True),          # a ratio holds in any unit
+    (dict(pressure="barg"), "0.5*X", ("A", "PROP_MS_1"), False),        # unless its zero is elsewhere
+    (dict(pressure="barg"), "X", ("A", "PROP_MS_1"), True),
+])
+def test_spec_expression_is_written_in_the_units_of_the_file(tmp_path, units, expr, source, ok):
+    path = tmp_path / "s.dwxml"
+    _controlled(path, "Spec", Expression=expr, SourceObjectData={"ID": source[0], "Property": source[1]},
+                TargetObjectData={"ID": "VL", "Property": "PROP_VA_2"})
+    tree = ET.parse(path)
+    system = ET.SubElement(ET.SubElement(tree.getroot(), "Settings"), "SelectedUnitSystem1")
+    for k, v in units.items():
+        ET.SubElement(system, k).text = v
+    tree.write(path)
+    conv = convert_file(str(path), translate_controllers=True)
+    assert ("apply_spec" in conv.code) == ok
+    assert any("units selected in the file" in n for n in conv.notes) != ok
+
+
+def test_nonlinear_or_reordered_spec_expression_is_kept_not_a_crash(tmp_path):
+    for k, expr in enumerate(("100-2*X", "1+2*X", "X*X")):
+        conv = _controlled(tmp_path / f"{k}.dwxml", "Spec", Expression=expr,
+                           SourceObjectData={"ID": "HT", "Property": "PROP_HT_0"},
+                           TargetObjectData={"ID": "VL", "Property": "PROP_VA_2"})
+        assert "apply_spec" not in conv.code and any("'CTRL' could not be translated" in n for n in conv.notes)
 
 
 def test_efficiency_codes_are_not_pressures():

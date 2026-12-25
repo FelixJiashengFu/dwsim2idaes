@@ -378,18 +378,18 @@ def _pump(ctx: _Ctx, u: Unit) -> UnitPlan:
 
 
 def _pump_volume(ctx: _Ctx, u: Unit, p: UnitPlan, eff: float) -> None:
-    """Let the pump use the liquid density DWSIM used for its power.
+    """Let the pump use the density DWSIM used for its power.
 
-    DWSIM: power = dP * mass flow / (rho * efficiency), where rho is the density
-    saved for the liquid phase of the inlet stream. Depending on the package
-    options that is a cubic-EoS, Rackett, COSTALD or correlation value, so no
-    single formula reproduces it, while the file holds the number itself. The
+    DWSIM: power = dP * mass flow / (rho * efficiency), where rho is a density saved
+    with the inlet stream: that of its liquid phase, in files up to DWSIM 6 that of
+    the whole stream (a trace of vapour already lowers it by some percent). Depending
+    on the package options it is a cubic-EoS, Rackett, COSTALD or correlation value,
+    so no single formula reproduces it, while the file holds the number itself. The
     model's own volume is scaled by the ratio at the DWSIM state, which keeps its
     dependence on temperature, pressure and composition for other operating points.
     """
     inl, out = ctx.in_stream(u), ctx.out_stream(u)
     spec = ctx.unit_thermo(u)
-    rho = inl.liquid_density
     mw = sum(x * ctx.fs.compounds[n].mw for n, x in inl.z.items() if n in ctx.fs.compounds) / 1000.0
     if spec is None or not ctx.label(inl) or not mw > 0.0:
         return
@@ -400,22 +400,23 @@ def _pump_volume(ctx: _Ctx, u: Unit, p: UnitPlan, eff: float) -> None:
         ctx.note(f"pump '{u.tag}': the liquid volume of the {spec['model']} model could not be compared with the "
                  "density DWSIM saved, so the power can differ from DWSIM")
         return
-    if not (math.isfinite(rho) and rho > 0.0):
+    saved = [d for d in (inl.liquid_density, inl.density) if math.isfinite(d) and d > 0.0]
+    if not saved:
         ctx.note(f"pump '{u.tag}': the file holds no liquid density for its inlet; the power follows the "
                  f"{spec['model']} liquid volume ({mw / v:.4g} kg/m3) and can differ from DWSIM")
         return
     power = ctx.f(u, "DeltaQ") * 1000.0 * eff
-    implied = (out.pressure - inl.pressure) * inl.flow_mass / power if power > 0.0 else rho
+    implied = (out.pressure - inl.pressure) * inl.flow_mass / power if power > 0.0 else saved[0]
+    rho = min(saved, key=lambda d: abs(d - implied))
     if abs(implied / rho - 1.0) > PUMP_DENSITY_TOL:
-        # seen in files of older versions, mostly with some vapour in the inlet
         ctx.note(f"pump '{u.tag}': the saved power belongs to a density of {implied:.4g} kg/m3, not to the "
-                 f"{rho:.4g} kg/m3 saved for the liquid of its inlet; the converted model follows the saved "
-                 "density, so its power deviates from the saved one")
+                 f"{rho:.4g} kg/m3 saved with its inlet; the converted model follows the saved density, so its "
+                 "power deviates from the saved one")
     ratio = (mw / rho) / v
     if abs(ratio - 1.0) <= PUMP_DENSITY_TOL:
         return
     p.specs.append(f"rt.scale_pump_volume(u, {_num(ratio)})  # DWSIM: {rho:.6g} kg/m3")
-    ctx.note(f"pump '{u.tag}': DWSIM takes the liquid density of the inlet for the power, {rho:.4g} kg/m3; the "
+    ctx.note(f"pump '{u.tag}': DWSIM takes the density saved with the inlet for the power, {rho:.4g} kg/m3; the "
              f"{spec['model']} model gives {mw / v:.4g} kg/m3; the pump's liquid volume is scaled by "
              f"{ratio:.4f} (calibrated on the DWSIM result), so its power check does not test the density")
 
@@ -734,6 +735,42 @@ def _conversion(ctx: _Ctx, u: Unit, rxn: Reaction) -> float:
     return reached
 
 
+def _reacting_share(ctx: _Ctx, u: Unit, rxn: Reaction, first: bool) -> float:
+    """Part of the base reactant (0 to 1) that a conversion in DWSIM refers to.
+
+    A reaction set to the vapour or the liquid phase converts only what the reactor's
+    inlet holds of the base reactant in that phase; "Mixture" means all of it. Later
+    rank groups (``first`` False) start from a state DWSIM does not save.
+    """
+    phase = rxn.phase.lower()
+    if phase not in ("vapor", "liquid"):
+        return 1.0
+    where = f"Reactor_Conversion '{u.tag}': reaction '{rxn.name}'"
+    total = vapor = 0.0
+    for s in (ctx.stream(i) for i in u.inlets.values()):
+        n, state = s.flow_mol * s.z.get(rxn.base_reactant, 0.0), ctx.label(s)
+        total += n
+        if state == "V":
+            vapor += n
+        elif state == "2":
+            vapor += s.flow_mol * s.vapor_fraction * s.vapor.x.get(rxn.base_reactant, 0.0)
+    if not total > 0.0:
+        return 1.0
+    share = min(max(vapor / total, 0.0), 1.0)
+    if phase == "liquid":
+        share = 1.0 - share
+    if share > 1.0 - PHASE_TOL:
+        return 1.0
+    if not first:
+        ctx.note(f"{where} runs only in the {phase} phase and after other reactions; how much of "
+                 f"{rxn.base_reactant} is in that phase then is not saved, so its conversion is applied to all of it")
+        return 1.0
+    ctx.note(f"{where} runs only in the {phase} phase, which holds {100 * share:.4g} % of the {rxn.base_reactant} "
+             "at the inlet; DWSIM's conversion refers to that part, so the converted model fixes the conversion of "
+             "the whole stream that follows at the DWSIM state (it does not follow the phase split)")
+    return share
+
+
 def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
     if not u.inlets:
         raise ConversionError([f"Reactor_Conversion '{u.tag}' has no inlet"])
@@ -771,6 +808,7 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
         if base not in ctx.key_of or base not in r.stoichiometry or r.stoichiometry[base] >= 0:
             raise ConversionError([f"Reactor_Conversion '{u.tag}': reaction '{r.name}' has invalid base reactant '{base}'"])
         conv = _conversion(ctx, u, r)
+        conv *= _reacting_share(ctx, u, r, first=ranks.get(r.id, 0) == min(ranks.get(q.id, 0) for q in rxns))
         rkey = sanitize(r.name or r.id)
         while rkey in used_rkeys:
             rkey += "_2"
@@ -853,8 +891,10 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
         q = sum(e for e in (ctx.fs.energy_streams[i].power for i in u.energy) if math.isfinite(e))
         if q:
             p.specs.append(f"{ru}.heat_duty.fix({_num(q)})  # W, from the attached energy stream")
+            groups = len({ranks.get(r.id, 0) for _, r, _ in conv_specs})
             ctx.note(f"reactor '{u.tag}' is adiabatic but has an energy stream of {q / 1000.0:g} kW; DWSIM adds "
-                     "that energy to the products, and so does the converted model")
+                     "that energy to the products" + (", and so does the converted model" if groups == 1 else
+                     f" after each of the {groups} rank groups, the converted model only once"))
         else:
             p.specs.append(f"{ru}.heat_duty.fix(0.0)  # adiabatic conversion reactor")
     elif mode == "Isothermic":
@@ -1178,16 +1218,52 @@ def _parse_linear_spec(expr: str) -> Optional[Tuple[float, float]]:
         return None
     if s in ("X", "x"):
         return 1.0, 0.0
-    m = re.fullmatch(r"([+-]?[\d.eE+-]+)\*[xX]([+-][\d.eE+-]+)?", s)
-    if m:
-        return float(m.group(1)), float(m.group(2) or 0.0)
-    m = re.fullmatch(r"[xX]([+-][\d.eE+-]+)", s)
-    if m:
-        return 1.0, float(m.group(1))
-    m = re.fullmatch(r"([+-]?[\d.eE+-]+)\+[xX]", s)
-    if m:
-        return 1.0, float(m.group(1))
+    try:
+        m = re.fullmatch(r"([+-]?[\d.eE+-]+)\*[xX]([+-][\d.eE+-]+)?", s)
+        if m:
+            return float(m.group(1)), float(m.group(2) or 0.0)
+        m = re.fullmatch(r"[xX]([+-][\d.eE+-]+)", s)
+        if m:
+            return 1.0, float(m.group(1))
+        m = re.fullmatch(r"([+-]?[\d.eE+-]+)\+[xX]", s)
+        if m:
+            return 1.0, float(m.group(1))
+    except ValueError:
+        pass                    # e.g. "100-2*X"
     return None
+
+
+# Quantity (in DWSIM's unit system) of the variables a controller can refer to, and its SI unit there
+_CONTROLLER_UNITS = {
+    "temperature": ("temperature", "K"),
+    "pressure": ("pressure", "Pa"),
+    "flow_mol": ("molarflow", "mol/s"),
+    "deltaP": ("deltaP", "Pa"),
+    "heat_duty": ("heatflow", "kW"),
+    "work_mechanical": ("heatflow", "kW"),
+}
+
+
+def _spec_unit_problem(fs: Flowsheet, src: _ControllerVar, dst: _ControllerVar,
+                       lin: Tuple[float, float]) -> Optional[str]:
+    """Why a Spec expression cannot be used with SI values; None if it can.
+
+    DWSIM evaluates it with X, and stores the result, in the unit system selected
+    in the file (an Adjust block keeps its target in SI).
+    """
+    units = []
+    for var in (src, dst):
+        quantity, si = _CONTROLLER_UNITS.get(var.path.rpartition(".")[2], ("", ""))
+        units.append((quantity, fs.display_units.get(quantity) or si, si))
+    if all(unit == si for _, unit, si in units):
+        return None
+    same = units[0][:2] == units[1][:2]
+    # units with a zero of their own (C, F, gauge pressures) allow no factor either
+    if same and (lin == (1.0, 0.0) or (lin[1] == 0.0 and units[0][0] != "temperature"
+                                       and not units[0][1].endswith("g"))):
+        return None
+    return ("its expression holds for the units selected in the file, "
+            + " and ".join(dict.fromkeys(unit for _, unit, _ in units if unit)))
 
 
 def _translate_controllers(ctx: _Ctx, ignored: List[Unit], plans: Dict[str, UnitPlan],
@@ -1240,6 +1316,8 @@ def _translate_controllers(ctx: _Ctx, ignored: List[Unit], plans: Dict[str, Unit
                      "one of its variables has no counterpart in the converted model")
             elif not dst.fixed or dst.path in freed:
                 keep(u, f"the target variable {dst.path} is calculated by the converted model, not specified")
+            elif unit_problem := _spec_unit_problem(ctx.fs, src, dst, lin):
+                keep(u, unit_problem)
             else:
                 freed.add(dst.path)
                 scale, offset = lin
@@ -1544,6 +1622,9 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 if empty is not None:
                     ctx.note(f"stream '{s.tag}' from {empty[0].kind} '{empty[0].tag}' is empty in DWSIM and has "
                              f"no counterpart in the converted unit; '{u.tag}' gets it as a feed without flow")
+                if s.flow_mol == 0.0:
+                    ctx.note(f"feed '{s.tag}' is empty; if '{u.tag}' can have two phases its flow is fixed at 1e-08 "
+                             "mol/s instead of 0, because an empty stream has no phase split")
                 feeds.append((dst, s))
                 feed_ids.add(sid)
                 stream_ports.setdefault(sid, []).append(dst)
