@@ -184,6 +184,10 @@ def test_without_a_rate_unit_rate_and_concentrations_are_si(tmp_path):
     assert K.blocker(fs, fs.unit_by_tag("RX-1")) is None
     c = convert(fs)
     assert any("states no unit for a reaction rate" in n for n in c.notes)
+    # 99.9 % conversion still fixes the rate, because the saved outlet is reproduced so much better
+    path, x = first_order(tmp_path / "c.dwxml", k=0.05 * 6.9 / -math.log(1.0 - x), law=law)
+    fs = read_flowsheet(path)
+    assert 1.0 - x < 1.1e-3 and K.check(fs, fs.unit_by_tag("RX-1"))["rate_accuracy"] < K.RATE_ACCURACY
     # complete conversion would hide a wrong guess: refused
     path, x = first_order(tmp_path / "b.dwxml", k=5.0, law=law)
     fs = read_flowsheet(path)
@@ -195,7 +199,8 @@ def test_without_a_rate_unit_rate_and_concentrations_are_si(tmp_path):
     (dict(law={"VelUnit": "lbmol/[ft3.h]"}), "rate unit 'lbmol/[ft3.h]'"),
     (dict(law={"ConcUnit": "lbmol/ft3"}), "unit 'lbmol/ft3' for MolarConc"),
     (dict(law={"ReactionKinetics": "PythonScript"}), "Python script"),
-    (dict(law={"ReactionKinFwdType": "UserDefined", "ReactionKinFwdExpression": "2*T"}), "rate constant as an expression"),
+    (dict(law={"ReactionKinFwdType": "UserDefined", "ReactionKinFwdExpression": "2*T"}),
+     "rate constant as an expression"),
     (dict(law={"E_Forward_Unit": "BTU/lbmol"}), "activation energy unit"),
     (dict(law={"Tmin": 550}), "only valid from 550"),
     (dict(phase="Liquid"), "runs in the liquid phase"),
@@ -323,7 +328,8 @@ def test_a_reactor_the_law_does_not_reproduce_stays_cut(tmp_path):
 def test_a_refused_reactor_does_not_touch_the_rest(tmp_path):
     """Its inlet compounds, streams and package must not reach the model of the other units."""
     path = reactor_file(tmp_path / "a.dwxml", feed={"Ethanol": 4.0, ISO: 0.0, "Water": 1e-3},
-                        out={"Ethanol": 0.0, ISO: 4.0, "Water": 0.0}, orders=FIRST_ORDER, law={"A_Forward": 1e-9}, sink=True)
+                        out={"Ethanol": 0.0, ISO: 4.0, "Water": 0.0}, orders=FIRST_ORDER, law={"A_Forward": 1e-9},
+                        sink=True)
     fs = read_flowsheet(path)
     c = convert(fs, cut_unsupported=True)
     assert "RX-1" in c.cut_units and set(c.streams) == {"PRODUCT", "COLD"}
@@ -400,7 +406,8 @@ def test_halving_the_elements_of_the_idaes_model_changes_nothing(tmp_path):
     mod, flows = load_module(c.code), []
     for parts in (1, 2):
         spec = mod.KINETICS["u_RX_1"]
-        code = c.code.replace(f"finite_elements={len(spec['mesh']) - 1}", f"finite_elements={parts * (len(spec['mesh']) - 1)}")
+        n = len(spec["mesh"]) - 1
+        code = c.code.replace(f"finite_elements={n}", f"finite_elements={parts * n}")
         m = load_module(code)
         m.KINETICS["u_RX_1"]["mesh"] = K.refine_mesh(spec["mesh"], parts)
         model, results = m.build_and_solve()
@@ -420,7 +427,8 @@ def test_adiabatic_catalytic_pfr(tmp_path):
               package="PengRobinson", rtype="Heterogeneous_Catalytic", ReactorOperationMode="Adiabatic", Volume=0.5,
               CatalystLoading=800.0, CatalystVoidFraction=0.4,
               law={"ReactionBasis": "PartialPress", "ConcUnit": "bar", "VelUnit": "mol/[kg.s]",
-                   "RateEquationNumerator": "1500.0*exp(-45000/8.314/T)*R1*R2", "RateEquationDenominator": "(1+0.3*R1)^2"})
+                   "RateEquationNumerator": "1500.0*exp(-45000/8.314/T)*R1*R2",
+                   "RateEquationDenominator": "(1+0.3*R1)^2"})
     X, Tout = 0.5, 470.0
 
     def file(name, X, Tout):
@@ -437,7 +445,7 @@ def test_adiabatic_catalytic_pfr(tmp_path):
     first, last = cv.properties[0, 0], cv.properties[0, 1]
     xi = 1.0 - out_flow(v, "Propylene")
     released = -xi * 1000.0 * (HF["Propane"] - HF["Propylene"])
-    gained = rt._val(last.flow_mol * last.enth_mol_phase["Vap"]) - rt._val(first.flow_mol * first.enth_mol_phase["Vap"])
+    gained = rt._val(last.flow_mol * last.enth_mol_phase["Vap"] - first.flow_mol * first.enth_mol_phase["Vap"])
     assert gained == pytest.approx(released, rel=1e-6)
     assert xi == pytest.approx(X, abs=0.01) and last.temperature.value == pytest.approx(Tout, abs=1.0)
     exact = K.solve_pfr(K._case(c.flowsheet, c.flowsheet.unit_by_tag("RX-1"))[0])

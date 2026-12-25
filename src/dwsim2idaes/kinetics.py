@@ -855,8 +855,9 @@ class KineticPFRData(PFRData):
             flow = {j: max(n0[j] + float(np.interp(x, at, prof["flow_mol_comp"][j])) - prof["flow_mol_comp"][j][0],
                            1e-10 * total) for j in comps}
             sb, f = cv.properties[t, x], sum(flow.values())
-            guess = {"flow_mol": f, "temperature": t0 + float(np.interp(x, at, prof["temperature"])) - prof["temperature"][0],
-                     "pressure": p0 + float(np.interp(x, at, prof["pressure"])) - prof["pressure"][0]}
+            guess = {"flow_mol": f}
+            for name, start in (("temperature", t0), ("pressure", p0)):
+                guess[name] = start + float(np.interp(x, at, prof[name])) - prof[name][0]
             for name, v in guess.items():
                 if not getattr(sb, name).fixed:
                     getattr(sb, name).set_value(v)
@@ -950,10 +951,12 @@ CHECK_TOL_DT = 0.02
 # this from the enthalpies of the saved streams is not a reference.
 DUTY_TOL = 0.01
 # The check fixes the rate to about deviation / response, where response is the relative change of the
-# outlet per relative change of the rate. Below MIN_RESPONSE (complete conversion, equilibrium) it says
-# nothing about the rate; an accuracy worse than RATE_ACCURACY is mentioned.
-MIN_RESPONSE = 1e-3
+# outlet per relative change of the rate. At complete conversion or equilibrium that says nothing about
+# the rate: the response vanishes (MIN_RESPONSE, far above the rounding noise of about 1e-9), or the
+# accuracy is worse than USELESS. An accuracy worse than RATE_ACCURACY is mentioned.
+MIN_RESPONSE = 1e-5
 RATE_ACCURACY = 0.05
+USELESS = 0.5
 
 
 def _mixture(streams, key_of: Dict[str, str]) -> dict:
@@ -978,7 +981,8 @@ def _case(fs, u, key_of: Optional[Dict[str, str]] = None) -> Tuple[ReactorCase, 
     from .codegen import _Ctx
     ctx, pfr = _Ctx(fs), u.kind == "Reactor_PFR"
     if len(u.inlets) != 1 or 0 not in u.outlets:
-        raise KineticsError(f"it has {len(u.inlets)} connected inlet(s) and {len(u.outlets)} outlet(s), expected 1 and 1")
+        raise KineticsError(f"it has {len(u.inlets)} connected inlet(s) and {len(u.outlets)} outlet(s), "
+                            "expected 1 and 1")
     inlet, outs = fs.streams[next(iter(u.inlets.values()))], {i: fs.streams[s] for i, s in u.outlets.items()}
     for s in (inlet, *outs.values()):
         if not (math.isfinite(s.temperature) and math.isfinite(s.pressure) and math.isfinite(s.flow_mol)):
@@ -994,7 +998,8 @@ def _case(fs, u, key_of: Optional[Dict[str, str]] = None) -> Tuple[ReactorCase, 
     if max(s.solid_fraction for s in (inlet, out)) > 1e-6:
         raise KineticsError("DWSIM found a solid in it")
 
-    entries = fs.reaction_sets[ctx.s(u, "ReactionSetID")].reactions if ctx.s(u, "ReactionSetID") in fs.reaction_sets else []
+    reaction_set = fs.reaction_sets.get(ctx.s(u, "ReactionSetID"))
+    entries = reaction_set.reactions if reaction_set else []
     active = [(fs.reaction_defs[e["reaction_id"]], e["rank"]) for e in entries
               if e.get("active", True) and e["reaction_id"] in fs.reaction_defs]
     active = [(r, rank) for r, rank in active if r.kinetics]
@@ -1010,8 +1015,8 @@ def _case(fs, u, key_of: Optional[Dict[str, str]] = None) -> Tuple[ReactorCase, 
         names = [n for n in fs.compounds if any(s.z.get(n, 0.0) > 1e-12 for s in (inlet, out))
                  or any(n == c for r, _ in active for c, *_ in r.kinetics["orders"])]
         key_of = {n: fs.compounds[n].key for n in names}
-    packages = [fs.packages[i] for i in dict.fromkeys((u.package_id, inlet.package_id, out.package_id)) if i in fs.packages]
-    packages = packages or list(fs.packages.values())[:1]
+    ids = dict.fromkeys((u.package_id, inlet.package_id, out.package_id))
+    packages = [fs.packages[i] for i in ids if i in fs.packages] or list(fs.packages.values())[:1]
     for p in packages:
         if p.kind not in SUPPORTED_PACKAGES:
             raise KineticsError(f"its property package '{p.kind}' is not supported")
@@ -1112,12 +1117,15 @@ def check(fs, u) -> dict:
         else:
             conv = f"outlet flows off by {deviation:.1%} of the largest change"
         raise KineticsError(f"the saved rate law does not reproduce the saved outlet ({conv})")
-    if case.mode == "Adiabatic" and abs(run["temperature"] - case.t1) > max(CHECK_TOL_DT * abs(case.t1 - case.t0), 0.05):
+    dt_tol = max(CHECK_TOL_DT * abs(case.t1 - case.t0), 0.05)
+    if case.mode == "Adiabatic" and abs(run["temperature"] - case.t1) > dt_tol:
         raise KineticsError(f"the adiabatic outlet temperature is {run['temperature']:.1f} K calculated against "
                             f"{case.t1:.1f} K saved")
     # change of the outlet per relative change of the rate; about 1 at low conversion
-    response = float(np.abs(faster["outlet"] - run["outlet"]).max() / max(np.abs(case.n1 - case.n0).max(), 1e-300)) / 0.1
+    response = float(np.abs(faster["outlet"] - run["outlet"]).max() / np.abs(case.n1 - case.n0).max()) / 0.1
     accuracy = deviation / response if response > MIN_RESPONSE else math.inf
+    if accuracy > USELESS:
+        accuracy = math.inf
     if accuracy > RATE_ACCURACY and any(not rate.law["unit_stated"] and rate.law["basis"] != "MolarFrac"
                                         for rate in case.laws):
         raise KineticsError("it states no unit for its rate, and the saved outlet does not depend on the rate enough "
@@ -1223,7 +1231,8 @@ def kinetic_reactor(ctx, u):
         ctx.note(f"reactor '{tag}': recalculating it from the saved inlet with the volume steps of DWSIM gives the "
                  f"saved outlet to {result['deviation']:.1e} of the largest change; the converted model solves the "
                  f"plug-flow equations without that step error and differs by {exact:.1e} "
-                 f"({len(solution['mesh']) - 1} elements; halving them changes the outlet by {solution['grid_change']:.0e})")
+                 f"({len(solution['mesh']) - 1} elements; halving them changes the outlet by "
+                 f"{solution['grid_change']:.0e})")
         if abs(case.p0 - case.p1) > 1e-6 * case.p0:
             ctx.note(f"reactor '{tag}': the pressure drop of {case.p0 - case.p1:.4g} Pa is fixed from the DWSIM result "
                      + ("and linear in the volume" if linear else
@@ -1232,7 +1241,8 @@ def kinetic_reactor(ctx, u):
         ctx.note(f"reactor '{tag}': recalculating it from the saved inlet gives the saved outlet to "
                  f"{result['deviation']:.1e} of the largest change")
         if abs(case.p0 - case.p1) > 1e-6 * case.p0:
-            ctx.note(f"reactor '{tag}': the pressure change of {case.p1 - case.p0:.4g} Pa is fixed from the DWSIM result")
+            ctx.note(f"reactor '{tag}': the pressure change of {case.p1 - case.p0:.4g} Pa is fixed from the DWSIM "
+                     "result")
     ratio = max((rate.law.get("volume_ratio", 1.0) for rate in case.laws), key=lambda r: abs(r - 1.0))
     if abs(ratio - 1.0) > 1e-3:
         ctx.note(f"reactor '{tag}': the liquid volume behind the concentrations is scaled by {ratio:.4f} to the "
