@@ -1318,8 +1318,6 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                  "around these units measure the reference, not the conversion")
 
     duties = {p.tag: p.duty for p in plans.values() if p.duty}
-    for p in plans.values():
-        duties.update(p.more_duties)
     code = _emit(
         ctx, fs, thermo, thermo_packages, list(plans.values()), arcs, feeds, streams,
         duties, key_of, closures, controller_lines,
@@ -1457,6 +1455,12 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a("# (first the port that produces it, then the ports that consume it).")
     a(_literal("STREAMS", streams))
     a("")
+    duties = dict(duties)
+    for p in plans:
+        for name, rec in p.more_duties.items():
+            while name in duties:                  # DWSIM allows two units with one tag
+                name += "'"
+            duties[name] = rec
     a("# Duties and powers reported by DWSIM (W), for validation.")
     a(_literal("DUTIES", duties))
     a("")
