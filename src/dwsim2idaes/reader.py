@@ -163,6 +163,10 @@ def _read_packages(root: ET.Element, fs: Flowsheet) -> None:
         for child in p:
             if len(child) == 0 and child.text and child.tag not in ("ID", "Type", "Tag", "ComponentDescription"):
                 pkg.options[child.tag] = child.text.strip()
+        # DWSIM before 5.8 keeps its package settings in <Parameters><Parameter ID="PP_..." Value="..."/>
+        for q in p.findall("Parameters/Parameter"):
+            if q.get("ID") and q.get("Value") is not None:
+                pkg.options.setdefault(q.get("ID").strip(), q.get("Value").strip())
         # Cubic binary interaction parameters (k_ij)
         for block_tag in ("InteractionParameters", "InteractionParameters_PR"):
             for ip in p.findall(f"{block_tag}/InteractionParameter"):
