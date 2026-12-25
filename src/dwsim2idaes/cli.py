@@ -1,4 +1,4 @@
-"""Command line interface: ``dwsim2idaes inspect|convert|validate|batch|sweep|survey|graph|ir|diff``."""
+"""Command line interface: ``dwsim2idaes inspect|convert|validate|audit|batch|sweep|survey|graph|ir|diff``."""
 from __future__ import annotations
 
 import argparse
@@ -132,6 +132,29 @@ def _cmd_validate(a) -> int:
         if a.html:
             print(f"wrote HTML report to {a.html}")
     return 0 if row["assessment"]["passed"] else 1
+
+
+def _audit_limit(text):
+    from .audit import check_audit_limits
+    try:
+        key, raw = text.split("=", 1)
+        value = float(raw)
+        check_audit_limits({key: value})
+        return key, value
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"invalid METRIC=VALUE {text!r} ({err})") from err
+
+
+def _cmd_audit(a) -> int:
+    _quiet()
+    from .audit import audit_file
+    with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
+        result = audit_file(a.file, dict(a.limit))
+    if a.json:
+        print(json.dumps(_clean(result.to_dict()), indent=1, allow_nan=False))
+    else:
+        print(result.report(verbose=a.verbose))
+    return result.exit_code
 
 
 def _files(patterns: List[str], *, strict=False) -> List[str]:
@@ -342,6 +365,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--tee", action="store_true", help="show the IPOPT log")
     _report_args(p)
     p.set_defaults(func=_cmd_validate)
+
+    p = sub.add_parser(
+        "audit", help="check the results stored in a file against the converted property model, without solving",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Compare the K-values, phase splits, enthalpies and duties stored in a DWSIM file with the\n"
+                    "converted property model, and the stored unit specifications with the stored streams.\n"
+                    "Nothing is solved, and the flowsheet need not be convertible as a whole.",
+        epilog="exit codes:\n"
+               "  0  the converted property model reproduces the stored results\n"
+               "  1  the converted property model deviates by more than a limit\n"
+               "  2  the file cannot be read, or none of its property packages can be converted\n"
+               "  3  the property model agrees, but numbers inside the file contradict each other\n"
+               "     (an unconverged or edited flowsheet)")
+    p.add_argument("file")
+    p.add_argument("--json", action="store_true", help="print machine-readable JSON to stdout")
+    p.add_argument("-v", "--verbose", action="store_true", help="list every stream and unit check, not only the "
+                   "ones outside a limit")
+    p.add_argument("--limit", type=_audit_limit, action="append", default=[], metavar="METRIC=VALUE",
+                   help="change a limit (repeatable): k_value (|ln K ratio|, 0.05), phase (vapour fraction, 0.01), "
+                        "enthalpy (J/mol, 100), duty (relative, model against stored streams, 0.05), "
+                        "balance (relative, stored duty against stored streams, 0.01)")
+    p.set_defaults(func=_cmd_audit)
 
     p = sub.add_parser("batch", help="solve files in isolation and compare against DWSIM")
     p.add_argument("paths", nargs="+", help="files, folders or glob patterns")
