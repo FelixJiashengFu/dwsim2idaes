@@ -623,20 +623,25 @@ def _unit_init_by_idaes(unit, outlvl) -> bool:
         return False
 
 
-def _unit_init_from_flash(unit, outlvl=logging.WARNING) -> bool:
-    """Solve a unit from a flash of every state in it, at the DWSIM values loaded there."""
+def _seed_unit_from_flash(unit) -> bool:
+    """Flash every state in a unit at the DWSIM values loaded there, and compute the energy
+    terms and auxiliaries that follow. Nothing is solved. False if a state has no flash."""
     t = unit.flowsheet().time.first()
     _seed_isentropic_state(unit, t)
     states = list(vle_states(unit))
-    if not states or not all([seed_from_flash(sb) for sb in states]):
-        return False
-    for sb in states:
-        for phase in drop_excluded_root_conditions(sb):
+    seeded = [seed_from_flash(sb) for sb in states]
+    for sb, ok in zip(states, seeded):
+        for phase in drop_excluded_root_conditions(sb) if ok else ():
             _log.info("%s: the root condition of IDAES for the phase %s excludes this split; dropped",
                       sb.name, phase)
     _seed_energy_terms(unit, t)
     _seed_unset_variables(unit)
-    return _square_unit_solve(unit)
+    return bool(states) and all(seeded)
+
+
+def _unit_init_from_flash(unit, outlvl=logging.WARNING) -> bool:
+    """Solve a unit from a flash of every state in it."""
+    return _seed_unit_from_flash(unit) and _square_unit_solve(unit)
 
 
 def _unit_init_by_states(unit, outlvl) -> bool:
@@ -823,7 +828,11 @@ def _initialize_unit(unit, outlvl) -> bool:
         _restore(start)
     if false_point is not None:
         _restore(false_point)
-    return false_point is not None
+        return True
+    # The DWSIM values alone leave the bubble and dew temperatures empty. The equations of
+    # the whole flowsheet could then not even be evaluated, because of this one unit.
+    _seed_unit_from_flash(unit)
+    return False
 
 
 def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WARNING) -> List[str]:
@@ -849,7 +858,7 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
                 propagate_state(arc)        # the part before it is already initialised
             if not _initialize_unit(unit, outlvl):
                 failed.append(name)
-                _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
+                _log.warning("could not initialise %s; continuing from a flash at the DWSIM values", name)
     return failed
 
 
