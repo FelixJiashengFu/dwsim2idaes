@@ -547,29 +547,31 @@ def _seed_unit_variables(unit) -> None:
     without that routine they hold placeholders, or nothing, which the solver reads as 0:
     the equations then start with residuals of 1e7 although every state is right.
     """
-    of_states = {id(v) for sb in unit.component_objects(pyo.Block, descend_into=True) if isinstance(sb, StateBlock)
-                 for v in _data_objects(sb, pyo.Var)}
-    placeholders = [(v, v.value) for v in unit.component_data_objects(pyo.Var, descend_into=True)
-                    if not v.fixed and id(v) not in of_states]
-    for v, _ in placeholders:
+    states = [sb for sb in unit.component_objects(pyo.Block, descend_into=True) if isinstance(sb, StateBlock)]
+    of_states = {id(c) for sb in states for ctype in (pyo.Var, pyo.Constraint) for c in _data_objects(sb, ctype)}
+    placeholders = {id(v): (v, v.value) for v in unit.component_data_objects(pyo.Var, descend_into=True)
+                    if not v.fixed and id(v) not in of_states}
+    for v, _ in placeholders.values():
         v.set_value(None)
-    cons = list(unit.component_data_objects(pyo.Constraint, active=True, descend_into=True))
+    # the equations of the states are left out: reading their variables takes seconds
+    waiting = [(con, [v for v in identify_variables(con.body, include_fixed=False) if id(v) in placeholders])
+               for con in unit.component_data_objects(pyo.Constraint, active=True, descend_into=True)
+               if id(con) not in of_states]
     progress = True
     while progress:
-        progress, waiting = False, []
-        for con in cons:
-            unset = [v for v in identify_variables(con.body, include_fixed=False) if v.value is None]
-            if len(unset) == 1:
+        progress, cons, waiting = False, waiting, []
+        for con, variables in cons:
+            unset = [v for v in variables if v.value is None]
+            if len(unset) > 1:
+                waiting.append((con, variables))
+            elif unset:
                 try:
                     calculate_variable_from_constraint(unset[0], con)
                     progress = True
                 except Exception as err:
                     unset[0].set_value(None)
                     _log.debug("could not seed %s: %s", unset[0].name, str(err)[:80])
-            elif unset:
-                waiting.append(con)
-        cons = waiting
-    for v, value in placeholders:
+    for v, value in placeholders.values():
         if v.value is None:
             v.set_value(value, skip_validation=True)
 
