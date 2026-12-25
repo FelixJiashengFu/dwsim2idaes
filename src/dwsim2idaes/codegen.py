@@ -9,6 +9,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import __version__
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
+from .reactors_eq import equilibrium_reactor
 from .shortcut import shortcut_column
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
 
@@ -858,6 +859,8 @@ HANDLERS: Dict[str, Callable[[_Ctx, Unit], UnitPlan]] = {
     "HeatExchanger": _heat_exchanger,
     "Reactor_Conversion": _conversion_reactor,
     "ShortcutColumn": shortcut_column,
+    "Reactor_Equilibrium": equilibrium_reactor,
+    "Reactor_Gibbs": equilibrium_reactor,
 }
 
 SUPPORTED_UNITS = sorted(HANDLERS)
@@ -1390,6 +1393,7 @@ _IMPORT_LINES = {
         "from idaes.models.unit_models.heat_exchanger import delta_temperature_underwood_callback",
     "ShortcutColumn": "from dwsim2idaes.shortcut import ShortcutColumn",
     "StoichiometricReactor": "from idaes.models.unit_models import StoichiometricReactor",
+    "fix_equilibrium": "from dwsim2idaes.reactors_eq import fix_equilibrium",
     "GenericReactionParameterBlock":
         "from idaes.models.properties.modular_properties import GenericReactionParameterBlock",
 }
