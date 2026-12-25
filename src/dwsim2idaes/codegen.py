@@ -1078,7 +1078,9 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
 
     ``phases="auto"`` (default) gives every unit the smallest phase set that
     covers what DWSIM found around it (vapour only, liquid only or VLE);
-    ``phases="vle"`` uses the full vapour-liquid package everywhere.
+    ``phases="vle"`` uses the full vapour-liquid package everywhere. A unit in
+    which a pure fluid boils or condenses gets a package of its own either way
+    (see :mod:`purefluid`).
 
     With ``translate_controllers=True``, supported DWSIM ``Adjust`` and linear
     ``Spec`` blocks are converted into simultaneous Pyomo equality constraints.
