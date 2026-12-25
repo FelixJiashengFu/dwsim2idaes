@@ -53,6 +53,9 @@ SUPPORTED_KINDS = {
     "Heater", "Cooler", "Valve", "OrificePlate", "Mixer", "Splitter", "Tank", "Pipe",
     "Vessel", "HeatExchanger", "Compressor", "Expander",
 }
+# Other compounds up to this mole fraction do not make a mixture: it is the floor that
+# runtime.clean_composition() puts under every mole fraction of a model anyway.
+PURE_TRACE = 1e-8
 # A saved two-phase stream further than this from Tsat(P) is no saturated pure fluid.
 TSAT_NOTE_K = 0.5
 # Tolerances of check_regimes(): vapour fraction, and distance from Tsat(P). Files hold
@@ -585,8 +588,18 @@ def _flowing(ctx, streams) -> List:
 
 def single_compound(ctx, streams) -> Optional[str]:
     """Name of the only compound in the streams that flow, else None."""
-    names = {n for s in _flowing(ctx, streams) for n, x in s.z.items() if x > 1e-12}
+    names = set()
+    for s in _flowing(ctx, streams):
+        name = max(s.z, key=s.z.get, default=None)
+        if name is None or _trace(s, name) > PURE_TRACE:
+            return None
+        names.add(name)
     return names.pop() if len(names) == 1 else None
+
+
+def _trace(s, name: str) -> float:
+    """Mole fraction of everything but ``name`` in a stream."""
+    return sum(x for n, x in s.z.items() if n != name)
 
 
 def changes_phase(ctx, streams, package_kind: str = "") -> bool:
@@ -706,6 +719,11 @@ def adapt_unit(ctx, u, plan, thermo_packages: Dict[str, dict]) -> None:
             if fluid_at(name, port) is not None and port not in own_ports.setdefault(name, []):
                 own_ports[name].append(port)
     plan.specs = [_adapt_spec(ctx, u, line, plan.key, states) for line in plan.specs]
+    ss = _flowing(ctx, [ctx.stream(i) for i in list(u.inlets.values()) + list(u.outlets.values())])
+    traces = [t for t in (_trace(s, max(s.z, key=s.z.get)) for s in ss) if 0.0 < t <= PURE_TRACE]
+    if traces:
+        ctx.note(f"'{u.tag}': up to {max(traces):.1g} mol/mol of other compounds in its streams is below the smallest "
+                 f"mole fraction of the converted model ({PURE_TRACE:g}); the fluid is treated as pure")
     pure.classes.update({name: cls for name, (cls, _) in blocks.items()})
     pure.units.append(u.tag)
     pure.used |= {attr for attr in pure.packages for line in plan.build if re.search(attr + r"\b", line)}
