@@ -7,9 +7,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import __version__, purefluid
+from . import __version__
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
+from . import purefluid
 
 # units that only pass a material stream through (tear/recycle blocks)
 PASSTHROUGH = {"Recycle"}

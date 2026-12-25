@@ -32,6 +32,7 @@ from .ir import Flowsheet, PropertyPackage
 R_CAL = 1.98721  # cal/(mol*K), exact constant used in DWSIM NRTL/UNIQUAC/Wilson
 
 SUPPORTED_PACKAGES = {
+    "SteamTables": "IAPWS95",       # see steam.py
     "PengRobinson": "PR",
     "PengRobinson1978": "PR78",
     "SRK": "SRK",
@@ -39,7 +40,6 @@ SUPPORTED_PACKAGES = {
     "NRTL": "NRTL",
     "UNIQUAC": "UNIQUAC",
     "Wilson": "Wilson",
-    "SteamTables": "IAPWS95",       # see steam.py
 }
 
 CUBIC_MODELS = {"PR", "PR78", "SRK"}
