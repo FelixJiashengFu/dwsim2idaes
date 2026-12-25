@@ -5,7 +5,7 @@ import html
 import math
 from typing import Dict, Optional
 
-from .codegen import Conversion, HANDLERS, LOGICAL, PASSTHROUGH, PHASE_TOL
+from .codegen import COLUMN_KINDS, Conversion, LOGICAL, PASSTHROUGH, PHASE_TOL, has_handler
 from .ir import Flowsheet, Stream
 
 
@@ -31,6 +31,23 @@ def _stream_label(s: Stream) -> str:
     return " · ".join(parts)
 
 
+def _mermaid_text(text: str) -> str:
+    """A tag as text inside a quoted Mermaid label.
+
+    Mermaid has no backslash escapes: a quote is written as the entity ``#quot;``
+    (so a literal ``#`` must be escaped first) and the label is rendered as HTML.
+    """
+    for char, entity in (("#", "#35;"), ("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"),
+                         ('"', "#quot;"), ("`", "#96;")):
+        text = text.replace(char, entity)
+    return " ".join(text.splitlines())
+
+
+def _dot_text(text: str) -> str:
+    """A tag as text inside a double-quoted DOT string."""
+    return "\\n".join(text.replace("\\", "\\\\").replace('"', '\\"').splitlines())
+
+
 def to_mermaid(fs: Flowsheet, conversion: Optional[Conversion] = None, direction: str = "LR") -> str:
     """Export a DWSIM flowsheet as a GitHub-renderable Mermaid flowchart."""
     cut_tags = set(conversion.cut_units) if conversion is not None else set()
@@ -39,6 +56,7 @@ def to_mermaid(fs: Flowsheet, conversion: Optional[Conversion] = None, direction
         "    classDef unit fill:#0f172a,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc;",
         "    classDef reactor fill:#1e1b4b,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc;",
         "    classDef hx fill:#082f49,stroke:#22d3ee,stroke-width:1.5px,color:#f8fafc;",
+        "    classDef column fill:#172554,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc;",
         "    classDef cut fill:#292524,stroke:#f97316,stroke-width:1.5px,stroke-dasharray:5 3,color:#fed7aa;",
         "    classDef recycle fill:#1e293b,stroke:#facc15,stroke-width:1.5px,stroke-dasharray:4 3,color:#fef08a;",
         "    classDef terminal fill:#064e3b,stroke:#34d399,stroke-width:1.5px,color:#ecfdf5;",
@@ -49,11 +67,13 @@ def to_mermaid(fs: Flowsheet, conversion: Optional[Conversion] = None, direction
             continue
         nid = u.key
         unit_nodes[uid] = nid
-        lbl = f"{u.tag}<br/><i>{u.kind}</i>".replace('"', "'")
+        lbl = f"{_mermaid_text(u.tag)}<br/><i>{_mermaid_text(u.kind)}</i>"
         if u.kind in PASSTHROUGH:
             lines.append(f'    {nid}{{{{"{lbl}"}}}}:::recycle')
-        elif u.tag in cut_tags or u.kind not in HANDLERS:
+        elif u.tag in cut_tags or not has_handler(fs, u):
             lines.append(f'    {nid}["{lbl} (cut)"]:::cut')
+        elif u.kind in COLUMN_KINDS:
+            lines.append(f'    {nid}[("{lbl}")]:::column')
         elif u.kind.startswith("Reactor"):
             lines.append(f'    {nid}[["{lbl}"]]:::reactor')
         elif u.kind in ("HeatExchanger", "Heater", "Cooler"):
@@ -66,14 +86,14 @@ def to_mermaid(fs: Flowsheet, conversion: Optional[Conversion] = None, direction
         dst = unit_nodes.get(s.sink) if s.sink else None
         if src is None and dst is None:
             continue
-        lbl = _stream_label(s).replace('"', "'")
+        lbl = _mermaid_text(_stream_label(s))
         if src is None:
             fnid = f"feed_{s.key}"
-            lines.append(f'    {fnid}(["Feed: {s.tag}"]):::terminal')
+            lines.append(f'    {fnid}(["Feed: {_mermaid_text(s.tag)}"]):::terminal')
             lines.append(f'    {fnid} -->|"{lbl}"| {dst}')
         elif dst is None:
             pnid = f"prod_{s.key}"
-            lines.append(f'    {pnid}(["Product: {s.tag}"]):::terminal')
+            lines.append(f'    {pnid}(["Product: {_mermaid_text(s.tag)}"]):::terminal')
             lines.append(f'    {src} -->|"{lbl}"| {pnid}')
         else:
             is_rec = (s.source in fs.units and fs.units[s.source].kind in PASSTHROUGH) or (
@@ -88,7 +108,7 @@ def to_dot(fs: Flowsheet, conversion: Optional[Conversion] = None) -> str:
     """Export a DWSIM flowsheet as a Graphviz DOT digraph."""
     cut_tags = set(conversion.cut_units) if conversion is not None else set()
     lines = [
-        f'digraph "{fs.name}" {{',
+        f'digraph "{_dot_text(fs.name)}" {{',
         '  rankdir=LR;',
         '  graph [bgcolor="#0b1120", fontname="Helvetica", pad="0.4"];',
         '  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10, color="#38bdf8", fillcolor="#0f172a", fontcolor="#f8fafc"];',
@@ -100,11 +120,11 @@ def to_dot(fs: Flowsheet, conversion: Optional[Conversion] = None) -> str:
             continue
         nid = u.key
         unit_nodes[uid] = nid
-        label = f"{u.tag}\\n({u.kind})".replace('"', "'")
+        label = f"{_dot_text(u.tag)}\\n({_dot_text(u.kind)})"
         extra = ""
         if u.kind in PASSTHROUGH:
             extra = ', style="dashed,filled", color="#facc15", fillcolor="#1e293b"'
-        elif u.tag in cut_tags or u.kind not in HANDLERS:
+        elif u.tag in cut_tags or not has_handler(fs, u):
             extra = ', style="dashed,filled", color="#f97316", fillcolor="#292524"'
         lines.append(f'  "{nid}" [label="{label}"{extra}];')
 
@@ -113,14 +133,14 @@ def to_dot(fs: Flowsheet, conversion: Optional[Conversion] = None) -> str:
         dst = unit_nodes.get(s.sink) if s.sink else None
         if src is None and dst is None:
             continue
-        lbl = _stream_label(s).replace('"', "'")
+        lbl = _dot_text(_stream_label(s))
         if src is None:
             fnid = f"feed_{s.key}"
-            lines.append(f'  "{fnid}" [shape=oval, color="#34d399", fillcolor="#064e3b", label="Feed: {s.tag}"];')
+            lines.append(f'  "{fnid}" [shape=oval, color="#34d399", fillcolor="#064e3b", label="Feed: {_dot_text(s.tag)}"];')
             lines.append(f'  "{fnid}" -> "{dst}" [label="{lbl}"];')
         elif dst is None:
             pnid = f"prod_{s.key}"
-            lines.append(f'  "{pnid}" [shape=oval, color="#34d399", fillcolor="#064e3b", label="Product: {s.tag}"];')
+            lines.append(f'  "{pnid}" [shape=oval, color="#34d399", fillcolor="#064e3b", label="Product: {_dot_text(s.tag)}"];')
             lines.append(f'  "{src}" -> "{pnid}" [label="{lbl}"];')
         else:
             lines.append(f'  "{src}" -> "{dst}" [label="{lbl}"];')

@@ -1,4 +1,4 @@
-"""Command line interface: ``dwsim2idaes inspect|convert|validate|batch|sweep|survey|graph|ir|diff``."""
+"""Command line interface: ``dwsim2idaes inspect|convert|validate|audit|batch|sweep|survey|graph|ir|diff``."""
 from __future__ import annotations
 
 import argparse
@@ -20,7 +20,12 @@ from .thermo import SUPPORTED_PACKAGES
 
 def _quiet():
     for name in ("idaes", "pyomo"):
-        logging.getLogger(name).setLevel(logging.ERROR)
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.ERROR)
+        for handler in logger.handlers:
+            # IDAES logs to the stdout it found when it was imported, which breaks --json
+            if type(handler) is logging.StreamHandler:
+                handler.setStream(sys.__stderr__ or sys.stderr)
 
 
 def _conversion_args(p):
@@ -47,8 +52,10 @@ def _cmd_inspect(a) -> int:
     print(f"  material streams: {len(fs.streams)}, energy streams: {len(fs.energy_streams)}")
     print("  unit operations:")
     for kind, n in sorted(info["unit_kinds"].items()):
-        state = ("converted" if kind in SUPPORTED_UNITS else
-                 "unsupported" if kind in info["unsupported_units"] else "passed through / ignored")
+        state = ("unsupported" if kind in info["unsupported_units"] else
+                 "converted" if kind in SUPPORTED_UNITS else "passed through / ignored")
+        if state == "unsupported" and kind in SUPPORTED_UNITS and n > 1:
+            state = "not all convertible"       # columns are judged one by one
         print(f"    {n:3d} x {kind:<28} {state}")
     try:
         from .codegen import convert
@@ -132,6 +139,29 @@ def _cmd_validate(a) -> int:
         if a.html:
             print(f"wrote HTML report to {a.html}")
     return 0 if row["assessment"]["passed"] else 1
+
+
+def _audit_limit(text):
+    from .audit import check_audit_limits
+    try:
+        key, raw = text.split("=", 1)
+        value = float(raw)
+        check_audit_limits({key: value})
+        return key, value
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"invalid METRIC=VALUE {text!r} ({err})") from err
+
+
+def _cmd_audit(a) -> int:
+    _quiet()
+    from .audit import audit_file
+    with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
+        result = audit_file(a.file, dict(a.limit))
+    if a.json:
+        print(json.dumps(_clean(result.to_dict()), indent=1, allow_nan=False))
+    else:
+        print(result.report(verbose=a.verbose))
+    return result.exit_code
 
 
 def _files(patterns: List[str], *, strict=False) -> List[str]:
@@ -342,6 +372,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--tee", action="store_true", help="show the IPOPT log")
     _report_args(p)
     p.set_defaults(func=_cmd_validate)
+
+    p = sub.add_parser(
+        "audit", help="check the results stored in a file against the converted property model, without solving",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Compare the K-values, phase splits, enthalpies and duties stored in a DWSIM file with the\n"
+                    "converted property model, and the stored unit specifications with the stored streams.\n"
+                    "Nothing is solved, and the flowsheet need not be convertible as a whole.",
+        epilog="exit codes:\n"
+               "  0  the converted property model reproduces the stored results\n"
+               "  1  the converted property model deviates by more than a limit\n"
+               "  2  the file cannot be read, or no stored stream has a convertible property package\n"
+               "  3  the property model agrees, but numbers inside the file contradict each other\n"
+               "     (an unconverged or edited flowsheet)")
+    p.add_argument("file")
+    p.add_argument("--json", action="store_true", help="print machine-readable JSON to stdout")
+    p.add_argument("-v", "--verbose", action="store_true", help="list every stream and unit check, not only the "
+                   "ones outside a limit")
+    p.add_argument("--limit", type=_audit_limit, action="append", default=[], metavar="METRIC=VALUE",
+                   help="change a limit (repeatable): k_value (|ln K ratio|, 0.05), phase (vapour fraction, 0.01), "
+                        "enthalpy (J/mol, 100), duty (relative, model against stored streams, 0.05), "
+                        "balance (relative, stored duty against stored streams, 0.01)")
+    p.set_defaults(func=_cmd_audit)
 
     p = sub.add_parser("batch", help="solve files in isolation and compare against DWSIM")
     p.add_argument("paths", nargs="+", help="files, folders or glob patterns")

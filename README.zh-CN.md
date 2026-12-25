@@ -4,14 +4,14 @@
 
 <h1>dwsim2idaes</h1>
 
-<b>v0.3.1</b> · 精度修复（反应热、两相进料、VLE 平滑） · 多变量工况扫描 · 批量验证
+<b>v0.4.0</b> · 精馏塔 · UNIFAC · 动力学与平衡反应器 · 纯流体相变与水蒸气表 · 求解后独立闪蒸核对
 
 <p><b>将 DWSIM 化工流程文件（<code>.dwxmz</code> / <code>.dwxml</code>）自动编译为方程导向的 IDAES / Pyomo 模型</b><br>
-15 类单元操作 · 7 种立方与活度系数热力学模型 · 多物性包联立流程 · 免撕裂 IPOPT 热启动 · 方程导向灵敏度与非线性优化</p>
+23 类 DWSIM 单元 · 10 种物性包 · 多物性包联立流程 · 免撕裂 IPOPT 热启动 · 方程导向灵敏度与非线性优化</p>
 
 <p>
-  <a href="#支持范围与物性包矩阵"><img alt="15 类单元操作" src="https://img.shields.io/badge/%E5%8D%95%E5%85%83%E6%A8%A1%E5%9E%8B-15%20%E7%B1%BB-0284c7?style=flat-square"></a>
-  <a href="#支持范围与物性包矩阵"><img alt="7 种热力学物性模型" src="https://img.shields.io/badge/%E7%89%A9%E6%80%A7%E6%A8%A1%E5%9E%8B-7%20%E7%A7%8D%20(PR%20%C2%B7%20SRK%20%C2%B7%20NRTL%20%C2%B7%20UNIQUAC)-ea580c?style=flat-square"></a>
+  <a href="#支持范围与物性包矩阵"><img alt="23 类单元操作" src="https://img.shields.io/badge/%E5%8D%95%E5%85%83%E6%A8%A1%E5%9E%8B-23%20%E7%B1%BB-0284c7?style=flat-square"></a>
+  <a href="#支持范围与物性包矩阵"><img alt="10 种物性包" src="https://img.shields.io/badge/%E7%89%A9%E6%80%A7%E6%A8%A1%E5%9E%8B-10%20%E7%A7%8D%20(PR%20%C2%B7%20SRK%20%C2%B7%20NRTL%20%C2%B7%20UNIFAC)-ea580c?style=flat-square"></a>
   <a href="#验证全景175-组-dwsim-官方样例"><img alt="175 组 DWSIM 官方样例" src="https://img.shields.io/badge/DWSIM%20%E6%A0%B7%E4%BE%8B-175%20%E7%BB%84%E6%A0%B8%E6%9F%A5-0d9488?style=flat-square"></a>
   <a href="#测试校验与开源许可"><img alt="Pytest 与 IPOPT 实测" src="https://img.shields.io/badge/Pytest%20%2B%20IPOPT-live%20solves-15803d?style=flat-square"></a>
   <a href="scripts/verify_math.py"><img alt="23 项第一性原理校验" src="https://img.shields.io/badge/%E6%95%B0%E7%90%86%E6%A0%A1%E9%AA%8C-23%20%2F%2023-7c3aed?style=flat-square"></a>
@@ -58,8 +58,8 @@
 
 <table>
   <tr>
-    <td align="center" width="25%"><h3>15 单元 · 7 物性</h3><sub>PR · PR-78 · SRK · Ideal<br>NRTL · UNIQUAC · Wilson</sub></td>
-    <td align="center" width="25%"><h3>98 个可生成模型</h3><sub>175 个上游样例<br>12 个无需裁剪，86 个部分转换</sub></td>
+    <td align="center" width="25%"><h3>23 类单元 · 10 种物性包</h3><sub>PR · PR-78 · SRK · Ideal · 水蒸气表<br>NRTL · UNIQUAC · Wilson · UNIFAC</sub></td>
+    <td align="center" width="25%"><h3>131 个可生成模型</h3><sub>175 个上游样例<br>80 个无需裁剪，51 个部分转换</sub></td>
     <td align="center" width="25%"><h3>1.15 × 10⁻¹⁶</h3><sub>10 点高斯–勒让德熵积分<br><code>u = ln(T/Tref)</code> 对照 <code>scipy.quad</code></sub></td>
     <td align="center" width="25%"><h3>0 段错误 (SRK)</h3><sub>定位并根治上游 IDAES/ASL<br>立方根精确 Hessian 崩溃</sub></td>
   </tr>
@@ -68,7 +68,7 @@
 | 使用场景 | 入口路径 | 核心能力 |
 |---|---|---|
 | **一键转换、求解并生成可视化报告** | `dwsim2idaes validate plant.dwxmz --html report.html` | IPOPT 求解 + 流股/热负荷对拍 + 离线 HTML 报告 |
-| **绕开精馏塔/自定义块转换外围流程** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | 干净切掉未支持单元，其出口物流自动固定为 DWSIM 收敛进料 |
+| **绕开未支持的单元转换外围流程** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | 干净切掉未支持单元，其出口物流自动固定为 DWSIM 收敛进料 |
 | **开展参数扫描、灵敏度与联立优化** | `parametric_sweep`、`sensitivity_analysis`、`optimize_flowsheet` | 热启动延续扫描、物理/无量纲弹性雅可比与 IPOPT 约束优化 |
 | **查看、对比或导出流程图与 IR** | `dwsim2idaes inspect` / `graph` / `ir` / `diff` / `survey` | Mermaid / Graphviz DOT 工艺图、SI JSON IR、双流程对比、批量扫描 |
 | **研读 8 章第一性原理数理专著** | [`docs/MATH_AND_PHYSICS.zh-CN.md`](docs/MATH_AND_PHYSICS.zh-CN.md) · [`scripts/verify_math.py`](scripts/verify_math.py) | 从 Gibbs–Helmholtz 过剩焓到 SRK 崩溃证明的完整推导 + 23 项核验 |
@@ -183,11 +183,29 @@ print(opt.format())
 
 ## 验证全景（175 组 DWSIM 官方样例）
 
+**v0.4.0**　在 GitHub 的 Linux 环境上实测，每个文件 120 秒，与 0.3.1 已发布的结果对比：
+
+| | 0.3.1 | 0.4.0 |
+|---|---:|---:|
+| 可生成模型（无需切除单元） | 98 (12) | **131** (80) |
+| 达到最优收敛（无切除） | 67 (7) | **120** (76) |
+| ……其中温差 ≤ 1 K 且流量偏差 ≤ 峰值的 1% | 51 | 93 |
+| 最大热负荷偏差 ≤ 1% | 26 / 56 | 65 / 109 |
+| ……≤ 10% | 38 / 56 | 91 / 109 |
+| ……> 100% | 0 | 4 |
+| 达到 120 秒时限 | 10 | 7 |
+
+“最优收敛”只表示求解器收敛，不代表结果正确。[验证报告](docs/validation-v0.4.0.md)列出了每个文件的结果、仍与存档相差较大的文件及已知原因，以及仍未解出的文件。每次求解后，程序会对每个汽液状态独立再闪蒸一次，没有一个状态被否定。0.3.1 把塔全部切掉，产品固定在 DWSIM 的数值上；0.4.0 则真正求解这些塔。[原始记录](docs/validation-v0.4.0.jsonl)
+
+<details><summary>早期实测（0.3.0 与 0.3.1）</summary>
+
 **v0.3.1 A/B 复测**　在同一台机器上（Linux x86_64，2 个进程，每个文件 120 秒）先后运行 v0.3.0 与 v0.3.1。达到最优收敛的文件从 63 个增至 **67** 个，原来的 63 个全部保留。最大单元热负荷偏差超过 100% 的文件从 8 个降为 **0**；偏差在 10% 以内的从 54 个中的 32 个增至 56 个中的 38 个。原因有三：转化反应器的反应热单位读错（`esterification` 反应器 3,345% → 4.3%）、两相进料按温度固定（`ED_Flowsheet` 冷却器 521% → 0.01%），以及 VLE 平滑参数实际上从未被设置。详见[更新说明](CHANGELOG.md)、[A/B 报告](docs/validation-v0.3.1.md)与[原始记录](docs/validation-v0.3.1.jsonl)。
 
 **v0.3.0 实测**　对上游 175 个样例重新检查，98 个可生成模型，其中 12 个无需切除单元，86 个只转换受支持部分。62 个达到最优收敛（7 个无切除，55 个部分转换），其中 48 个在非微量计算流股上满足温差不超过 1 K、流量偏差不超过参考峰值的 1%。9 个超过 120 秒时限。[逐项结果](docs/validation-v0.3.md) · [原始记录](docs/validation-v0.3.jsonl)
 
 Cavett 循环流程在本轮超时，单独放宽到 300 秒后仍达到迭代上限。下表中该例的收敛数据来自早期记录。
+
+</details>
 
 ### 历史基线与早期示例
 
@@ -275,14 +293,14 @@ s^E = \frac{h^E - g^E}{T}.
 ## 架构与仓库目录
 
 <div align="center">
-<img src="docs/assets/architecture-pipeline.zh.svg" width="920" alt="dwsim2idaes 0.3.1 六阶段编译与方程导向架构图">
+<img src="docs/assets/architecture-pipeline.zh.svg" width="920" alt="dwsim2idaes 0.4.0 六阶段编译与方程导向架构图">
 </div>
 
 ```mermaid
 flowchart LR
     DW[".dwxmz / .dwxml<br/>DWSIM 流程文件"] --> RD["reader.py · ir.py<br/>SI 中间表示 · 25 方程 · 交互参数 · 反应集"]
     RD --> TH["thermo.py · correlations.py<br/>PR · PR-78 · SRK · Ideal · NRTL · UNIQUAC · Wilson"]
-    TH --> CG["codegen.py<br/>15 类单元 · 相态裁剪 · 多物性包 · 控制器翻译"]
+    TH --> CG["codegen.py<br/>23 类单元 · 相态裁剪 · 多物性包 · 控制器翻译"]
     CG --> PY["可读可改 IDAES 脚本<br/>THERMO · STREAMS · DUTIES · build_model()"]
     PY --> RT["runtime.py · api.py<br/>免撕裂初始化 · WARM_START · IPOPT 求解"]
     RT --> AN["analysis.py · graph.py<br/>参数扫描 · 灵敏度 · NLP 优化 · Mermaid / HTML"]
@@ -293,7 +311,9 @@ flowchart LR
 | [`src/dwsim2idaes/reader.py`](src/dwsim2idaes/reader.py) · [`ir.py`](src/dwsim2idaes/ir.py) | 安全 XML/ZIP 解析器与 SI 单位中间表示（组分、7 类物性交互参数、流股、反应与单元） |
 | [`src/dwsim2idaes/correlations.py`](src/dwsim2idaes/correlations.py) | 25 个 DWSIM/ChemSep 温度方程、10 点高斯–勒让德积分、解析 `dpsat_dT`、Pitzer 汽化热、Rackett 液密 |
 | [`src/dwsim2idaes/thermo.py`](src/dwsim2idaes/thermo.py) | `DwsimPure`、`DwsimCubicPR78`、SRK 崩溃修复、`DwsimNRTL`/`DwsimUNIQUAC`/`DwsimWilson`、`build_reaction_config` |
-| [`src/dwsim2idaes/codegen.py`](src/dwsim2idaes/codegen.py) | 15 类单元处理器、按单元相态裁剪、多物性包代码生成、无进料闭环闭合、`Adjust`/`Spec` 翻译 |
+| [`src/dwsim2idaes/codegen.py`](src/dwsim2idaes/codegen.py) | 单元处理器、按单元相态裁剪、多物性包代码生成、无进料闭环闭合、`Adjust`/`Spec` 翻译 |
+| `column.py` · `chemsep.py` · `shortcut.py` · `kinetics.py` · `reactors_eq.py` · `purefluid.py` · `steam.py` · `unifac.py` | 塔、反应器、纯流体、水蒸气表与 UNIFAC（0.4.0） |
+| `equilibrium.py` · `audit.py` | 求解后的独立闪蒸核对；不求解、直接对比文件与物性模型（0.4.0） |
 | [`src/dwsim2idaes/runtime.py`](src/dwsim2idaes/runtime.py) · [`api.py`](src/dwsim2idaes/api.py) | 免撕裂独立初始化、`WARM_START` IPOPT 调度器、高速 DOF 统计、逐股/热负荷对拍 |
 | [`src/dwsim2idaes/analysis.py`](src/dwsim2idaes/analysis.py) · [`graph.py`](src/dwsim2idaes/graph.py) · [`cli.py`](src/dwsim2idaes/cli.py) | `parametric_sweep`、`sensitivity_analysis`、`optimize_flowsheet`、Mermaid/DOT/HTML 报告、9 个 CLI 子命令 |
 | [`examples/`](examples/) | `cooler_flash`、`gas_network`、`ethanol_water_nrtl` 及 [`optimize_cooler_flash.py`](examples/optimize_cooler_flash.py) |
@@ -303,7 +323,7 @@ flowchart LR
 
 ## 支持范围与物性包矩阵
 
-### 单元操作（15 类原生映射 + 循环块与控制器）
+### 单元操作（23 类 DWSIM 单元 + 循环块与控制器）
 
 | DWSIM 单元 | IDAES 目标模型 | 支持的计算模式与选项 |
 |---|---|---|
@@ -314,14 +334,18 @@ flowchart LR
 | `Mixer` | `Mixer` | 出口压力 = 进口最小、平均或光滑最大 |
 | `Splitter` | `Separator`（`totalFlow`） | 分流比、出口质量流量或摩尔流量规定 |
 | `ComponentSeparator` *（新增）* | `Separator`（`componentFlow`） | 按组分摩尔/质量收率百分比、组分摩尔或质量流量分流（等温出口） |
-| `Vessel` | `Flash`（+ `Mixer`） | 进口条件下绝热闪蒸、指定闪蒸温度和/或压力 |
+| `Vessel` | `Flash`（+ `Mixer`） | 绝热或带能流闪蒸、指定闪蒸温度和/或压力，支持 DWSIM 的各计算模式 |
 | `HeatExchanger` | `HeatExchanger`（0D, Underwood） | 热/冷侧出口温度、热负荷、$`U`$ 与 $`A`$、面积；逆流/并流；热损失；双侧压降；支持两侧不同物性包 |
 | `Pipe`、`Tank` *（新增）* | `Heater`（+ `Mixer`） | 保留 DWSIM 稳态收敛压降 $`\Delta P`$ 与热负荷/出口温度 |
 | `Reactor_Conversion` *（新增）* | `StoichiometricReactor`（+ `Flash`） | 单/多反应集、计量系数、基准反应物转化率、`constant_dh_rxn` 反应热，支持绝热/等温/指定出口温度 |
+| `DistillationColumn`、`AbsorptionColumn`、ChemSep（`CapeOpenUO`）*（0.4.0）* | `MeshColumn`（平衡级） | 全凝/分凝/无冷凝器与再沸器、侧线采出、多股进料、Murphree 效率；可按回流比、热负荷、温度、产品流量、纯度、收率规定；以存档的逐级剖面作初值 |
+| `ShortcutColumn` *（0.4.0）* | `ShortcutColumn` | 过两个关键组分的 Fenske 线、Underwood、Gilliland；全凝或分凝 |
+| `Reactor_PFR`、`Reactor_CSTR` *（0.4.0）* | 带存档速率式的 `PFR`、`CSTR` | Arrhenius 与多相催化速率式；等温、绝热（PFR）、指定出口温度；只有能在 1% 以内复现 DWSIM 结果时才转换 |
+| `Reactor_Equilibrium`、`Reactor_Gibbs` *（0.4.0）* | `StoichiometricReactor` + 质量作用定律 | 汽相出口；$`K(T)`$ 取自文件；绝热、等温、指定出口温度 |
 | `Recycle` | *（消失 → 普通 `Arc`）* | 自动形成联立闭合回路；无进料闭环通过 `close_loop()` 自动闭合 |
 | `Adjust`、`Spec` *（新增可选）* | 原生 Pyomo `Constraint` | 默认保持 DWSIM 收敛值；加 `--translate-controllers` 可直接翻译为联立等式约束 |
 
-### 热力学物性包（7 种模型 + 多物性包联立流程）
+### 热力学物性包（10 种 + 多物性包联立流程）
 
 | DWSIM 物性包 | IDAES 映射实现 | VLE 与泡露点方法 | 说明 |
 |---|---|---|---|
@@ -332,12 +356,16 @@ flowchart LR
 | **NRTL** *（新增）* | `DwsimNRTL`（液）+ `Ideal`（汽） | `SmoothVLE` + `LogBubbleDew` | 精确 DWSIM $`A, B, C, \alpha`$ 与解析 Gibbs–Helmholtz $`h^E, s^E`$ |
 | **UNIQUAC** *（新增）* | `DwsimUNIQUAC`（液）+ `Ideal`（汽） | `SmoothVLE` + `LogBubbleDew` | 完整 $`r_i, q_i`$ 组合+残余项与解析 $`h^E, s^E`$ |
 | **Wilson** *（新增）* | `DwsimWilson`（液）+ `Ideal`（汽） | `SmoothVLE` + `LogBubbleDew` | 支持 CAS/名称交互参数解析与解析 $`h^E, s^E`$ |
+| **UNIFAC**、**修正 UNIFAC（Dortmund）** *（0.4.0）* | `DwsimUNIFAC`、`DwsimMODFAC`（液）+ `Ideal`（汽） | `SmoothVLE` + `LogBubbleDew` | 基团数取自文件，参数表来自开源 `thermo` 包 |
+| **水蒸气表** *（0.4.0）* | IDAES Helmholtz（IAPWS-95） | 内置 | 以流量、压力和焓为状态变量 |
 
 ### 当前局限与后续路线
 
-* **暂未映射的单元**：严格逐板精馏塔/吸收塔、动力学/化学平衡/Gibbs 反应器（`PFR`、`CSTR`、`Reactor_Equilibrium`、`Reactor_Gibbs`）、三相分离罐、固体与石油虚拟组分。可用 `--cut-unsupported` 围绕这些单元优化压缩系统或换热网络。
-* **其余物性包**：基团贡献活度模型（`UNIFAC`、`MODFAC`）、`Lee-Kesler-Plöcker`、`IAPWS` 水蒸气表与 `CoolProp` 流体包。
-* **纯物质相变**：在 $`(T, P)`$ 状态变量（`FTPx`）下沸腾/冷凝的纯物质单元存在自由度奇异，当前显式拦截或裁剪；把纯物质恰好加热或冷却到饱和点的单元会附注说明，因为其相分率（及热负荷）无法确定。计划引入基于焓的 $`(F, H, P, x)`$ 状态定义以解除该限制。
+* **尚不转换**：液液萃取塔与三相分离罐、带反应的塔、液相平衡反应器、固体与石油虚拟组分。可用 `--cut-unsupported` 转换它们周围的流程。
+* **其余物性包**：Chao–Seader、Grayson–Streed、Lee–Kesler–Plöcker、NIST 修正 UNIFAC、PRSV2 与 `CoolProp` 流体包。
+* **ChemSep 塔**：文件里没有 ChemSep 的蒸气压常数，因此多数这类塔的 K 值按存档剖面校准。在基准工况下，这样的塔不能用来检验 K 值；转换说明会逐一注明。求解不成功的塔会固定在 DWSIM 的产品上，报告里会写明。
+* **沸腾或冷凝的纯流体**沿用 DWSIM 得到的相态（液、两相或汽）。扫描工况时，会报告哪些点发生了相态变化。
+* **“optimal”不等于“正确”**：请结合存档结果、闪蒸核对和转换说明判断。能收敛但与 DWSIM 相差较大的文件列在[验证报告](docs/validation-v0.4.0.md)里。
 
 ---
 

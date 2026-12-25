@@ -46,7 +46,7 @@ jobs:
         run: |
           set -o pipefail
           pytest -v -rs | tee pytest.log
-          if grep -q "skipped" pytest.log; then
+          if grep -Eq " SKIPPED|[0-9]+ skipped" pytest.log; then   # not a test whose name contains the word
             echo "ERROR: Expected zero skipped IPOPT tests in CI!"
             exit 1
           fi

@@ -21,7 +21,7 @@ Use `convert -o model.py` to find the unit names and `set_specifications()` to s
 
 * Each axis needs a distinct fixed scalar variable and a nonempty array of unique, finite values inside its bounds. Values use the model's units. JSON paths identify model objects and do not evaluate Python expressions.
 * Each output names a scalar variable or expression. Axis and output labels are unique identifiers using ASCII letters, digits and underscores. The names `optimal`, `status` and `seconds` are reserved.
-* The number of solves grows as the product of the axis lengths, plus the base case. The last axis varies fastest. Every point starts from the most recent successful solution. A failed point has an explicit status, empty output cells in CSV and `null` outputs in JSON.
+* The number of solves grows as the product of the axis lengths, plus the base case. The last axis varies fastest. Every point starts from the most recent converged solution. A failed point has an explicit status, empty output cells in CSV and `null` outputs in JSON. A point that the [flash check](#independent-flash-check) contradicts has failed, even if the solver calls it optimal.
 * For a study likely to cross phase boundaries, inspect the phase choices in the generated model. The default `auto` retains the phase sets inferred from the original case throughout the scan. Consider `--phases vle` where supported. A converged point alone does not validate extrapolated properties.
 
 ### Python API
@@ -60,18 +60,53 @@ dwsim2idaes validate examples/cooler_flash.dwxmz \
   --limit vapor=0.001 --limit composition=0.001 --html flash.html
 ```
 
-Only requested limits are checked. The default criterion is solver convergence. Each check uses an inclusive upper bound on the absolute deviation.
+Only requested limits are checked. Without limits a case passes if the solver converged and the flash check below finds no contradiction. Each check uses an inclusive upper bound on the absolute deviation.
 
 | Limit | Definition |
 |---|---|
 | `temperature` | Temperature difference in K |
 | `pressure` | Pressure difference divided by the stream's reference pressure |
 | `flow` | Molar flow difference divided by the largest absolute reference molar flow among mapped streams |
-| `vapor` | Vapour mole fraction difference, using the converter's supercritical phase-label convention |
+| `vapor` | Vapour mole fraction difference, feeds included. It counts as zero above the critical point if both results have a single phase, because "vapour" and "liquid" are only names there |
 | `composition` | Largest individual component mole fraction difference |
 | `duty` | Difference in W across recorded thermal duties and mechanical powers, including a zero reference |
 
-Use `0.01` for a 1% relative tolerance or one percentage point of fraction. Feed streams are fixed, including outlets of cut units. They are excluded. The summary excludes reference flows at or below one millionth of peak flow. An explicit flow limit checks even these outlets to catch spurious production. Requesting a metric without comparable data fails that check. The JSON assessment lists the worst stream or unit, failures and missing values. A failed solve has no comparison rows.
+Use `0.01` for a 1% relative tolerance or one percentage point of fraction. Feed streams are fixed, including outlets of cut units. They are excluded, except from `vapor`: the phase split of a feed is a result of the property model. A feed whose vapour fraction differs by more than 0.01 also gets a warning, because the units it enters start from another enthalpy. The summary excludes reference flows at or below one millionth of peak flow. An explicit flow limit checks even these outlets to catch spurious production. Requesting a metric without comparable data fails that check. The JSON assessment lists the worst stream or unit, failures and missing values. A failed solve has no comparison rows.
+
+### Independent flash check
+
+`optimal` means that IPOPT satisfied the equations. The smooth phase-equilibrium equations also have solutions that are no equilibrium, such as an all-vapour stream that should have condensed in part. After every solve, each vapour-liquid state is flashed again at its temperature, pressure and composition by a stability test and successive substitution, with the fugacities of the same property package. If the part of the stream, or of any compound above a mole fraction of 0.001, that is in the vapour differs by more than 0.01, and still does 0.1 K away, the state is wrong. A temperature specified as a bubble or dew point must also be one: the two-phase region has to end within 0.1 K of it, because the bubble and dew equations of a cubic equation of state hold at other temperatures too, with a second phase that is the feed itself. Where a state is wrong, the units around the state are started again from the flash and the flowsheet is solved once more. A contradiction that remains is listed as `false_equilibrium` in the text, HTML, JSON and CSV reports and fails the assessment.
+
+A state near a critical point, where the flash does not converge, is reported as not checked. So is a nearly pure fluid at its boiling point, where 0.1 K separate all liquid from all vapour and any split would pass. The check covers vapour-liquid equilibrium with one liquid; it does not look for a second liquid or a solid.
+
+## Check the reference without solving
+
+```bash
+dwsim2idaes audit examples/cooler_flash.dwxmz
+dwsim2idaes audit --json --limit enthalpy=50 flowsheet.dwxmz > audit.json
+```
+
+`audit` evaluates the converted property packages at the temperatures, pressures and compositions saved in the file, and compares the saved unit specifications with the saved streams around each unit. No equation is solved, so it takes a second or two per file and also works for flowsheets with unsupported units. It answers whether a deviation in `validate` comes from the conversion or from the reference. Each finding has an origin:
+
+| Origin | Check | Limit |
+|---|---|---|
+| `model` | `k_value`: largest \|ln(K model / K file)\| of a two-phase stream at the saved phase compositions, for compounds above 1e-5 in both phases | 0.05 |
+| `model` | `phase`: vapour fraction from a flash at the saved T, P and composition (same 0.1 K allowance as above). A pure fluid whose K-value is within the `k_value` limit of 1 is at its boiling point, where T and P do not fix the split: listed as not checked | 0.01 |
+| `model` | `enthalpy`: molar enthalpy with the saved phase split | 100 J/mol |
+| `model` | `duty`: enthalpy change across a unit, model against saved stream enthalpies | 5 % or the enthalpy limit |
+| `file` | `balance`: saved duty against the saved stream enthalpies, with the heat of reaction for conversion, equilibrium and stirred-tank reactors | 1 % or 5 J/mol, plus the enthalpy of a mass gap below 0.1 % |
+| `file` | mass balances (0.1 %), outlet temperatures, pressures, vapour fractions and split ratios against the specification, and recycle blocks that did not converge (1 %) | fixed |
+
+`--limit METRIC=VALUE` changes the first five. `--verbose` lists every comparison. The report also names correlations and binary parameters the file lacks, and everything that was not checked with the reason: streams with a second liquid or a solid, unsupported property packages, and units whose streams use different packages. Streams written by a CAPE-OPEN or custom unit may carry the phase split of another property model; the report says so where it applies.
+
+| Exit | Meaning |
+|---|---|
+| 0 | The converted property model reproduces the stored results |
+| 1 | The converted property model deviates by more than a limit |
+| 2 | Invalid arguments, an unreadable file, or no stored stream with a convertible property package |
+| 3 | The property model agrees, but numbers inside the file contradict each other |
+
+In Python, `audit_file(path, limits)` returns an `Audit` with `streams`, `units`, `findings`, `exit_code` and `report()`. `validate` runs the K-value comparison for the converted two-phase streams as well and reports it as `reference_vle`.
 
 ## Validate a collection
 

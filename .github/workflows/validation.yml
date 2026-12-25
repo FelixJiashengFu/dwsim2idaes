@@ -1,0 +1,106 @@
+name: Validate on the DWSIM samples
+
+# Converts, solves and compares the 175 flowsheets DWSIM ships with the package from this
+# checkout. Started by hand, the released version runs on identical runners as well.
+# Pushing a branch validation/<name> runs only the checkout and compares it with the
+# results of the last release in docs/ (repeating v0.3.1 on these runners gave the same
+# status for every file, up to one timeout). The last job shows both side by side.
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: "Released version to compare with"
+        default: "0.3.1"
+        type: string
+      timeout:
+        description: "Time limit per file (s)"
+        default: "120"
+        type: string
+  push:
+    branches: ["validation/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validation-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASELINE: ${{ inputs.baseline || '0.3.1' }}
+  TIMEOUT: ${{ inputs.timeout || '120' }}
+  DWSIM_REF: 1abf72d1b6b41d3e9a8cc770d3cc4e8fc76e5766
+
+jobs:
+  survey:
+    name: ${{ matrix.side }} ${{ matrix.shard }}/8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        side: ${{ fromJSON(github.event_name == 'push' && '["candidate"]' || '["baseline","candidate"]') }}
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install IPOPT, IDAES and the package under test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq liblapack3 libblas3 libgfortran5
+          python -m pip install -q --upgrade pip
+          if [ "${{ matrix.side }}" = baseline ]; then pip install -q "dwsim2idaes==$BASELINE"; else pip install -q .; fi
+          for i in 1 2 3 4 5; do idaes get-extensions --distro ubuntu2204 && break; sleep $((i * 15)); done   # the download server sometimes answers 503
+          ipopt --version || ~/.idaes/bin/ipopt --version
+          pip list | grep -i -E "dwsim2idaes|idaes|pyomo|numpy"
+      - name: Fetch the DWSIM samples
+        run: |
+          git init -q "$RUNNER_TEMP/dwsim" && cd "$RUNNER_TEMP/dwsim"
+          git remote add origin https://github.com/DanWBR/dwsim.git
+          git sparse-checkout set PlatformFiles/Common/samples PlatformFiles/Common/tests
+          git fetch -q --depth 1 --filter=blob:none origin "$DWSIM_REF"
+          git checkout -q FETCH_HEAD
+      - name: Convert, solve and compare
+        run: |
+          export PATH="$HOME/.idaes/bin:$PATH"
+          cp validation/run_samples.py "$RUNNER_TEMP/run_samples.py" && cd "$RUNNER_TEMP"
+          python run_samples.py dwsim/PlatformFiles/Common --shard ${{ matrix.shard }}/8 \
+            --jobs 2 --timeout "$TIMEOUT" --out "out/${{ matrix.side }}-${{ matrix.shard }}.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.side }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out/*.jsonl
+          retention-days: 14
+          if-no-files-found: error
+
+  report:
+    needs: survey
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Download all shards
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir shards
+      - name: Merge and compare
+        run: |
+          mkdir -p out
+          if ls shards/baseline-*/*.jsonl >/dev/null 2>&1; then
+            python validation/run_samples.py --merge shards/baseline-*/*.jsonl --timeout "$TIMEOUT" --out out/baseline.md
+          else
+            cp "docs/validation-v$BASELINE.jsonl" out/baseline.jsonl
+          fi
+          python validation/run_samples.py --merge shards/candidate-*/*.jsonl --timeout "$TIMEOUT" --out out/candidate.md
+          python validation/run_samples.py --compare out/baseline.jsonl out/candidate.jsonl | tee out/compare.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-report
+          path: out/
+          retention-days: 30
