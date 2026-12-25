@@ -339,3 +339,18 @@ def test_wider_default_smoothing_is_refined(drum, monkeypatch):
     results = rt._solve_ladder(drum, False, None, None, 1e-6)
     assert rt._ok(results) and results.dwsim2idaes_smoothing == 1e-6
     assert [eps for _, eps in solver.calls] == pytest.approx([1e-5, 1e-4, 1e-5])
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_outlet_states_are_carried_over_a_gap(tmp_path):
+    """The file says 280 K behind a cooler that is specified to deliver 230 K."""
+    mod, m = _model(fixture.cooler_flash(tmp_path / "cf.dwxmz", guesses={"S2": {"T": 280.0, "vf": 1.0}}))
+    mod.initialize(m)
+    inlet, outlet = m.fs.u_FLASH.inlet.temperature[0], m.fs.u_COOLER.outlet.temperature[0]
+    assert pyo.value(inlet) == pytest.approx(280.0) and pyo.value(outlet) == pytest.approx(230.0)
+    assert rt._reconcile(m)
+    assert pyo.value(inlet) == pytest.approx(230.0, abs=1e-3)
+    assert pyo.value(m.fs.u_FLASH.control_volume.properties_in[0].phase_frac["Vap"]) == pytest.approx(0.5444, abs=1e-3)
+    assert not rt._reconcile(m)             # nothing left to do
+    assert rt._ok(rt.solve(m))
