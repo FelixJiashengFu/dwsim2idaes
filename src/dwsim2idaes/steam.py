@@ -295,6 +295,9 @@ def boundary_ports(unit, water: str, ports: List[str], components: List[str]) ->
         unit.add_component(name + "_mole_frac_comp", xs)
         port.add(T, "temperature")
         port.add(xs, "mole_frac_comp")
+        if "inlet" in name:
+            for t in time:
+                blocks[t].dwsim_received = xs[t, water]     # see purefluid.invalid_states()
 
 
 def _port_state(unit, name: str):

@@ -384,6 +384,120 @@ def test_dry_turbine_with_a_wet_isentropic_point(tmp_path, package):
     assert pf.check_regimes(v.model) == []
 
 
+def test_every_variable_of_a_mixer_has_a_starting_value(tmp_path, monkeypatch):
+    """IDAES leaves the running minimum of the inlet pressures without one; IPOPT then starts at 0 Pa."""
+    from dwsim2idaes import runtime as rt
+    from dwsim2idaes.api import load_module
+    path = one_unit(tmp_path / "t.dwxmz", "Tank",
+                    [("A", 312.0, 1.4e6, 1.0, PROPANE, 0.0), ("B", 247.5, 2e5, 3.0, PROPANE, 0.5)],
+                    [("C", 247.5, 2e5, 4.0, PROPANE, 0.48)])
+    mod = load_module(convert_file(path).code)
+    m = mod.build_model()
+    mod.set_specifications(m)
+    empty = []
+    monkeypatch.setattr(rt, "_quiet_solve", lambda block, options=None: empty.extend(
+        v.name for v in block.component_data_objects(pyo.Var) if v.value is None) or True)
+    assert mod.initialize(m) == [] and empty == []
+
+
+def test_saturated_outlet_saved_with_a_trace_of_liquid(tmp_path):
+    """DWSIM stores 0.9995 for a specified vapour fraction of 1: the next unit must receive the 1."""
+    s = fixture.stream
+    streams = [s("MAT-1", "A", 238.0, P_LOW, 1.0, PROPANE, 0.0), s("MAT-2", "B", 242.777, P_LOW, 1.0, PROPANE, 0.9995),
+               s("MAT-3", "C", 260.0, P_LOW, 1.0, PROPANE, 1.0)]
+    units = [
+        fixture.unit("HT-1", "BOIL", "Heater", ["MAT-1"], ["MAT-2"], CalcMode="OutletVaporFraction",
+                     OutletVaporFraction=1.0, DeltaP=0.0, Eficiencia=100),
+        fixture.unit("HT-2", "SUPER", "Heater", ["MAT-2"], ["MAT-3"], CalcMode="OutletTemperature",
+                     OutletTemperature=260.0, DeltaP=0.0, Eficiencia=100),
+    ]
+    path = fixture.write(tmp_path / "s.dwxmz", streams, units, compounds=("Propane",))
+    c = convert_file(path)
+    assert not any("the unit upstream does not provide it" in n for n in c.notes)
+    v = validate(c, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0
+    p, fs = fluid(path), v.model.fs
+    duty = p.enthalpy(260.0, P_LOW, "Vap") - p.enthalpy(238.0, P_LOW, "Liq")
+    assert pyo.value(fs.u_BOIL.heat_duty[0] + fs.u_SUPER.heat_duty[0]) == pytest.approx(duty, rel=1e-6)
+
+
+@pytest.mark.parametrize("before, after", [(0.3, 0.0), (0.0, 0.3)])
+def test_recycle_block_with_different_phases_on_its_sides(tmp_path, before, after):
+    """Same temperature and flow, but half the latent heat is missing: the loop has to stay closed."""
+    s = fixture.stream
+    streams = [s("MAT-1", "A", 242.777, P_LOW, F, PROPANE, 0.6), s("MAT-2", "B", 242.777, P_LOW, F, PROPANE, before),
+               s("MAT-3", "C", 242.777, P_LOW, F, PROPANE, after)]
+    units = [
+        fixture.unit("CL-1", "COND", "Cooler", ["MAT-1"], ["MAT-2"], CalcMode="OutletVaporFraction",
+                     OutletVaporFraction=before, DeltaP=0.0, Eficiencia=100),
+        fixture.unit("RC-1", "REC", "Recycle", ["MAT-2"], ["MAT-3"]),
+        fixture.unit("HT-1", "EVAP", "Heater", ["MAT-3"], ["MAT-1"], CalcMode="OutletVaporFraction",
+                     OutletVaporFraction=0.6, DeltaP=0.0, Eficiencia=100),
+    ]
+    c = convert_file(fixture.write(tmp_path / "r.dwxmz", streams, units, compounds=("Propane",)))
+    assert any("recycle block 'REC' is not converged" in n and f"{after - before:+.3f} vapour fraction" in n
+               for n in c.notes)
+    v = validate(c, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0
+    fs = v.model.fs
+    assert pyo.value(fs.u_COND.heat_duty[0]) < -1e4
+    assert pyo.value(fs.u_EVAP.heat_duty[0]) == pytest.approx(-pyo.value(fs.u_COND.heat_duty[0]), rel=1e-6)
+
+
+def _boiler_and_valve(tmp_path):
+    """Heater to 40 % vapour, then a valve; returns (conversion, fluid, enthalpy of the feed)."""
+    s = fixture.stream
+    streams = [s("MAT-1", "A", 262.0, 5e5, 1.0, PROPANE, 0.0), s("MAT-2", "B", 274.6, 5e5, 1.0, PROPANE, 0.4),
+               s("MAT-3", "C", 242.777, P_LOW, 1.0, PROPANE, 0.5)]
+    units = [
+        fixture.unit("HT-1", "BOIL", "Heater", ["MAT-1"], ["MAT-2"], CalcMode="HeatAdded", DeltaQ=8.0, DeltaP=0.0,
+                     Eficiencia=100),
+        fixture.unit("VA-1", "VALVE", "Valve", ["MAT-2"], ["MAT-3"], CalcMode="OutletPressure", OutletPressure=P_LOW),
+    ]
+    path = fixture.write(tmp_path / "bv.dwxmz", streams, units, compounds=("Propane",))
+    p = fluid(path)
+    return convert_file(path), p, p.enthalpy(262.0, 5e5, "Liq")
+
+
+def test_phases_can_be_edited_in_the_generated_script(tmp_path):
+    """What the table and the warning tell the user to do, also for a stream between two units."""
+    from dwsim2idaes import runtime as rt
+    from dwsim2idaes.api import load_module
+    c, p, h = _boiler_and_valve(tmp_path)
+    assert c.code.count(": ('two-phase'") == 3
+    mod = load_module(c.code.replace(": ('two-phase'", ": ('vapour'"))
+    m = mod.build_model()
+    mod.set_specifications(m)
+    m.fs.u_BOIL.heat_duty.fix(25e3)
+    rt.check_dof(m)
+    mod.initialize(m)
+    assert rt._ok(rt.solve(m)) and pf.check_regimes(m) == []
+    assert pyo.value(m.fs.u_VALVE.outlet.temperature[0]) == pytest.approx(p.state(P_LOW, h + 25e3)[1], abs=1e-4)
+
+
+def test_a_stream_that_is_no_longer_pure_is_reported(tmp_path, caplog):
+    """The package of the unit has one compound; other compounds that arrive would vanish."""
+    from dwsim2idaes import runtime as rt
+    s = fixture.stream
+    streams = [s("MAT-1", "A", 230.0, P_LOW, 1.0, PROPANE, 0.0), s("MAT-2", "B", 242.777, P_LOW, 1.0, PROPANE, 0.4),
+               s("MAT-3", "G", 300.0, P_LOW, 1.0, {"Methane": 1.0}, 1.0),
+               s("MAT-4", "H", 310.0, P_LOW, 1.0, {"Methane": 1.0}, 1.0)]
+    units = [
+        fixture.unit("HT-1", "BOIL", "Heater", ["MAT-1"], ["MAT-2"], CalcMode="HeatAdded", DeltaQ=9.0, DeltaP=0.0,
+                     Eficiencia=100),
+        fixture.unit("HT-2", "GAS", "Heater", ["MAT-3"], ["MAT-4"], CalcMode="OutletTemperature",
+                     OutletTemperature=310.0, DeltaP=0.0, Eficiencia=100),
+    ]
+    m = validate(convert_file(fixture.write(tmp_path / "p.dwxmz", streams, units)), keep_model=True).model
+    assert pf.invalid_states(m) == []
+    x = m.fs.u_BOIL.inlet.mole_frac_comp
+    x[0, "Methane"].fix(0.3)
+    x[0, "Propane"].fix(0.7)
+    with caplog.at_level(logging.WARNING, logger="dwsim2idaes"):
+        rt.solve(m)
+    assert "receives a mole fraction of only 0.7" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # SteamTables
 # ---------------------------------------------------------------------------
@@ -535,7 +649,12 @@ for _name in ("test_refrigeration_loop_solves", "test_flash_and_feed_of_a_boilin
               "test_expander_into_the_two_phase_region", "test_wet_pure_stream_enters_a_mixture",
               "test_a_state_that_leaves_its_regime_is_reported", "test_closed_loop_without_a_pressure_level",
               "test_loop_closed_through_a_heat_exchanger",
-              "test_dry_turbine_with_a_wet_isentropic_point", "test_rankine_cycle_agrees_with_the_steam_tables",
+              "test_dry_turbine_with_a_wet_isentropic_point", "test_every_variable_of_a_mixer_has_a_starting_value",
+              "test_saturated_outlet_saved_with_a_trace_of_liquid",
+              "test_recycle_block_with_different_phases_on_its_sides",
+              "test_phases_can_be_edited_in_the_generated_script",
+              "test_a_stream_that_is_no_longer_pure_is_reported",
+              "test_rankine_cycle_agrees_with_the_steam_tables",
               "test_wet_steam_through_splitter_valve_and_mixer", "test_steam_on_one_side_of_an_exchanger",
               "test_water_passes_to_another_property_package"):
     for _mark in solve:

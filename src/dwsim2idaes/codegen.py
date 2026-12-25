@@ -1024,6 +1024,7 @@ def _stream_mass_flow(fs: Flowsheet, s: Stream) -> float:
 # saved before the loop had converged (0.6 to 335 K, or 1.4 to 94 % of the flow).
 RECYCLE_T_TOL = 0.1
 RECYCLE_F_TOL = 0.01
+RECYCLE_VF_TOL = 0.01       # a boiling pure fluid keeps its temperature
 
 
 def open_recycle(fs: Flowsheet, u: Unit) -> Optional[str]:
@@ -1038,11 +1039,13 @@ def open_recycle(fs: Flowsheet, u: Unit) -> Optional[str]:
     dt = b.temperature - a.temperature
     scale = max(abs(a.flow_mol), abs(b.flow_mol))
     df = (b.flow_mol - a.flow_mol) / scale if scale > 0.0 else 0.0
+    dvf = b.vapor_fraction - a.vapor_fraction if scale > 0.0 else 0.0
     if not (math.isfinite(dt) and math.isfinite(df)) or (
-            abs(dt) <= RECYCLE_T_TOL and abs(df) <= RECYCLE_F_TOL):
+            abs(dt) <= RECYCLE_T_TOL and abs(df) <= RECYCLE_F_TOL and not abs(dvf) > RECYCLE_VF_TOL):
         return None
     dh = b.enth_mass * _stream_mass_flow(fs, b) - a.enth_mass * _stream_mass_flow(fs, a)
     return (f"{dt:+.2f} K, {df:+.2%} of the flow"
+            + (f", {dvf:+.3f} vapour fraction" if abs(dvf) > RECYCLE_VF_TOL else "")
             + (f" and {dh / 1000.0:+.4g} kW" if math.isfinite(dh) else ""))
 
 
