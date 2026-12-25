@@ -22,8 +22,6 @@ from idaes.core.util.initialization import solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
-from .thermo import refresh_lee_kesler
-
 _log = logging.getLogger("dwsim2idaes")
 
 MIN_MOLE_FRAC = 1e-8
@@ -411,6 +409,7 @@ def set_initial_guess(m, streams: Dict[str, dict]):
             sb = state_block(port, t)
             if sb is not None:
                 _set_state_guess(sb, ref)
+    from .thermo import refresh_lee_kesler      # densities that belong to these states
     refresh_lee_kesler(m)
 
 
@@ -464,6 +463,21 @@ def _quiet_solve(block, options: Optional[dict] = None):
         return False
 
 
+def _init_state_block(sb, outlvl) -> None:
+    """Initialise a state block with IPOPT's defaults, then with :data:`WARM_START`.
+
+    The defaults move every variable 1 % of its range off its bounds.  That undoes the
+    start of a trace compound (a dissolved gas has x = 1e-13 in a hot liquid), and the
+    solver then stops just above its tolerance.
+    """
+    snapshot = _snapshot(sb)
+    try:
+        sb.initialize(outlvl=outlvl)
+    except Exception:
+        _restore(snapshot)
+        sb.initialize(outlvl=outlvl, optarg=dict(WARM_START))
+
+
 def _seed_isentropic_state(unit, t):
     """Start the isentropic state of a compressor/expander at the outlet guess."""
     iso = getattr(unit, "properties_isentropic", None)
@@ -483,6 +497,7 @@ def _seed_energy_terms(unit, t):
     bal = getattr(cv, "enthalpy_balances", None) if cv is not None else None
     if bal is None:
         return
+    from .thermo import refresh_lee_kesler      # the balance is evaluated, not solved
     refresh_lee_kesler(unit)
     for name in ("heat_duty", "work_mechanical"):
         var = getattr(unit, name, None)
@@ -492,21 +507,6 @@ def _seed_energy_terms(unit, t):
             except Exception as err:
                 _log.debug("could not seed %s of %s: %s", name, unit.name, err)
             return
-
-
-def _init_state_block(sb, outlvl) -> None:
-    """Initialise a state block with IPOPT's defaults, then with :data:`WARM_START`.
-
-    The defaults move every variable 1 % of its range off its bounds.  That undoes the
-    start of a trace compound (a dissolved gas has x = 1e-13 in a hot liquid), and the
-    solver then stops just above its tolerance.
-    """
-    snapshot = _snapshot(sb)
-    try:
-        sb.initialize(outlvl=outlvl)
-    except Exception:
-        _restore(snapshot)
-        sb.initialize(outlvl=outlvl, optarg=dict(WARM_START))
 
 
 def _direct_unit_init(unit, outlvl) -> bool:
