@@ -23,7 +23,8 @@ from pyomo.environ import value
 
 from .codegen import LOGICAL, PASSTHROUGH, REFERENCE_MASS_TOL, reference_mass_imbalance
 from .ir import Flowsheet, Stream, Unit
-from .thermo import CUBIC_MODELS, ThermoError, build_property_config, thermo_spec
+from .thermo import (
+    CUBIC_MODELS, ThermoError, build_property_config, refresh_lee_kesler, thermo_spec)
 
 # default limits, see audit_flowsheet()
 LIMITS = {
@@ -170,6 +171,7 @@ class _Package:
             self._set(self.sb.mole_frac_phase_comp[phase, j], v)
             if logs is not None:
                 self._set(logs[phase, j], math.log(v))
+        refresh_lee_kesler(self.sb)     # its densities are variables; nothing is solved here
         return float(_evaluate(self.sb.enth_mol_phase[phase], {}))
 
     def enthalpy(self, s: Stream) -> float:

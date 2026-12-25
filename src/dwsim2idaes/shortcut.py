@@ -34,6 +34,8 @@ from idaes.core.util.model_statistics import degrees_of_freedom
 from idaes.core.util.tables import create_stream_table_dataframe
 import idaes.logger as idaeslog
 
+from .thermo import refresh_lee_kesler
+
 if TYPE_CHECKING:                                  # codegen imports this module
     from .codegen import UnitPlan, _Ctx
     from .ir import Unit
@@ -231,6 +233,7 @@ def _load_state(sb, phase: str, flow: float, temperature: float, pressure: float
         v = max(v, 1e-300)                         # its logarithm is needed
         put(sb.mole_frac_comp[j], v)
         put(sb.mole_frac_phase_comp[phase, j], v)
+    refresh_lee_kesler(sb)                         # its densities are variables; nothing is solved here
 
 
 def _load_wilson_trial(inc, phase: str, temperature: float, pressure: float, x: Dict[str, float]):
