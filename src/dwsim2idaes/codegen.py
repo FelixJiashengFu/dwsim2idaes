@@ -1321,6 +1321,13 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 entry["xl"] = {key_of[n]: v for n, v in liq.z.items() if n in key_of}
             streams["(inside) " + plan.tag] = entry
 
+    for u in fs.units.values():
+        out = fs.streams.get(u.outlets.get(0, "")) if u.kind in PASSTHROUGH else None
+        gap = open_recycle(fs, u) if out is not None and resolve_source(out) and out.sink in converted else None
+        if gap:
+            ctx.note(f"recycle block '{u.tag}' is not converged in the saved DWSIM result (outlet against inlet: "
+                     f"{gap}); the converted loop is closed, so its results differ from DWSIM by that much")
+
     imbalance = {}
     for uid in plans:
         rel = reference_mass_imbalance(fs, fs.units[uid])
@@ -1332,13 +1339,6 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                  f"(worst: '{worst}', {imbalance[worst]:+.2%}); the file does not hold a converged "
                  "steady state there (a dynamic-simulation snapshot or an unconverged recycle), so deviations "
                  "around these units measure the reference, not the conversion")
-
-    for u in fs.units.values():
-        out = fs.streams.get(u.outlets.get(0, "")) if u.kind in PASSTHROUGH else None
-        gap = open_recycle(fs, u) if out is not None and resolve_source(out) and out.sink in converted else None
-        if gap:
-            ctx.note(f"recycle block '{u.tag}' is not converged in the saved DWSIM result (outlet against inlet: "
-                     f"{gap}); the converted loop is closed, so its results differ from DWSIM by that much")
 
     duties = {p.tag: p.duty for p in plans.values() if p.duty}
     code = _emit(
