@@ -267,6 +267,18 @@ class RateLaw:
         ``amounts`` are in SI (mol/m3, Pa or mole fractions). The extent refers to the
         reaction as written; DWSIM's rate refers to one mole of the base reactant.
         """
+        if lib is not math:
+            return self._rate(amounts, T, lib)
+        try:
+            r = self._rate(amounts, T, lib)
+            finite = math.isfinite(r)
+        except (ArithmeticError, ValueError, TypeError):       # exp(1e4), 1/0, log(-1), exp of a complex root
+            finite = False
+        if not finite:                                         # the integrators would not return from it
+            raise KineticsError(f"the rate of reaction '{self.law['name']}' is not a finite number at {T:.2f} K")
+        return r
+
+    def _rate(self, amounts, T, lib):
         law, u = self.law, self.law["amount_unit"]
         if law["catalytic"]:
             values = {"t": T, **{s: amounts[c] / u for s, c in law["symbols"].items() if c in amounts}}
@@ -422,11 +434,11 @@ class ReactorCase:
         """Largest error of an outlet flow relative to the largest change over the reactor."""
         return float(np.abs(n - self.n1).max() / max(np.abs(self.n1 - self.n0).max(), 1e-300))
 
-    def scaled(self, factor: float) -> "ReactorCase":
-        """The same reactor with every rate multiplied by ``factor``."""
+    def scaled(self, factors) -> "ReactorCase":
+        """The same reactor with every rate multiplied by ``factors``, one number or one per reaction."""
         import copy
         other = copy.copy(self)
-        other.scale = [s * factor for s in self.scale]
+        other.scale = list(np.array(self.scale) * factors)
         return other
 
 
@@ -947,8 +959,8 @@ REACTORS = ("Reactor_CSTR", "Reactor_PFR")
 CHECK_TOL = 0.01
 # ... and the error of the temperature change of an adiabatic one
 CHECK_TOL_DT = 0.02
-# DWSIM versions before 6.5 save a duty that misses part of the reaction heat; a saved duty further than
-# this from the enthalpies of the saved streams is not a reference.
+# Many files of DWSIM 5 and 6.0 hold a duty that misses part of the reaction heat; a saved duty further
+# than this from the enthalpies of the saved streams is not a reference.
 DUTY_TOL = 0.01
 # The check fixes the rate to about deviation / response, where response is the relative change of the
 # outlet per relative change of the rate. At complete conversion or equilibrium that says nothing about
@@ -957,6 +969,9 @@ DUTY_TOL = 0.01
 MIN_RESPONSE = 1e-5
 RATE_ACCURACY = 0.05
 USELESS = 0.5
+# A compound whose own change is missed by more than USELESS refuses the reactor, if the error is more than
+# this part of the largest change (below it the saved flows themselves are not that accurate).
+BYPRODUCT_TOL = 1e-3
 
 
 def _mixture(streams, key_of: Dict[str, str]) -> dict:
@@ -1041,12 +1056,16 @@ def _case(fs, u, key_of: Optional[Dict[str, str]] = None) -> Tuple[ReactorCase, 
         if any(law["catalytic"] for law in laws) and not packed:
             raise KineticsError("it has a catalytic reaction but no catalyst loading or no void fraction")
     else:
+        if ctx.f(u, "Headspace", 0.0) > 0.0:
+            raise KineticsError("it has a headspace, which no DWSIM sample confirms")
         catalyst = ctx.f(u, "CatalystAmount", 0.0)
         scale = [catalyst / volume if law["catalytic"] else 1.0 for law in laws]
         if any(law["catalytic"] for law in laws) and not catalyst > 0.0:
             raise KineticsError("it has a catalytic reaction but no catalyst")
     fluid = Fluid(spec, phase)
     mixtures = [_mixture([s], key_of) for s in (inlet, out)]
+    if not all(math.isfinite(x) for m in mixtures for x in m["x"].values()):
+        raise KineticsError("the composition saved at its inlet or outlet is not a number")
     if phase == "Liq":
         # a stirred tank reacts at its outlet state, a tube between the two
         ratios = [r for r in (_volume_ratio(fluid, m, s.liquid_density)
@@ -1079,12 +1098,31 @@ def _out_of_range(case: ReactorCase, temperatures: Sequence[float]) -> Optional[
     return None
 
 
+def _accuracy_of_each_rate(slopes: np.ndarray, error: np.ndarray) -> List[float]:
+    """Relative accuracy to which the saved outlet confirms each rate of several reactions.
+
+    ``slopes`` holds the change of the outlet flows per relative change of each rate (a column per
+    reaction), ``error`` the remaining difference of the flows. Only the part of a column that the
+    other reactions cannot give tells anything about its rate; near equilibrium, or if one
+    reaction is the sum of others, there is none.
+    """
+    out = []
+    for i in range(slopes.shape[1]):
+        others = np.delete(slopes, i, axis=1)
+        own = slopes[:, i] - others @ np.linalg.lstsq(others, slopes[:, i], rcond=1e-9)[0]
+        size = float(np.linalg.norm(own))
+        a = abs(float(own @ error)) / size**2 if size > MIN_RESPONSE else math.inf
+        out.append(math.inf if a > USELESS else a)
+    return out
+
+
 def check(fs, u) -> dict:
     """Recalculate a reactor from its saved inlet and compare it with its saved outlet.
 
     Returns the ``deviation`` and the relative ``rate_accuracy`` to which it confirms the rate
-    (infinite if the outlet does not depend on it); raises :class:`KineticsError` with the
-    reason if the reactor is out of scope or not reproduced.
+    (infinite if the outlet does not depend on it), and ``rate_accuracies`` for each reaction on its
+    own; raises :class:`KineticsError` with the reason if the reactor is out of scope or not
+    reproduced.
     """
     case, _, linear = _case(fs, u)
     reason = _out_of_range(case, (case.t0, case.t1))
@@ -1102,12 +1140,19 @@ def check(fs, u) -> dict:
             step = 0.01
         if not 1e-4 <= step <= 1.0:
             raise KineticsError(f"its volume step {step:g} is not usable")
-        runs = [replay_pfr(case, step, extra, linear) for extra in (False, True)]
-        best = min(range(2), key=lambda i: case.deviation(runs[i]["outlet"]))
-        run = runs[best]
-        faster = replay_pfr(case.scaled(1.1), step, bool(best), linear)
+        # A step more is a larger reactor: with coarse steps that would hide a wrong rate constant,
+        # and only files with 100 steps show it.
+        runs = {extra: replay_pfr(case, step, extra, linear) for extra in ((False, True) if step <= 0.02 else (False,))}
+        extra = min(runs, key=lambda e: case.deviation(runs[e]["outlet"]))
+        run = runs[extra]
+
+        def outlet(factors):
+            return replay_pfr(case.scaled(factors), step, extra, linear)["outlet"]
     else:
-        run, faster = solve_cstr(case), solve_cstr(case.scaled(1.1))
+        run = solve_cstr(case)
+
+        def outlet(factors):
+            return solve_cstr(case.scaled(factors))["outlet"]
     deviation = case.deviation(run["outlet"])
     if deviation > CHECK_TOL:
         base = case.index[case.laws[0].law["base"]]
@@ -1117,20 +1162,58 @@ def check(fs, u) -> dict:
         else:
             conv = f"outlet flows off by {deviation:.1%} of the largest change"
         raise KineticsError(f"the saved rate law does not reproduce the saved outlet ({conv})")
+    # The largest change hides a by-product: its own rate law may be wrong by any factor.
+    largest = np.abs(case.n1 - case.n0).max()
+    error = run["outlet"] - case.n1
+    wrong = np.abs(error) > np.maximum(USELESS * np.abs(case.n1 - case.n0), BYPRODUCT_TOL * largest)
+    if wrong.any():
+        i = int(np.argmax(np.where(wrong, np.abs(error), 0.0)))
+        raise KineticsError("the saved rate laws do not reproduce the saved outlet (change of {} {:.4g} mol/s "
+                            "calculated against {:.4g} saved)".format(
+                                case.fluid.comps[i]["name"], *(n[i] - case.n0[i] for n in (run["outlet"], case.n1))))
     dt_tol = max(CHECK_TOL_DT * abs(case.t1 - case.t0), 0.05)
     if case.mode == "Adiabatic" and abs(run["temperature"] - case.t1) > dt_tol:
         raise KineticsError(f"the adiabatic outlet temperature is {run['temperature']:.1f} K calculated against "
                             f"{case.t1:.1f} K saved")
     # change of the outlet per relative change of the rate; about 1 at low conversion
-    response = float(np.abs(faster["outlet"] - run["outlet"]).max() / np.abs(case.n1 - case.n0).max()) / 0.1
+    response = float(np.abs(outlet(1.1) - run["outlet"]).max() / largest) / 0.1
     accuracy = deviation / response if response > MIN_RESPONSE else math.inf
-    if accuracy > USELESS:
-        accuracy = math.inf
-    if accuracy > RATE_ACCURACY and any(not rate.law["unit_stated"] and rate.law["basis"] != "MolarFrac"
-                                        for rate in case.laws):
+    accuracy = math.inf if accuracy > USELESS else accuracy
+    each = [accuracy]
+    if len(case.laws) > 1:
+        slopes = np.array([outlet(1.0 + 0.1 * row) - run["outlet"] for row in np.eye(len(case.laws))]).T / 0.1
+        each = _accuracy_of_each_rate(slopes / largest, error / largest)
+    if any(a > RATE_ACCURACY and not rate.law["unit_stated"] and rate.law["basis"] != "MolarFrac"
+           for a, rate in zip(each, case.laws)):
         raise KineticsError("it states no unit for its rate, and the saved outlet does not depend on the rate enough "
                             "to tell which one is meant")
-    return {"deviation": deviation, "rate_accuracy": accuracy}
+    return {"deviation": deviation, "rate_accuracy": accuracy, "rate_accuracies": each}
+
+
+EXHAUSTED = 1e-10           # mole fraction of a compound that has reacted away completely
+
+
+def _solved(fs, u, key_of: Dict[str, str]):
+    """Check a reactor and solve it as the converted model will: the results of :func:`check`,
+    :func:`_case` and :func:`solve_pfr` or :func:`solve_cstr`."""
+    result = check(fs, u)
+    case, rxns, linear = _case(fs, u, key_of)
+    if u.kind == "Reactor_PFR":
+        solution = solve_pfr(case, linear)
+        reason = _out_of_range(case, list(solution["temperatures"]))
+        if reason:
+            raise KineticsError(reason)
+    else:
+        solution = solve_cstr(case)
+    x = solution["outlet"] / solution["outlet"].sum()
+    for rate in case.laws:
+        orders = {} if rate.law["catalytic"] else rate.law["forward"]["orders"]
+        used_up = [c for c, order in orders.items() if 0.0 < order < 1.0 and x[case.index[c]] < EXHAUSTED]
+        if used_up:
+            name = case.fluid.comps[case.index[used_up[0]]]["name"]
+            raise KineticsError(f"{name} reacts away completely with an order below one; the rate has no derivative "
+                                "there and the model could not be solved")
+    return result, case, rxns, linear, solution
 
 
 def blocker(fs, u) -> Optional[str]:
@@ -1139,10 +1222,14 @@ def blocker(fs, u) -> Optional[str]:
     This runs before the flowsheet is converted, so that a reactor that stays cut leaves the
     compounds, streams and property packages of the rest as they are without it.
     """
+    present = {n: c.key for n, c in fs.compounds.items() if any(s.z.get(n, 0.0) > 1e-12 for s in fs.streams.values())}
     try:
-        check(fs, u)
+        _solved(fs, u, present)
     except KineticsError as err:
         return str(err)
+    except (ArithmeticError, ValueError, np.linalg.LinAlgError) as err:
+        # whatever a file holds, a reactor that cannot be recalculated must not take the rest with it
+        return f"it cannot be recalculated from the saved data ({err})"
     return None
 
 
@@ -1152,13 +1239,7 @@ def kinetic_reactor(ctx, u):
     from .ir import sanitize
     pfr, tag = u.kind == "Reactor_PFR", u.tag
     try:
-        result = check(ctx.fs, u)
-        case, rxns, linear = _case(ctx.fs, u, ctx.key_of)
-        solution = solve_pfr(case, linear) if pfr else solve_cstr(case)
-        if pfr:
-            reason = _out_of_range(case, list(solution["temperatures"]))
-            if reason:
-                raise KineticsError(reason)
+        result, case, rxns, linear, solution = _solved(ctx.fs, u, ctx.key_of)
     except KineticsError as err:
         raise ConversionError([f"{u.kind} '{tag}': {err}"]) from err
 
@@ -1253,7 +1334,16 @@ def kinetic_reactor(ctx, u):
     elif result["rate_accuracy"] > RATE_ACCURACY:
         ctx.note(f"reactor '{tag}': its saved outlet depends little on the reaction rate; the agreement confirms the "
                  f"rate only to about {result['rate_accuracy']:.0%}")
+    if len(rxns) > 1 and math.isfinite(result["rate_accuracy"]):
+        poor = [f"'{r.name or r.id}' ({'not at all' if math.isinf(a) else f'only to about {a:.0%}'})"
+                for r, a in zip(rxns, result["rate_accuracies"]) if a > RATE_ACCURACY]
+        if poor:
+            ctx.note(f"reactor '{tag}': the saved outlet confirms the rates of single reactions poorly, because they "
+                     "contribute little to it, run near equilibrium or replace each other: " + ", ".join(poor))
     if not all(rate.law["unit_stated"] for rate in case.laws):
-        ctx.note(f"reactor '{tag}': the file states no unit for a reaction rate; as in DWSIM's result, the rate is "
-                 "taken in mol/(m3 s) and concentrations in mol/m3, whatever concentration unit the file names")
+        amounts = {rate.law["basis"] for rate in case.laws if not rate.law["unit_stated"]} - {"MolarFrac"}
+        ctx.note(f"reactor '{tag}': the file states no unit for a reaction rate; the rate is taken in SI units "
+                 "(mol/(m3 s), or mol/(kg s) with a catalyst)"
+                 + (", and so are the concentrations or pressures in it, whatever unit the file names for them; the "
+                    "saved outlet confirms that" if amounts else ""))
     return p
