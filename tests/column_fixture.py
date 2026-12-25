@@ -33,7 +33,7 @@ def profile(kind: str) -> dict:
         return json.load(fh)[kind]
 
 
-def _flowsheet_parts(p, column, pkg_streams=None):
+def _flowsheet_parts(p, column, bottoms_shift=0.0):
     """Streams and units around the column; ``p`` is the stored profile."""
     dist = {n: v for n, v in zip(NAMES, p["x"][0])}
     bot = {n: v for n, v in zip(NAMES, p["x"][-1])}
@@ -43,7 +43,7 @@ def _flowsheet_parts(p, column, pkg_streams=None):
         s("MAT-feed", "FEED", 320.0, P, FLOW, Z, 0.0),
         s("MAT-s1", "S1", p["feed_temperature"], P, FLOW, Z, 0.0),
         s("MAT-dist", "DIST", p["temperature"][0], P, D, dist, 0.0),
-        s("MAT-bot", "BOT", p["temperature"][-1], P, B, bot, 0.0),
+        s("MAT-bot", "BOT", p["temperature"][-1] + bottoms_shift, P, B, bot, 0.0),
         s("MAT-cold", "COLD", 310.0, P, D, dist, 0.0),
     ]
     units = [
@@ -60,8 +60,13 @@ def _braces(values):
     return "{" + "; ".join(repr(float(v)) for v in values) + "}"
 
 
-def native(path, cls="DistillationColumn", specs=None, profile_edit=None, results=True, package="Raoult", **params):
-    """The plant with DWSIM's own column. ``specs`` overrides ``{"C": (type, value, unit, compound), "R": ...}``."""
+def native(path, cls="DistillationColumn", specs=None, profile_edit=None, results=True, package="Raoult",
+           bottoms_shift=0.0, around=None, **params):
+    """The plant with DWSIM's own column.
+
+    ``specs`` overrides ``{"C": (type, value, unit, compound), "R": ...}``; ``around(streams, units)``
+    may change the flowsheet around the column.
+    """
     p = profile("native")
     if profile_edit:
         profile_edit(p)
@@ -69,7 +74,9 @@ def native(path, cls="DistillationColumn", specs=None, profile_edit=None, result
               ReboilerDuty=-p["reboiler_duty"] / 1e3)       # DWSIM: heat removed > 0, heat added < 0
     kw.update(params)
     unit = fixture.unit("DC-1", "COLUMN", cls, ["MAT-s1"], ["MAT-dist", "MAT-bot"], **kw)
-    streams, units = _flowsheet_parts(p, unit)
+    streams, units = _flowsheet_parts(p, unit, bottoms_shift)
+    if around:
+        around(p, streams, units)
     tree = fixture.build_xml(streams, units, compounds=NAMES, package=package)
     obj = next(o for o in tree.getroot().find("SimulationObjects") if o.findtext("Name") == "DC-1")
 
@@ -110,6 +117,27 @@ def native(path, cls="DistillationColumn", specs=None, profile_edit=None, result
                 sub(e, "data", _braces(row))
     tree.write(str(path), encoding="utf-8", xml_declaration=True)
     return str(path)
+
+
+def recycle(path, makeup=0.0):
+    """Half of the bottoms goes back to the preheater; ``makeup`` mol/s of water vanish in the stored results."""
+    def around(p, streams, units):
+        s = {q["tag"]: q for q in streams}
+        bot, half = s["BOT"], 0.5 * s["BOT"]["F"]
+        back = {n: half * v for n, v in bot["z"].items()}
+        fresh = {n: FLOW * Z[n] - back[n] for n in NAMES}
+        fresh["Water"] += makeup
+        total = sum(fresh.values())
+        s["FEED"].update(F=total, z={n: v / total for n, v in fresh.items()})
+        for sid, tag in (("MAT-purge", "PURGE"), ("MAT-to", "TO"), ("MAT-back", "BACK")):
+            streams.append(fixture.stream(sid, tag, bot["T"], P, half, bot["z"], 0.0))
+        streams.append(fixture.stream("MAT-mix", "MIXED", 335.0, P, FLOW, Z, 0.0))
+        next(u for u in units if u["tag"] == "PREHEAT")["inlets"] = ["MAT-mix"]
+        units += [fixture.unit("MX-1", "MIX", "Mixer", ["MAT-feed", "MAT-back"], ["MAT-mix"], PressureCalculation="Minimum"),
+                  fixture.unit("SP-1", "SPLIT", "Splitter", ["MAT-bot"], ["MAT-purge", "MAT-to"],
+                               OperationMode="SplitRatios", Ratios=[0.5, 0.5]),
+                  fixture.unit("RE-1", "REC", "Recycle", ["MAT-to"], ["MAT-back"])]
+    return native(path, around=around)
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +239,7 @@ def chemsep(path, profile_edit=None, text=None, **kw):
 # ---------------------------------------------------------------------------
 # writing column_profiles.json
 # ---------------------------------------------------------------------------
-def solve_profile(kind: str) -> dict:
+def solve_profile(kind: str, efficiency: float = 1.0) -> dict:
     """Solve the column with ``MeshColumn`` from a straight-line start."""
     import tempfile
 
@@ -239,7 +267,7 @@ def solve_profile(kind: str) -> dict:
     y = [[0.7 * (1 - a) + 0.15 * a, 0.3 * (1 - a) + 0.85 * a] for a in w]
     column.update(
         tag="COLUMN", components=list(NAMES), pressure=[P] * N, condenser="total", reboiler="partial", energy="enthalpy",
-        efficiency=1.0, side_draws={},
+        efficiency=efficiency, side_draws={},
         feeds={"feed_1": {"stage": FEED_STAGE, "split": "stage", "inlet": "port", "flow": FLOW, "z": Z}},
         products={"distillate": {"stage": 1, "phase": "Liq"}, "bottoms": {"stage": N, "phase": "Liq"}},
         specs=[{"section": "condenser", "type": "ratio", "value": REFLUX, "component": None},
@@ -257,6 +285,8 @@ def solve_profile(kind: str) -> dict:
     c.pressure_top.fix(P)
     c.reflux_ratio.fix(REFLUX)
     c.bottoms_flow.fix(BOTTOMS)
+    if efficiency != 1.0:
+        c.efficiency.fix(efficiency)
     T_feed = 345.0
     rt.fix_feed(c.feed_1, flow_mol=FLOW, temperature=T_feed, pressure=P, mole_frac=Z)
     assert rt.dof(m) == 0
@@ -268,6 +298,7 @@ def solve_profile(kind: str) -> dict:
         "temperature": [v(c.temperature[j]) for j in stages], "vapor": [v(c.flow_vapor[j]) for j in stages],
         "liquid": [v(c.flow_liquid[j]) for j in stages], "x": [[v(c.x[j, n]) for n in NAMES] for j in stages],
         "y": [[v(c.y[j, n]) for n in NAMES] for j in stages],
+        "y_star": [[v(c._fugacity(c.liquid[j], n)) / P for n in NAMES] for j in stages],
         "condenser_duty": v(c.condenser_duty[0]), "reboiler_duty": v(c.reboiler_duty[0]),
         "h_vapor": [v(c.vapor[j].enth_mol_phase["Vap"]) for j in stages],
         "h_liquid": [v(c.liquid[j].enth_mol_phase["Liq"]) for j in stages]}
@@ -279,6 +310,6 @@ if __name__ == "__main__":
             return {k: digits(q) for k, q in o.items()}
         return [digits(q) for q in o] if isinstance(o, list) else float(f"{o:.9g}")
     with open(STORE, "w", encoding="utf-8") as out:
-        json.dump({k: digits(solve_profile(k)) for k in ("native", "chemsep")}, out, indent=1)
+        json.dump({k: {q: w for q, w in digits(solve_profile(k)).items() if q != "y_star"} for k in ("native", "chemsep")}, out, indent=1)
         out.write("\n")
     print("wrote", STORE)

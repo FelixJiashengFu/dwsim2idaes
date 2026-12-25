@@ -289,6 +289,55 @@ def test_gas_volume_flow_at_standard_conditions(tmp_path):
     assert col["specs"][1]["value"] == pytest.approx(1.46569110266873, rel=1e-9)
 
 
+@pytest.mark.parametrize("makeup, is_open", [(0.0, False), (0.4, True)])
+def test_recycle_with_unsteady_results_stays_open(tmp_path, makeup, is_open):
+    c = convert_file(cf.recycle(tmp_path / "r.dwxmz", makeup=makeup))
+    assert not c.cut_units and set(c.open_recycles) == ({"REC"} if is_open else set())
+    assert c.streams["BACK"]["is_feed"] == is_open
+    assert any("recycle 'REC' is left open" in n and "Water" in n for n in c.notes) == is_open
+
+
+def test_product_away_from_its_stage_temperature(tmp_path):
+    """Colder liquid keeps its distance; hotter liquid would boil and leaves at the stage temperature."""
+    for shift, kept in ((-3.0, True), (3.0, False)):
+        c = convert_file(cf.native(tmp_path / f"t{shift}.dwxmz", bottoms_shift=shift))
+        (col,) = c.columns.values()
+        assert col["products"]["bottoms"].get("temperature_offset") == (pytest.approx(shift) if kept else None)
+        assert any(f"{shift:+.2f} K away" in n and ("is kept" in n) == kept for n in c.notes)
+
+
+def test_profile_that_is_no_steady_state_is_cut(tmp_path):
+    def leak(p):
+        p["liquid"][3] *= 1.1
+    assert "not a steady state" in _cut_reason(cf.native(tmp_path / "l.dwxmz", profile_edit=leak))
+
+
+def test_profile_of_another_state_is_cut(tmp_path):
+    def rescale(p):                                       # the streams keep the old flows
+        for key in ("vapor", "liquid"):
+            p[key] = [1.2 * v for v in p[key]]
+        p["distillate"] *= 1.2
+    text = cf.chemsep_text(_edited("chemsep", rescale))
+    assert "older state" in _cut_reason(cf.chemsep(tmp_path / "o.dwxmz", text=text))
+
+
+def _edited(kind, edit):
+    p = cf.profile(kind)
+    edit(p)
+    return p
+
+
+def test_cli_inspect_names_convertible_columns(tmp_path, capsys):
+    from dwsim2idaes.cli import main
+    assert main(["inspect", cf.native(tmp_path / "n.dwxmz")]) == 0
+    out = capsys.readouterr().out
+    assert [ln.split()[-1] for ln in out.splitlines() if "DistillationColumn" in ln][0] == "converted"
+    main(["inspect", cf.chemsep(tmp_path / "c.dwxmz", reactions=1)])
+    out = capsys.readouterr().out
+    assert "unsupported" in [ln for ln in out.splitlines() if "CapeOpenUO" in ln][0]
+    assert "reactive columns are not supported" in out
+
+
 def test_graph_shows_a_column_and_a_cut_column(tmp_path):
     fs = read_flowsheet(cf.chemsep(tmp_path / "c.dwxmz"))
     text = to_mermaid(fs, convert(fs))
@@ -352,6 +401,79 @@ def test_specification_can_be_swapped(tmp_path, need_ipopt):
     col.boilup_ratio.fix(1.1 * ratio)
     assert rt.dof(m) == 0 and rt._ok(rt.solve(m))
     assert pyo.value(col.reflux_ratio) > cf.REFLUX
+
+
+@pytest.mark.solve
+def test_sweep_sensitivity_and_optimisation_reach_the_column(tmp_path, need_ipopt):
+    from dwsim2idaes import grid_sweep, optimize_flowsheet, parametric_sweep, sensitivity_analysis
+    m, _ = load_module(convert_file(cf.chemsep(tmp_path / "p.dwxmz")).code).build_and_solve()
+    col = m.fs.u_COLUMN
+    grid = grid_sweep(m, {"R": ("u_COLUMN.reflux_ratio", [1.5, 2.0, 2.5]), "B": ("u_COLUMN.bottoms_flow", [6.4, 6.6])},
+                      {"x": "u_COLUMN.x[1,Ethanol]", "Q": "u_COLUMN.reboiler_duty[0]"})
+    assert grid.n_optimal == 6
+    x = {(r["inputs"]["R"], r["inputs"]["B"]): r["outputs"]["x"] for r in grid.rows}
+    assert x[1.5, 6.6] < x[2.0, 6.6] < x[2.5, 6.6] and x[2.0, 6.4] < x[2.0, 6.6]
+    assert pyo.value(col.reflux_ratio) == cf.REFLUX                       # restored
+    sweep = parametric_sweep(m, "u_PREHEAT.outlet.temperature[0]", [340.0, 345.0], {"Q": "u_COLUMN.reboiler_duty[0]"})
+    assert sweep.n_optimal == 2 and sweep.rows[0]["outputs"]["Q"] > sweep.rows[1]["outputs"]["Q"]    # colder feed
+    sens = sensitivity_analysis(m, {"R": "u_COLUMN.reflux_ratio"}, {"Q": "u_COLUMN.reboiler_duty[0]"})
+    assert "Q" in sens.format() and "R" in sens.format()
+    # least reboiler duty for a purity
+    best = optimize_flowsheet(m, objective=lambda m: col.reboiler_duty[0] * 1e-5,
+                              decision_vars={"R": ("u_COLUMN.reflux_ratio", 1.0, 5.0)},
+                              constraints={"purity": lambda m: col.x[1, "Ethanol"] >= 0.775})
+    assert best.optimal and pyo.value(col.x[1, "Ethanol"]) == pytest.approx(0.775, abs=1e-4)
+    assert pyo.value(col.reflux_ratio) > cf.REFLUX
+
+
+@pytest.mark.solve
+def test_offsets_make_the_stored_profile_the_base_case(tmp_path, need_ipopt):
+    """K-values with a wiggle that two constants per compound cannot follow."""
+    def wiggle(p):
+        for j in range(cf.N):
+            x, y = p["x"][j], p["y"][j]
+            k = [y[i] / x[i] * (1.0 + 0.004 * (-1) ** (i + j)) for i in (0, 1)]
+            p["x"][j] = [v / sum(a / b for a, b in zip(y, k)) for v in (a / b for a, b in zip(y, k))]
+    c = convert_file(cf.native(tmp_path / "w.dwxmz", profile_edit=wiggle))
+    (col,) = c.columns.values()
+    assert "k_offset" in col
+    (note,) = [n for n in c.notes if "anchored" in n]
+    assert "no test of the model" in note and "anchor.set_value(0)" in note
+    mod = load_module(c.code)
+    m, res = mod.build_and_solve()
+    unit = m.fs.u_COLUMN
+    near = unit.profile_deviation()["max_abs_dx"]
+    assert rt._ok(res) and mod.profile_deviations(m, mod.COLUMNS)[0]["anchored"]
+    unit.anchor.set_value(0.0)
+    assert rt._ok(rt.solve(m))
+    assert unit.profile_deviation()["max_abs_dx"] > near
+    assert not mod.profile_deviations(m, mod.COLUMNS)[0]["anchored"]
+
+
+@pytest.mark.solve
+def test_murphree_efficiency_lowers_the_separation(need_ipopt):
+    ideal, real = cf.solve_profile("native"), cf.solve_profile("native", efficiency=0.6)
+    assert real["x"][0][0] < ideal["x"][0][0] - 0.005
+    j = 3                                                 # y_j = E K x_j + (1 - E) y_j+1
+    y_star = [v / sum(real["y_star"][j]) for v in real["y_star"][j]]
+    assert real["y"][j][0] < y_star[0]
+
+
+@pytest.mark.solve
+def test_solved_model_counts_as_solved(need_ipopt):
+    """IPOPT may stop with 'infeasible' although every equation of a square model holds."""
+    from pyomo.opt import SolverResults
+
+    from dwsim2idaes.column import _solved
+    m = pyo.ConcreteModel()
+    m.x = pyo.Var(initialize=2.0)
+    m.c = pyo.Constraint(expr=m.x**2 == 4.0 + 1e-7)
+    said = SolverResults()
+    said.solver.termination_condition = pyo.TerminationCondition.infeasible
+    assert _solved(m, said) and rt._ok(said) and "infeasible" in said.solver.message
+    m.x.set_value(2.1)
+    said.solver.termination_condition = pyo.TerminationCondition.infeasible
+    assert not _solved(m, said) and not _solved(m, None)
 
 
 @pytest.mark.solve
