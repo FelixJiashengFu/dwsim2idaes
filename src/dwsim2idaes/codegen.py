@@ -728,6 +728,42 @@ def _conversion(ctx: _Ctx, u: Unit, rxn: Reaction) -> float:
     return reached
 
 
+def _reacting_share(ctx: _Ctx, u: Unit, rxn: Reaction, first: bool) -> float:
+    """Part of the base reactant (0 to 1) that a conversion in DWSIM refers to.
+
+    A reaction set to the vapour or the liquid phase converts only what the reactor's
+    inlet holds of the base reactant in that phase; "Mixture" means all of it. Later
+    rank groups (``first`` False) start from a state DWSIM does not save.
+    """
+    phase = rxn.phase.lower()
+    if phase not in ("vapor", "liquid"):
+        return 1.0
+    where = f"Reactor_Conversion '{u.tag}': reaction '{rxn.name}'"
+    total = vapor = 0.0
+    for s in (ctx.stream(i) for i in u.inlets.values()):
+        n, state = s.flow_mol * s.z.get(rxn.base_reactant, 0.0), ctx.label(s)
+        total += n
+        if state == "V":
+            vapor += n
+        elif state == "2":
+            vapor += s.flow_mol * s.vapor_fraction * s.vapor.x.get(rxn.base_reactant, 0.0)
+    if not total > 0.0:
+        return 1.0
+    share = min(max(vapor / total, 0.0), 1.0)
+    if phase == "liquid":
+        share = 1.0 - share
+    if share > 1.0 - PHASE_TOL:
+        return 1.0
+    if not first:
+        ctx.note(f"{where} runs only in the {phase} phase and after other reactions; how much of "
+                 f"{rxn.base_reactant} is in that phase then is not saved, so its conversion is applied to all of it")
+        return 1.0
+    ctx.note(f"{where} runs only in the {phase} phase, which holds {100 * share:.4g} % of the {rxn.base_reactant} "
+             "at the inlet; DWSIM's conversion refers to that part, so the converted model fixes the conversion of "
+             "the whole stream that follows at the DWSIM state (it does not follow the phase split)")
+    return share
+
+
 def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
     if not u.inlets:
         raise ConversionError([f"Reactor_Conversion '{u.tag}' has no inlet"])
@@ -765,6 +801,7 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
         if base not in ctx.key_of or base not in r.stoichiometry or r.stoichiometry[base] >= 0:
             raise ConversionError([f"Reactor_Conversion '{u.tag}': reaction '{r.name}' has invalid base reactant '{base}'"])
         conv = _conversion(ctx, u, r)
+        conv *= _reacting_share(ctx, u, r, first=ranks.get(r.id, 0) == min(ranks.get(q.id, 0) for q in rxns))
         rkey = sanitize(r.name or r.id)
         while rkey in used_rkeys:
             rkey += "_2"
@@ -847,8 +884,10 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
         q = sum(e for e in (ctx.fs.energy_streams[i].power for i in u.energy) if math.isfinite(e))
         if q:
             p.specs.append(f"{ru}.heat_duty.fix({_num(q)})  # W, from the attached energy stream")
+            groups = len({ranks.get(r.id, 0) for _, r, _ in conv_specs})
             ctx.note(f"reactor '{u.tag}' is adiabatic but has an energy stream of {q / 1000.0:g} kW; DWSIM adds "
-                     "that energy to the products, and so does the converted model")
+                     "that energy to the products" + (", and so does the converted model" if groups == 1 else
+                     f" after each of the {groups} rank groups, the converted model only once"))
         else:
             p.specs.append(f"{ru}.heat_duty.fix(0.0)  # adiabatic conversion reactor")
     elif mode == "Isothermic":

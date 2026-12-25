@@ -331,6 +331,36 @@ def test_adiabatic_reactor_keeps_its_energy_stream(tmp_path):
     conv = convert_file(_reactor(tmp_path / "s.dwxml", [("R1", "10", PDH)], mode="Adiabatic",
                                  edits=[add_energy_stream("RX", 0.0)]))
     assert "u.heat_duty.fix(0.0)" in conv.code
+    # DWSIM's loop over the rank groups adds the energy in every pass
+    conv = convert_file(_reactor(tmp_path / "t.dwxml", [("R1", "10", PDH), ("R2", "10", PDH)], mode="Adiabatic",
+                                 ranks={"R1": 0, "R2": 1}, edits=[add_energy_stream("RX", 40.0)]))
+    assert "u.heat_duty.fix(40000.0)" in conv.code and any("each of the 2 rank groups" in n for n in conv.notes)
+
+
+@pytest.mark.parametrize("phase, share", [("Vapor", 0.28), ("Liquid", 0.72), ("Mixture", 1.0)])
+def test_conversion_refers_to_the_base_reactant_in_the_reaction_phase(tmp_path, phase, share):
+    # 40 % vapour with 35 % propane in a feed with 50 %: 0.4 * 0.35 / 0.5 = 28 % of the propane is vapour
+    z = {"Propane": 0.5, "Propylene": 0.3, "Hydrogen": 0.2}
+    y = {"Propane": 0.35, "Propylene": 0.25, "Hydrogen": 0.4}
+    x = {k: (z[k] - 0.4 * y[k]) / 0.6 for k in z}
+    streams = [fixture.stream("F", "FEED", 280.0, 1e6, 10.0, z, 0.4, y=y, x=x),
+               fixture.stream("P", "PRODUCT", 850.0, 1e6, 12.0, z, 1.0)]
+    unit = fixture.unit("RX", "RX", "Reactor_Conversion", ["F"], ["P"], ReactionSetID="RS",
+                        ReactorOperationMode="OutletTemperature", OutletTemperature=850.0)
+    rx = [dict(id=i, name=i, type="Conversion", base="Propane", phase=phase, expression="60", dh_rxn=124300.0,
+               stoich=PDH) for i in ("R1", "R2")]
+
+    def second_rank(root):
+        root.findall("ReactionSets/ReactionSet/Reactions/Reaction")[1].set("Rank", "1")
+
+    path = write(tmp_path / "r.dwxml", streams, [unit], second_rank, compounds=tuple(z), reactions=rx,
+                 reaction_sets=[dict(id="RS", name="Set", reactions=["R1", "R2"])])
+    conv = convert_file(path)
+    assert f"rt.fix_conversion(u, 'R1', 'Propane', {round(0.6 * share, 12)!r}, stoich_base=-1.0)" in conv.code
+    # the state between the rank groups is not saved
+    assert "rt.fix_conversion(u, 'R2', 'Propane', 0.6, stoich_base=-1.0, earlier={'R1': -1.0})" in conv.code
+    assert any("'R1' runs only in" in n and f"holds {100 * share:.4g} %" in n for n in conv.notes) == (share < 1.0)
+    assert any("'R2' runs only in" in n and "is not saved" in n for n in conv.notes) == (share < 1.0)
 
 
 # ---------------------------------------------------------------------------
