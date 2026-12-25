@@ -1207,16 +1207,52 @@ def _parse_linear_spec(expr: str) -> Optional[Tuple[float, float]]:
         return None
     if s in ("X", "x"):
         return 1.0, 0.0
-    m = re.fullmatch(r"([+-]?[\d.eE+-]+)\*[xX]([+-][\d.eE+-]+)?", s)
-    if m:
-        return float(m.group(1)), float(m.group(2) or 0.0)
-    m = re.fullmatch(r"[xX]([+-][\d.eE+-]+)", s)
-    if m:
-        return 1.0, float(m.group(1))
-    m = re.fullmatch(r"([+-]?[\d.eE+-]+)\+[xX]", s)
-    if m:
-        return 1.0, float(m.group(1))
+    try:
+        m = re.fullmatch(r"([+-]?[\d.eE+-]+)\*[xX]([+-][\d.eE+-]+)?", s)
+        if m:
+            return float(m.group(1)), float(m.group(2) or 0.0)
+        m = re.fullmatch(r"[xX]([+-][\d.eE+-]+)", s)
+        if m:
+            return 1.0, float(m.group(1))
+        m = re.fullmatch(r"([+-]?[\d.eE+-]+)\+[xX]", s)
+        if m:
+            return 1.0, float(m.group(1))
+    except ValueError:
+        pass                    # e.g. "100-2*X"
     return None
+
+
+# Quantity (in DWSIM's unit system) of the variables a controller can refer to, and its SI unit there
+_CONTROLLER_UNITS = {
+    "temperature": ("temperature", "K"),
+    "pressure": ("pressure", "Pa"),
+    "flow_mol": ("molarflow", "mol/s"),
+    "deltaP": ("deltaP", "Pa"),
+    "heat_duty": ("heatflow", "kW"),
+    "work_mechanical": ("heatflow", "kW"),
+}
+
+
+def _spec_unit_problem(fs: Flowsheet, src: _ControllerVar, dst: _ControllerVar,
+                       lin: Tuple[float, float]) -> Optional[str]:
+    """Why a Spec expression cannot be used with SI values; None if it can.
+
+    DWSIM evaluates it with X, and stores the result, in the unit system selected
+    in the file (an Adjust block keeps its target in SI).
+    """
+    units = []
+    for var in (src, dst):
+        quantity, si = _CONTROLLER_UNITS.get(var.path.rpartition(".")[2], ("", ""))
+        units.append((quantity, fs.display_units.get(quantity) or si, si))
+    if all(unit == si for _, unit, si in units):
+        return None
+    same = units[0][:2] == units[1][:2]
+    # units with a zero of their own (C, F, gauge pressures) allow no factor either
+    if same and (lin == (1.0, 0.0) or (lin[1] == 0.0 and units[0][0] != "temperature"
+                                       and not units[0][1].endswith("g"))):
+        return None
+    return ("its expression holds for the units selected in the file, "
+            + " and ".join(dict.fromkeys(unit for _, unit, _ in units if unit)))
 
 
 def _translate_controllers(ctx: _Ctx, ignored: List[Unit], plans: Dict[str, UnitPlan],
@@ -1269,6 +1305,8 @@ def _translate_controllers(ctx: _Ctx, ignored: List[Unit], plans: Dict[str, Unit
                      "one of its variables has no counterpart in the converted model")
             elif not dst.fixed or dst.path in freed:
                 keep(u, f"the target variable {dst.path} is calculated by the converted model, not specified")
+            elif unit_problem := _spec_unit_problem(ctx.fs, src, dst, lin):
+                keep(u, unit_problem)
             else:
                 freed.add(dst.path)
                 scale, offset = lin

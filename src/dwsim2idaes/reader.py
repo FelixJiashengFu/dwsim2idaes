@@ -421,6 +421,9 @@ def read_flowsheet(path: str) -> Flowsheet:
 
     fs = Flowsheet(name=os.path.splitext(os.path.basename(path))[0], source_file=os.path.basename(path))
     fs.dwsim_version = (root.findtext("GeneralInfo/BuildVersion") or "").strip()
+    for tag in ("SelectedUnitSystem1", "SelectedUnitSystem"):
+        for c in root.findall(f"Settings/{tag}/*"):
+            fs.display_units.setdefault(c.tag, (c.text or "").strip())
     _read_compounds(root, fs)
     _read_packages(root, fs)
     _read_reactions(root, fs)

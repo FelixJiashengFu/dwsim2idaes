@@ -690,6 +690,37 @@ def test_controllers_that_would_not_leave_a_square_model_are_skipped(tmp_path):
     assert "apply_spec" not in conv.code and any("'CTRL' could not be translated" in n for n in conv.notes)
 
 
+@pytest.mark.parametrize("units, expr, source, ok", [
+    (dict(pressure="Pa", deltaP="Pa"), "5*X+100000", ("HT", "PROP_HT_0"), True),
+    # DWSIM evaluates the expression with bar: 5 * 1 bar + 10 = 15 bar, not 510000 Pa
+    (dict(pressure="bar", deltaP="bar"), "5*X+10", ("HT", "PROP_HT_0"), False),
+    (dict(pressure="bar", deltaP="Pa"), "0.5*X", ("HT", "PROP_HT_0"), False),
+    (dict(pressure="bar"), "0.5*X", ("A", "PROP_MS_1"), True),          # a ratio holds in any unit
+    (dict(pressure="barg"), "0.5*X", ("A", "PROP_MS_1"), False),        # unless its zero is elsewhere
+    (dict(pressure="barg"), "X", ("A", "PROP_MS_1"), True),
+])
+def test_spec_expression_is_written_in_the_units_of_the_file(tmp_path, units, expr, source, ok):
+    path = tmp_path / "s.dwxml"
+    _controlled(path, "Spec", Expression=expr, SourceObjectData={"ID": source[0], "Property": source[1]},
+                TargetObjectData={"ID": "VL", "Property": "PROP_VA_2"})
+    tree = ET.parse(path)
+    system = ET.SubElement(ET.SubElement(tree.getroot(), "Settings"), "SelectedUnitSystem1")
+    for k, v in units.items():
+        ET.SubElement(system, k).text = v
+    tree.write(path)
+    conv = convert_file(str(path), translate_controllers=True)
+    assert ("apply_spec" in conv.code) == ok
+    assert any("units selected in the file" in n for n in conv.notes) != ok
+
+
+def test_nonlinear_or_reordered_spec_expression_is_kept_not_a_crash(tmp_path):
+    for k, expr in enumerate(("100-2*X", "1+2*X", "X*X")):
+        conv = _controlled(tmp_path / f"{k}.dwxml", "Spec", Expression=expr,
+                           SourceObjectData={"ID": "HT", "Property": "PROP_HT_0"},
+                           TargetObjectData={"ID": "VL", "Property": "PROP_VA_2"})
+        assert "apply_spec" not in conv.code and any("'CTRL' could not be translated" in n for n in conv.notes)
+
+
 def test_efficiency_codes_are_not_pressures():
     assert _UNIT_PROP_MAP["PROP_CO_1"][0] == "efficiency_isentropic"
     assert _UNIT_PROP_MAP["PROP_CO_4"][0] == "outlet.pressure"

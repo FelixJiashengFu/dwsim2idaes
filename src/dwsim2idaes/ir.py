@@ -163,6 +163,7 @@ class Flowsheet:
     reaction_defs: Dict[str, Reaction] = field(default_factory=dict)
     reaction_sets: Dict[str, ReactionSet] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    display_units: Dict[str, str] = field(default_factory=dict)     # selected unit system: quantity -> unit
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
