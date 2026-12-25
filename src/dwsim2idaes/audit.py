@@ -320,7 +320,10 @@ def _other_phases(s: Stream) -> str:
 
 
 def _molar_mass(fs: Flowsheet, s: Stream) -> float:
+    """kg/mol; NaN for a stream saved without a composition."""
     total = sum(v for n, v in s.z.items() if n in fs.compounds)
+    if not total > 0.0:
+        return float("nan")
     return sum(v * fs.compounds[n].mw for n, v in s.z.items() if n in fs.compounds) / total / 1000.0
 
 
@@ -348,6 +351,9 @@ def _check_streams(fs: Flowsheet, packages: Dict[str, _Package], audit: Audit, f
         checks: Dict[str, dict] = {}
         try:
             checks.update(package.equilibrium(s))
+            if "phase" not in checks:
+                audit.skipped.append({"what": f"phase split of stream {s.tag}",
+                                      "reason": "the flash did not converge (near a critical point?)"})
         except NotImplementedError:
             pass                        # a single-phase package has no phase split to compare
         except Exception as err:
@@ -368,8 +374,9 @@ def _check_streams(fs: Flowsheet, packages: Dict[str, _Package], audit: Audit, f
                 failed.append(name)
         maker = fs.units.get(s.source) if s.source else None
         audit.streams.append({
-            "stream": s.tag, "made_by": maker.kind if maker else None, "model": package.model, "temperature": s.temperature, "pressure": s.pressure,
-            "flow_mol": s.flow_mol, "vapor_fraction": s.vapor_fraction, "checks": checks, "failed": failed})
+            "stream": s.tag, "made_by": maker.kind if maker else None, "model": package.model,
+            "temperature": s.temperature, "pressure": s.pressure, "flow_mol": s.flow_mol,
+            "vapor_fraction": s.vapor_fraction, "checks": checks, "failed": failed})
     return enthalpy
 
 

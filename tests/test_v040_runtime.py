@@ -2,6 +2,7 @@
 import json
 import logging
 import math
+import os
 import re
 import shutil
 from types import SimpleNamespace
@@ -28,8 +29,8 @@ from dwsim2idaes.thermo import thermo_spec
 
 logging.getLogger("idaes").setLevel(logging.ERROR)
 need_ipopt = pytest.mark.skipif(
-    not (shutil.which("ipopt") or __import__("os").path.exists(
-        __import__("os").path.expanduser("~/.idaes/bin/ipopt"))), reason="IPOPT not installed")
+    not (shutil.which("ipopt") or os.path.exists(os.path.expanduser("~/.idaes/bin/ipopt"))),
+    reason="IPOPT not installed")
 
 T2, P2, F2 = 230.0, 1.95e6, 10.0        # the two-phase stream of fixture.cooler_flash
 MW = {n: float(c["Molar_Weight"]) for n, c in fixture.COMPOUNDS.items()}
@@ -202,37 +203,38 @@ def test_stored_k_values(package):
 
 @pytest.mark.solve
 @need_ipopt
-def test_solve_leaves_a_false_equilibrium(tmp_path):
-    """The solver starts in the false single phase, stays there, and is started again."""
+@pytest.mark.parametrize("times", [1, 2])
+def test_solve_starts_again_from_a_flash(tmp_path, monkeypatch, times):
+    """The solver "ends" in the false vapour of the cooler outlet once, or every time."""
     c = convert_file(fixture.cooler_flash(tmp_path / "cf.dwxmz"))
     mod = load_module(c.code)
     m = mod.build_model()
     mod.set_specifications(m)
     mod.initialize(m)
-    for sb in rt.vle_states(m):
-        if abs(pyo.value(sb.temperature) - T2) < 1.0:
-            _false_vapor(sb)
-    stuck = rt._solve_ladder(m, False, None, dict(rt.WARM_START), 1e-4)
-    if rt._ok(stuck):                   # IPOPT is free to find its own way out
-        for sb in rt.vle_states(m):
-            if abs(pyo.value(sb.temperature) - T2) < 1.0:
-                _false_vapor(sb)
+    outlet = m.fs.u_COOLER.control_volume.properties_out[0]
+    real, calls = rt._solve_with_feed_fallback, []
+
+    def solver(model, *args):
+        calls.append(pyo.value(outlet.phase_frac["Vap"]))       # where this solve starts
+        results = real(model, *args)
+        if len(calls) <= times:
+            for v in outlet._teq.values():
+                v.set_value(55.0)
+            for phase, share in (("Vap", 1.0), ("Liq", 0.0)):
+                outlet.phase_frac[phase].set_value(share)
+                for j in outlet.component_list:
+                    outlet.mole_frac_phase_comp[phase, j].set_value(pyo.value(outlet.mole_frac_comp[j]))
+        return results
+
+    monkeypatch.setattr(rt, "_solve_with_feed_fallback", solver)
     results = rt.solve(m)
-    assert rt._ok(results)
-    assert not results.dwsim2idaes_equilibrium["false_equilibrium"]
-    assert results.dwsim2idaes_equilibrium["checked"] >= 2
-    vap = rt.stream_results(m, mod.STREAMS)["VAP"]
-    assert vap["flow_mol"] == pytest.approx(5.44359, abs=1e-3)
-
-
-def _false_vapor(sb):
-    for v in sb._teq.values():
-        v.set_value(55.0)
-    for j in sb.component_list:
-        for phase in ("Vap", "Liq"):
-            sb.mole_frac_phase_comp[phase, j].set_value(pyo.value(sb.mole_frac_comp[j]))
-    sb.flow_mol_phase["Vap"].set_value(pyo.value(sb.flow_mol))
-    sb.flow_mol_phase["Liq"].set_value(0.0)
+    assert rt._ok(results) and len(calls) == 2
+    assert calls[1] == pytest.approx(0.5444, abs=1e-3)
+    false = results.dwsim2idaes_equilibrium["false_equilibrium"]
+    if times == 1:
+        assert not false and pyo.value(outlet.phase_frac["Vap"]) == pytest.approx(0.544359, abs=1e-4)
+    else:                                   # it stays wrong, and says so
+        assert [r["block"] for r in false] == ["u_COOLER.control_volume.properties_out[0.0]"]
 
 
 def test_false_equilibrium_is_reported_and_fails_the_case():
@@ -440,6 +442,26 @@ def test_audit_reads_both_forms_of_split_ratios(tmp_path, params):
                      OperationMode="SplitRatios", **params)])
     rows = [u for u in audit_file(path).units if u["check"].startswith("split ratio")]
     assert [u["found"] for u in rows] == pytest.approx([0.16, 0.84]) and all(u["ok"] for u in rows)
+
+
+def test_audit_survives_a_stream_without_composition(tmp_path, package):
+    fs = read_flowsheet(_file(tmp_path / "z.dwxml", package))
+    vap = next(s for s in fs.streams.values() if s.tag == "VAP")
+    vap.z = dict.fromkeys(vap.z, 0.0)
+    a = audit_flowsheet(fs)
+    assert not a.findings and any("VAP" in s["what"] for s in a.skipped)
+
+
+def test_audit_reports_a_flash_that_fails(tmp_path, package, monkeypatch):
+    from dwsim2idaes import equilibrium
+
+    def fail(*args, **kwargs):
+        raise equilibrium.NotConverged("no")
+
+    monkeypatch.setattr(equilibrium, "compare_split", fail)
+    a = audit_file(_file(tmp_path / "n.dwxml", package))
+    assert not a.findings
+    assert any(s["what"] == "phase split of stream S2" for s in a.skipped)
 
 
 def test_audit_of_a_file_without_enthalpies(tmp_path):
