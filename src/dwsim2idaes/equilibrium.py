@@ -97,6 +97,10 @@ class _BlockFugacity:
     def ln_k_guess(self, T: float, z: np.ndarray) -> np.ndarray:
         return self.ln_phi(T, "Liq", z) - self.ln_phi(T, "Vap", z)
 
+    def one_fluid(self, T: float, x: np.ndarray) -> bool:
+        """Whether a vapour and a liquid of composition ``x`` are the same fluid in the model."""
+        return np.abs(self.ln_phi(T, "Liq", x) - self.ln_phi(T, "Vap", x)).max() < 1e-9
+
 
 class _CubicFugacity(_BlockFugacity):
     """The same for a cubic equation of state with van der Waals mixing rules, in numpy.
@@ -140,17 +144,27 @@ class _CubicFugacity(_BlockFugacity):
             self._a_at[T] = np.sqrt(np.outer(a, a)) * (1.0 - self.kij)
         return self._a_at[T]
 
-    def _root(self, T, phase, x):
-        """``(A, B, Z, a_ij @ x)`` of a phase."""
+    def _real_roots(self, T, x):
+        """``(A, B, real roots Z, a_ij @ x)``."""
         RT, u, w = self.R * T, self.u, self.w
         ax = self._aij(T) @ x
         A, B = (x @ ax) * self.P / RT**2, (x @ self.b) * self.P / RT
         roots = np.roots([1.0, -(1.0 + B - u * B), A + w * B**2 - u * B - u * B**2,
                           -(A * B + w * B**2 + w * B**3)])
-        real = [r.real for r in roots if abs(r.imag) < 1e-9 and r.real > B]
+        return A, B, [r.real for r in roots if abs(r.imag) < 1e-9], ax
+
+    def _root(self, T, phase, x):
+        """``(A, B, Z, a_ij @ x)`` of a phase."""
+        A, B, roots, ax = self._real_roots(T, x)
+        real = [r for r in roots if r > B]
         if not real:
             raise ArithmeticError("no compressibility root above the covolume")
         return A, B, min(real) if phase == "Liq" else max(real), ax
+
+    def one_fluid(self, T, x):
+        """A hot gas has two more real roots below the covolume (a < b R T, hydrogen even at
+        room temperature). They are no liquid, but IDAES takes the lowest root for one."""
+        return len(self._real_roots(T, x)[2]) == 1
 
     def is_liquid_like(self, T, x) -> bool:
         """For a fluid with one compressibility root: whether IDAES takes it for a liquid.
@@ -382,7 +396,7 @@ def _temperature_of_one_root(model, T: float, z: np.ndarray, direction: float) -
     composition ``z`` are the same fluid; None within a factor of 3."""
     for step in range(56):
         t = T * math.exp(0.02 * step * direction)
-        if np.abs(model.ln_phi(t, "Liq", z) - model.ln_phi(t, "Vap", z)).max() < 1e-9:
+        if model.one_fluid(t, z):
             return t
     return None
 
@@ -689,6 +703,14 @@ def _check_block(sb, tol: float, t_tol: float, saturated: Optional[str] = None) 
                    compound_in_vapor=float(own[worst]), flash_compound_in_vapor=float(other[worst]))
     row["false"] = not ok
     return row
+
+
+def is_contradicted(sb) -> bool:
+    """Whether a flash finds another phase split than one solved state block has."""
+    try:
+        return _check_block(sb, VF_TOL, T_TOL)["false"]
+    except Exception:                   # one phase only, or no answer from the flash
+        return False
 
 
 def check_equilibrium(m, tol: float = VF_TOL, t_tol: float = T_TOL) -> dict:

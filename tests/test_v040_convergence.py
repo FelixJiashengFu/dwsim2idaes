@@ -189,9 +189,10 @@ def _vle_residual(sb):
                for c in sb.component(n).values() if c.active)
 
 
-@pytest.mark.parametrize("T, P, vf", [(200.0, 5.0e6, 0.0), (420.0, 1.0e6, 1.0)])
+@pytest.mark.parametrize("T, P, vf", [(200.0, 5.0e6, 0.0), (420.0, 1.0e6, 1.0), (1000.0, 1.0e5, 1.0)])
 def test_fluid_with_one_root_is_seeded_as_the_phase_the_model_accepts(package, T, P, vf):
-    """A liquid under high pressure has one compressibility root, like a gas."""
+    """A liquid under high pressure has one compressibility root, like a gas. A hot gas has two
+    more below the covolume, the lowest of which IDAES takes for the liquid."""
     sb = _at(package, T, P)
     model = fugacity_model(sb)
     z = np.array([pyo.value(sb.mole_frac_comp[j]) for j in model.comps])
@@ -218,15 +219,25 @@ def test_mixture_without_a_bubble_point_is_seeded_with_equal_phases(package):
 
 @pytest.mark.solve
 @need_ipopt
-def test_feed_state_is_solved_without_the_idaes_routine(tmp_path):
+@pytest.mark.parametrize("ends", ["with an error", "in a false single phase"])
+def test_feed_state_is_solved_without_the_idaes_routine(tmp_path, ends):
+    """A solution of IDAES' routine that a flash contradicts is no better than none (sample TEG)."""
     mod, m = _model(fixture.cooler_flash(tmp_path / "cf.dwxmz"))
     rt.set_initial_guess(m, mod.STREAMS)
     states = m.fs.u_FLASH.control_volume.properties_in
 
-    def fail(**kwargs):
-        raise RuntimeError("no")
+    def initialize(**kwargs):
+        if ends == "with an error":
+            raise RuntimeError("no")
+        for sb in states.values():
+            flags = rt.fix_state_vars(states, {})
+            for phase, share in (("Vap", 0.0), ("Liq", 1.0)):
+                sb.phase_frac[phase].set_value(share)
+                for j, z in sb.mole_frac_comp.items():
+                    sb.mole_frac_phase_comp[phase, j].set_value(z.value)
+        return flags
 
-    states.initialize = fail
+    states.initialize = initialize
     flags = rt.hold_state(states)
     assert states[0].temperature.fixed
     assert pyo.value(states[0].phase_frac["Vap"]) == pytest.approx(0.544359, abs=1e-4)
@@ -383,12 +394,33 @@ def test_attempts_for_a_large_flow(drum, monkeypatch, fail, attempts, smoothing)
 
 @pytest.mark.solve
 @need_ipopt
-def test_wider_default_smoothing_is_refined(drum, monkeypatch):
+@pytest.mark.parametrize("quick", [False, True])
+@pytest.mark.parametrize("fail, attempts, smoothing", [
+    ((1,), [1e-5, 1e-4, 1e-5], 1e-6),
+    ((1, 3), [1e-5, 1e-4, 1e-5, 1e-5], 1e-6),           # the cold start still gives a sharp solution
+    ((1, 3, 4), [1e-5, 1e-4, 1e-5, 1e-5], None),
+])
+def test_wider_default_smoothing_is_refined(drum, monkeypatch, caplog, fail, attempts, smoothing, quick):
     """With 1e-6 times the flow the smoothing of IDAES is the wider one: a stepping stone only."""
+    solver = Solver(monkeypatch, fail)
+    with caplog.at_level(logging.WARNING, logger="dwsim2idaes"):
+        results = rt._solve_ladder(drum, False, None, None, 1e-6, quick=quick)
+    assert rt._ok(results) and results.dwsim2idaes_smoothing == smoothing
+    assert [eps for _, eps in solver.calls] == pytest.approx(attempts)
+    assert ("only with the default VLE smoothing" in caplog.text) == (smoothing is None)
+    in_use = max(pyo.value(p) for p in rt._smoothing_params(drum) if p.local_name.startswith("eps_t"))
+    assert in_use == pytest.approx(1e-5 if smoothing else 1e-4)
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_no_second_attempt_without_smoothing(tmp_path, monkeypatch):
+    """A gas has nothing to smooth: the second attempt would repeat the first one exactly."""
+    mod, m = _model(hydrogenation(tmp_path / "h.dwxml"))
+    mod.initialize(m)
     solver = Solver(monkeypatch, (1,))
-    results = rt._solve_ladder(drum, False, None, None, 1e-6)
-    assert rt._ok(results) and results.dwsim2idaes_smoothing == 1e-6
-    assert [eps for _, eps in solver.calls] == pytest.approx([1e-5, 1e-4, 1e-5])
+    assert rt._ok(rt._solve_ladder(m, False, None, None, 1e-4))
+    assert [options for options, _ in solver.calls] == [rt.WARM_START, {}]
 
 
 @pytest.mark.solve

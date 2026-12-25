@@ -26,7 +26,7 @@ from idaes.core.util.model_statistics import degrees_of_freedom
 from . import purefluid
 from .equilibrium import (
     check_equilibrium, describe_false_state, drop_excluded_root_conditions, format_equilibrium,
-    seed_from_flash, stored_k_values, temperature_of_split, vle_states)
+    is_contradicted, seed_from_flash, stored_k_values, temperature_of_split, vle_states)
 from .thermo import refresh_lee_kesler
 
 _log = logging.getLogger("dwsim2idaes")
@@ -632,15 +632,19 @@ def _init_state_block(sb, outlvl) -> None:
 def hold_state(states):
     """Solve a feed state block at its present state and keep that state fixed.
 
-    Uses the routine of IDAES and, where that fails, a flash as the starting point.
-    Returns the flags for ``states.release_state``.
+    Uses the routine of IDAES and, where that fails or ends in a point that is no phase
+    equilibrium, a flash as the starting point. Returns the flags for ``states.release_state``.
     """
     snapshot = _snapshot(states)
     try:
-        return states.initialize(outlvl=logging.CRITICAL, hold_state=True)
+        flags = states.initialize(outlvl=logging.CRITICAL, hold_state=True)
+        if not any(is_contradicted(sb) for sb in states.values()):
+            return flags
+        reason = "solved to a point that is no phase equilibrium"
     except Exception as err:
-        _restore(snapshot)
-        _log.debug("%s not initialised by IDAES: %s", states.name, str(err)[:120])
+        reason = str(err)[:120]
+    _restore(snapshot)
+    _log.debug("%s not initialised by IDAES: %s", states.name, reason)
     flags = fix_state_vars(states, {})
     for sb in states.values():
         if seed_from_flash(sb):
@@ -1087,14 +1091,15 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
     stream's flow (see :func:`set_vle_smoothing`) and IPOPT is warm-started
     (:data:`WARM_START`). If that does not converge, the starting point is restored and
     IDAES' default smoothing is tried. Where it is wider than the scaled one, the model is
-    solved again with the scaled one from that solution. IPOPT's cold-start defaults come last.
+    solved again with the scaled one from that solution. IPOPT's cold-start defaults come last;
+    if they fail too, the solution with the wider smoothing is returned, with a warning.
 
     ``results.dwsim2idaes_smoothing`` is ``None`` for a solution with the default
     smoothing, otherwise ``smoothing``. Pass ``options`` to give IPOPT options yourself.
 
-    If none of that converges and two-phase feeds are fixed by their vapour
-    fraction, everything is tried once more with those feeds fixed at their
-    DWSIM temperature (``results.dwsim2idaes_feed_spec`` says which was used).
+    If two-phase feeds are fixed by their vapour fraction and neither smoothing converges,
+    the cold start is left out and everything is tried once more with those feeds fixed at
+    their DWSIM temperature (``results.dwsim2idaes_feed_spec`` says which was used).
 
     The phase split of every vapour-liquid state is then compared with an independent
     flash (:func:`check_equilibrium`). If the solver ended in a point that is no phase
@@ -1166,7 +1171,8 @@ def _solve_with_feed_fallback(m, tee, solver, options, smoothing):
 def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
     """Try the solver settings described in :func:`solve` one after another.
 
-    ``quick`` leaves out the last one, for a caller that has something better to try.
+    ``quick`` leaves out the last one if there is no solution yet, for a caller that has
+    something better to try.
     """
     def attempt(opts, eps, last=False):
         """Solve from the present values; None if the solver stopped without an answer."""
@@ -1204,7 +1210,7 @@ def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
         purefluid.warn_left_regimes(m)
         return results
     default = None
-    if smoothing is not None:
+    if smoothing is not None and any(True for _ in _smoothing_params(m)):
         # The smoothing IDAES declares is the same for every stream: wider than ours for a
         # small one, narrower for a large one. Either can be the easier problem.
         _restore(start)
@@ -1213,9 +1219,9 @@ def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
             default_point = _snapshot(m)
             # where ours is narrower, this solution is close enough to start from
             results = attempt(REFINE_START, smoothing) if _default_is_wider(m, smoothing) else default
-    if not (_ok(results) or _ok(default) or quick):
+    if not _ok(results) and (_ok(default) or not quick):
         _restore(start)
-        results = attempt({}, smoothing, last=True)
+        results = attempt({}, smoothing, last=not _ok(default))
     if not _ok(results) and _ok(default):
         _restore(default_point)
         results = default
