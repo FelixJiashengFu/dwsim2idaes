@@ -12,6 +12,7 @@ from typing import Dict, Iterable, Optional
 from pyomo.environ import Block, Constraint, Expression, Var, exp, log, value, units as pyunits
 
 from idaes.core import Component, LiquidPhase, VaporPhase
+from idaes.models.properties.modular_properties.base import generic_property
 from idaes.models.properties.modular_properties.eos import ceos, ceos_common
 from idaes.models.properties.modular_properties.eos.ceos import Cubic, CubicType
 from idaes.models.properties.modular_properties.eos.ideal import Ideal
@@ -270,6 +271,58 @@ class DwsimPure:
             ds = (-hv / Tk - corr.R_GAS * (_ln_liquid_ref(d, Tk) - math.log(pref))) * pyunits.J / pyunits.mol / pyunits.K
             s = DwsimPure.entr_mol_ig_comp.return_expression(b, cobj, T)
             return s + pyunits.convert(ds, b.params.get_metadata().derived_units.ENTROPY_MOLE)
+
+
+# ---------------------------------------------------------------------------
+# Start values of the bubble and dew temperatures
+# ---------------------------------------------------------------------------
+_IDAES_ESTIMATES = {}
+
+
+def patch_idaes_saturation_estimates() -> None:
+    """Give IDAES' initialisation a better first guess of bubble and dew temperatures.
+
+    IDAES solves Raoult's law by at most 30 Newton steps from the lowest critical
+    temperature in the mixture.  With hydrogen that is 32 K, where the vapour pressures
+    of the other compounds are 1e-50 Pa and less; the dew point is not reached and the
+    state block fails to initialise.  For the packages of this module the same equation is
+    solved by bisection between the temperature bounds.  Only start values change.
+    """
+    if _IDAES_ESTIMATES:
+        return
+    for name, dew in (("estimate_Tbub", False), ("estimate_Tdew", True)):
+        original = _IDAES_ESTIMATES[name] = getattr(generic_property, name)
+
+        def estimate(blk, T_units, raoult_comps, henry_comps, liquid_phase, _original=original, _dew=dew):
+            T = None if henry_comps else _saturation_temperature(blk, raoult_comps, _dew)
+            return T if T is not None else _original(blk, T_units, raoult_comps, henry_comps, liquid_phase)
+
+        setattr(generic_property, name, estimate)
+
+
+def _saturation_temperature(blk, comps, dew: bool):
+    """Raoult's-law bubble or dew temperature in K; None if this module cannot tell."""
+    try:
+        data = [(value(blk.mole_frac_comp[j]), _dw(blk.params.get_component(j))) for j in comps]
+        ln_p = math.log(value(pyunits.convert(blk.pressure, to_units=pyunits.Pa)))
+        lo, hi = blk.temperature.lb, blk.temperature.ub
+
+        def f(T):
+            """ln(sum(x*f)/P) at the bubble point, -ln(sum(y*P/f)) at the dew point; rises with T."""
+            terms = [math.log(x) + (-1.0 if dew else 1.0) * (value(_ln_liquid_ref(d, T)) - ln_p)
+                     for x, d in data if x > 0.0]
+            top = max(terms)
+            total = top + math.log(sum(math.exp(t - top) for t in terms))
+            return -total if dew else total
+
+        if not f(lo) < 0.0 < f(hi):
+            return None
+        while hi - lo > 1e-3:
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if f(mid) < 0.0 else (lo, mid)
+        return 0.5 * (lo + hi)
+    except (ArithmeticError, ValueError, TypeError, KeyError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1202,6 +1255,8 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
     activity = model in ACTIVITY_MODELS
     if model == "SRK":
         patch_idaes_srk_cubic_roots()
+    if not cubic:
+        patch_idaes_saturation_estimates()
     form = log_fugacity if (cubic or activity) else fugacity
     components = {}
     for key, c in spec["components"].items():

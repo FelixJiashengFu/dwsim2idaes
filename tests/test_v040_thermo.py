@@ -564,6 +564,7 @@ def test_bubble_point_of_a_gas_stays_inside_the_temperature_bounds(tmp_path):
     e, t_lo = _entry(spec, "Hydrogen"), spec["bounds"]["temperature"][0]
     ln_h = lambda T: pyo.value(corr.ln_henry_value(e, T))
     assert ln_h(t_lo) < math.log(1e4)                                 # below any pressure of the file
+    assert math.exp(-ln_h(32.0)) ** 2 < 1e200                         # no underflow at IDAES' starting point
     for T in (270.0, 300.0, 400.0):                                   # untouched where streams are
         assert ln_h(T) == pytest.approx(math.log(_henry_pa(7.8e-6, 530.0, T)), abs=1e-6)
 
@@ -599,6 +600,23 @@ def test_state_block_initialisation_is_repeated_with_warm_start_options(monkeypa
     monkeypatch.setattr(rt, "_restore", lambda s: calls.append(s))
     rt._init_state_block(Block(), 0)
     assert calls == [None, "start", rt.WARM_START]
+
+
+def test_bubble_and_dew_point_estimates_do_not_start_at_hydrogens_critical_point(tmp_path):
+    """IDAES starts at 32 K and gives up after 30 Newton steps, at 37 K."""
+    spec, _ = _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94, extra=(300.0,)))
+    P, z = 1e6, {"Hydrogen": 0.4, "Water": 0.6}
+    _, b = _state(spec, 341.3, P, z)
+    comps = list(z)
+    args = (pyo.units.K, comps, [], "Liq")
+    dew = th.generic_property.estimate_Tdew(b, *args)
+    f = lambda key, T: math.exp(pyo.value(th._ln_liquid_ref(spec["components"][key], T)))
+    assert sum(z[j] * P / f(j, dew) for j in z) == pytest.approx(1.0, rel=1e-4)
+    bubble = th.generic_property.estimate_Tbub(b, *args)
+    assert sum(z[j] * f(j, bubble) for j in z) == pytest.approx(P, rel=1e-3)
+    assert spec["bounds"]["temperature"][0] < bubble < 300.0 < dew
+    # the function of IDAES still serves other packages
+    assert th._IDAES_ESTIMATES["estimate_Tdew"](b, *args) < 50.0
 
 
 @pytest.mark.solve

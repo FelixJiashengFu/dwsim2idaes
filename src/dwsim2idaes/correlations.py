@@ -499,10 +499,13 @@ def ln_henry_value(henry: dict, T):
     gas near 100 K, outside the temperature bounds and where the mole fractions of
     heavy compounds underflow.  All that matters of that number is that it lies below
     the stream temperature; the bend moves it to at most five ``dt_ext`` below ``t_ext``.
+    Further down it is linear: IDAES starts its dew-point estimate at the lowest critical
+    temperature, 32 K for hydrogen, and divides by the square of this constant there.
     """
     ln_h = _LN_C_WATER - math.log(henry["hcp"]) - henry["c"] * (1.0 / T - 1.0 / 298.15)
     if henry.get("t_ext"):
-        ln_h = ln_h - (smooth_max(henry["t_ext"] - T, 0.0) / henry["dt_ext"]) ** 2
+        u = smooth_max(henry["t_ext"] - T, 0.0) / henry["dt_ext"]
+        ln_h = ln_h - u**2 / (1.0 + u / 6.0)
     return ln_h
 
 
