@@ -107,6 +107,18 @@ def test_units_without_phase_change_are_left_alone(tmp_path):
         assert "pure" not in code and block in code
 
 
+@pytest.mark.parametrize("trace, pure", [(5e-12, True), (1e-6, False)])
+def test_traces_below_the_composition_floor(tmp_path, trace, pure):
+    """DWSIM's flash leaves 1e-12 of a heavy compound in steam; the model floors x at 1e-8 anyway."""
+    z = {"Methane": trace, "Propane": 1.0 - trace}
+    path = one_unit(tmp_path / "t.dwxmz", "Cooler", [("A", 300.0, P_LOW, 1.0, z, 1.0)],
+                    [("B", 242.777, P_LOW, 1.0, z, 0.3)], compounds=("Methane", "Propane"),
+                    CalcMode="HeatRemoved", DeltaQ=17.0, DeltaP=0.0, Eficiencia=100)
+    c = convert_file(path)
+    assert ("props_pure_Propane" in c.code) == pure
+    assert any("5e-12 mol/mol of other compounds" in n for n in c.notes) == pure
+
+
 def test_temperature_of_a_boiling_outlet_is_no_specification(tmp_path):
     path = one_unit(tmp_path / "b.dwxmz", "Heater", [("A", 230.0, P_LOW, 1.0, PROPANE, 0.0)],
                     [("B", 242.777, P_LOW, 1.0, PROPANE, 0.4)], CalcMode="OutletTemperature",
