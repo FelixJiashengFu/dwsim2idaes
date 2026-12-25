@@ -1122,15 +1122,13 @@ class MeshColumnData(UnitModelBlockData):
 def _start_state(states, hold_state=False):
     """Initialise the state block of a port at the values in it.
 
-    If the routine of IDAES fails, the state starts from an independent flash; the solution of the
+    A state that cannot be solved on its own starts from an independent flash; the solution of the
     column that follows does the rest. Returns the flags for ``release_state`` with ``hold_state``.
     """
-    snapshot = rt._snapshot(states)
     try:
-        flags = states.initialize(outlvl=logging.CRITICAL, hold_state=True)
-    except Exception as err:
-        rt._restore(snapshot)
-        _log.debug("%s not initialised by IDAES: %s", states.name, str(err)[:120])
+        flags = rt.hold_state(states)
+    except InitializationError as err:
+        _log.debug("%s", err)
         for sb in states.values():
             if len(sb.phase_list) > 1 and rt.seed_from_flash(sb):
                 rt.drop_excluded_root_conditions(sb)
@@ -1329,9 +1327,9 @@ def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs)
     2. the same without the lower bounds of the mole fractions inside the columns. Down a column a
        volatile compound falls by many powers of ten, so thousands of variables sit next to their
        bound, and IPOPT can stall there with all equations solved;
-    3. IPOPT's cold-start options, then the VLE smoothing that IDAES has by default;
+    3. everything else ``rt.solve`` knows;
     4. the columns whose own solution is off their stored profile are held at the DWSIM products;
-    5. all columns are held, and ``rt.solve`` goes through everything it knows.
+    5. all columns are held.
 
     ``results.dwsim2idaes_held_columns`` names the columns that were held; a warning does too. Use
     ``rt.solve`` for changed specifications: a column that is held no longer answers to them.
@@ -1340,9 +1338,8 @@ def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs)
     if kwargs.get("options") is None:
         # from the stored solution this takes some 20 iterations, so 100 without success are enough
         warm = dict(kwargs, options=dict(rt.WARM_START, max_iter=100))
-        others = [dict(kwargs, options={"max_iter": 100}), dict(warm, smoothing=None)]
     else:
-        warm, others = kwargs, []
+        warm = kwargs
     last = {}
 
     def attempt(options, bounds=()) -> bool:
@@ -1358,7 +1355,7 @@ def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs)
         return False
 
     held: List[str] = []
-    done = attempt(warm) or attempt(warm, _free_compositions(m, columns)) or any(map(attempt, others))
+    done = attempt(warm) or attempt(warm, _free_compositions(m, columns)) or (warm is not kwargs and attempt(kwargs))
     if not done:
         rows = [r for r in profile_deviations(m, columns) if not r["held"]]
         off = [r["key"] for r in rows if not r["max_abs_dx"] <= 0.05]
