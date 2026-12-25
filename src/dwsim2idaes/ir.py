@@ -82,6 +82,7 @@ class Reaction:
     reaction_type: str = "Conversion"            # Conversion, Equilibrium, Kinetic, ...
     base_reactant: str = ""                      # DWSIM compound name
     phase: str = "Vapor"                         # Vapor, Liquid, Mixture, Overall
+    kinetics: Dict[str, Any] = field(default_factory=dict)         # rate-law fields as saved, see kinetics.read_kinetics
     stoichiometry: Dict[str, float] = field(default_factory=dict)  # compound name -> nu_i (<0 reactant, >0 product)
     expression: str = ""                         # conversion % or rate expression
     reaction_heat: float = 0.0                   # J/mol of base reactant consumed (DWSIM ReactionHeat, kJ/kmol)
@@ -114,6 +115,7 @@ class Stream:
     z: Dict[str, float] = field(default_factory=dict)
     vapor: PhaseState = field(default_factory=PhaseState)
     liquid: PhaseState = field(default_factory=PhaseState)
+    liquid_density: float = float("nan")        # kg/m3, of the liquid phase (DWSIM's correlations)
     liquid2_fraction: float = 0.0               # second liquid phase, if any
     solid_fraction: float = 0.0
     spec_type: str = "Temperature_and_Pressure"

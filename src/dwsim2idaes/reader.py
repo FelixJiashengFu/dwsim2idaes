@@ -22,6 +22,7 @@ from .ir import (
     Unit,
     sanitize,
 )
+from .kinetics import read_kinetics
 
 # DWSIM phase indices inside a material stream
 _PH_MIX, _PH_LIQ, _PH_VAP, _PH_LIQ1, _PH_LIQ2, _PH_SOLID = "0", "1", "2", "3", "4", "7"
@@ -252,6 +253,7 @@ def _read_reactions(root: ET.Element, fs: Flowsheet) -> None:
             reaction_type=(r.findtext("ReactionType") or "Conversion").strip(),
             base_reactant=base,
             phase=(r.findtext("ReactionPhase") or "Vapor").strip(),
+            kinetics=read_kinetics(r, _f),
             stoichiometry=stoich,
             expression=(r.findtext("Expression") or "").strip(),
             reaction_heat=dh_j_mol,
@@ -329,6 +331,7 @@ def _read_stream(obj: ET.Element, sid: str) -> Stream:
     s.vapor = PhaseState(fraction=frac(vap), x=_phase_x(vap_ph))
     s.liquid = PhaseState(fraction=frac(liq), x=_phase_x(liq_ph))
     s.vapor_fraction = s.vapor.fraction
+    s.liquid_density = liq.get("density", float("nan"))      # kg/m3
     s.liquid2_fraction = frac(liq2)
     s.solid_fraction = frac(sol)
     s.spec_type = (obj.findtext("SpecType") or "Temperature_and_Pressure").strip()
