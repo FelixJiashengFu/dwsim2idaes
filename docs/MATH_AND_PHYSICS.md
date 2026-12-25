@@ -337,7 +337,7 @@ UNIFAC has $`b = c = 0`$. The combinatorial part does not depend on temperature,
 h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_m^{(i)\prime}}{S_m^{(i)}}\right].
 ```
 
-A compound without groups (ammonia, sulfuric acid) gets Wilson's K-value as in DWSIM and is left out of the sums. An unknown group stops the conversion; a main-group pair without parameters is reported in the conversion notes.
+A compound without groups (ammonia, sulfuric acid) gets Wilson's K-value as in DWSIM and is left out of the sums. An unknown group stops the conversion; a main-group pair without parameters is reported in the conversion notes. So is every pair whose value in DWSIM's own table is not the published one (74 pairs in UNIFAC, mostly with NMP, amides, glycol ethers, fluorinated and silicon groups); the published value is used there, and activity coefficients can then differ a lot from DWSIM.
 
 ---
 
