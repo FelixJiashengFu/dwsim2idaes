@@ -22,6 +22,7 @@ from .ir import (
     Unit,
     sanitize,
 )
+from .kinetics import read_kinetics
 
 # DWSIM phase indices inside a material stream
 _PH_MIX, _PH_LIQ, _PH_VAP, _PH_LIQ1, _PH_LIQ2, _PH_SOLID = "0", "1", "2", "3", "4", "7"
@@ -144,6 +145,7 @@ def _read_compounds(root: ET.Element, fs: Flowsheet) -> None:
             continue
         mw_val = _f(c.findtext("Molar_Weight"), 0.0)
         hf_kj_kg = _f(c.findtext("IG_Enthalpy_of_Formation_25C"), 0.0)
+        gf_kj_kg = _f(c.findtext("IG_Gibbs_Energy_of_Formation_25C"), 0.0)
         fs.compounds[name] = Compound(
             name=name,
             key=_unique(sanitize(name), used),
@@ -161,6 +163,7 @@ def _read_compounds(root: ET.Element, fs: Flowsheet) -> None:
             unifac_groups=_groups(c, "UNIFACGroups"),
             modfac_groups=_groups(c, "MODFACGroups"),
             ig_hf=(hf_kj_kg * mw_val) if (math.isfinite(hf_kj_kg) and mw_val > 0) else 0.0,
+            ig_gf=(gf_kj_kg * mw_val) if (math.isfinite(gf_kj_kg) and mw_val > 0) else 0.0,
             is_petroleum_fraction=(c.findtext("IsPF") or "0").strip() == "1"
             or (c.findtext("IsHYPO") or "0").strip() == "1",
             cp_ig=_corr(c, "IdealgasCpEquation", "Ideal_Gas_Heat_Capacity_Const_"),
@@ -275,9 +278,14 @@ def _read_reactions(root: ET.Element, fs: Flowsheet) -> None:
             reaction_type=(r.findtext("ReactionType") or "Conversion").strip(),
             base_reactant=base,
             phase=(r.findtext("ReactionPhase") or "Vapor").strip(),
+            kinetics=read_kinetics(r, _f),
             stoichiometry=stoich,
             expression=(r.findtext("Expression") or "").strip(),
             reaction_heat=dh_j_mol,
+            k_type=(r.findtext("KExprType") or "").strip(),
+            k_value=_f(r.findtext("ConstantKeqValue")),
+            k_basis=(r.findtext("ReactionBasis") or "").strip(),
+            k_approach=_f(r.findtext("Approach"), 0.0) or 0.0,
         )
     for rs in root.findall("ReactionSets/ReactionSet"):
         rsid = (rs.findtext("ID") or "").strip()

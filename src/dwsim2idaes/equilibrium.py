@@ -18,13 +18,14 @@ from typing import Dict, List, Optional
 
 import numpy as np
 import pyomo.environ as pyo
+from pyomo.core.expr.visitor import identify_variables
 
 from idaes.core.base.property_base import StateBlock
 
 _log = logging.getLogger("dwsim2idaes")
 
-# A state counts as wrong if its vapour fraction differs by more than VF_TOL from
-# that of a flash ...
+# A state counts as wrong if the part of the stream, or of one of its compounds, that
+# is in the vapour differs by more than VF_TOL from that of a flash ...
 VF_TOL = 0.01
 # ... at every temperature this close to the solved one. Close to a bubble or dew
 # point, and for a nearly pure fluid, the smoothing of the VLE formulation and the
@@ -34,6 +35,9 @@ T_TOL = 0.1
 NEGLIGIBLE_FLOW = 1e-6
 # ln K below this for every compound: both phases are the same fluid
 TRIVIAL_LNK = 1e-3
+# Compounds below this mole fraction of the stream are not compared one by one: what
+# condenses of them is of the size of the smoothing (1e-4 of the flow)
+MINOR = 1e-3
 # K-values of compounds below this mole fraction in either phase are not compared:
 # they carry no material and are the least converged numbers of a flash
 TRACE = 1e-5
@@ -408,9 +412,11 @@ def seed_from_flash(sb, ln_k: Optional[np.ndarray] = None) -> bool:
         with _untouched(sb):
             found = flash(model, T, z, ln_k)
             smooth = sb.component("_t1_" + "_".join(model.pair)) is not None
-            for kind, needed in (("bubble", smooth or found.phase == "Liq"),
-                                 ("dew", smooth or found.phase == "Vap")):
-                if needed:
+            for kind, phase in (("bubble", "Liq"), ("dew", "Vap")):
+                # A block has the variable if a specification asks for it. Without a start,
+                # its equations end in the trivial solution (incipient phase = feed), which
+                # holds at every temperature with one compressibility root.
+                if smooth or found.phase == phase or sb.component(f"temperature_{kind}") is not None:
                     try:
                         ends[kind] = saturation(model, T, z, kind)
                     except ArithmeticError:
@@ -540,23 +546,38 @@ def vle_states(m):
                     yield sb
 
 
+def _vapor_shares(z: np.ndarray, vapor_fraction: float, y: Optional[np.ndarray]) -> np.ndarray:
+    """Part of the stream, then of each compound above MINOR, that is in the vapour."""
+    main = z > MINOR
+    each = np.full(main.sum(), 1.0) if y is None else y[main] / z[main]
+    return vapor_fraction * np.append(1.0, each)
+
+
 def compare_split(model, T: float, z: np.ndarray, vapor_fraction: float,
                   x: Optional[np.ndarray] = None, y: Optional[np.ndarray] = None,
                   tol: float = VF_TOL, t_tol: float = T_TOL):
     """``(flash, True if it agrees)`` for a given phase split at ``T``.
 
-    ``x`` and ``y`` are the compositions of that split if it has two phases. It agrees
-    if the vapour fraction of a flash is within ``tol``, or lies within ``tol`` of the
-    range the flash covers when ``T`` moves by ``t_tol``.
+    ``x`` and ``y`` are the compositions of that split if they are known. It agrees if
+    the vapour fraction of a flash is within ``tol``, or lies within ``tol`` of the
+    range the flash covers when ``T`` moves by ``t_tol``. With ``y`` the same must hold
+    for the part of each compound in the vapour: humid air that should lose half of its
+    water has a vapour fraction of 0.99.
     """
-    two_phase = tol < vapor_fraction < 1.0 - tol and x is not None and y is not None
+    known = x is not None and y is not None
+    two_phase = known and tol < vapor_fraction < 1.0 - tol
     own_k = np.log(np.maximum(y, _TINY) / np.maximum(x, _TINY)) if two_phase else None
     homogeneous = two_phase and np.abs(y - x).max() < 1e-4
+    own = _vapor_shares(z, vapor_fraction, y)
+
+    def shares(found: Flash) -> np.ndarray:
+        if found.phase == "fluid":      # its name is free: the one of the given state
+            return own if homogeneous else np.full(len(own), float(vapor_fraction > 0.5))
+        return _vapor_shares(z, found.vapor_fraction, found.y)
 
     def agrees(found: Flash) -> bool:
-        if found.phase == "fluid":
-            return not two_phase or homogeneous
-        return abs(found.vapor_fraction - vapor_fraction) <= tol
+        off = np.abs(shares(found) - own)
+        return (off.max() if known else off[0]) <= tol
 
     found = flash(model, T, z, own_k)
     if not agrees(found):
@@ -564,9 +585,22 @@ def compare_split(model, T: float, z: np.ndarray, vapor_fraction: float,
     if agrees(found):
         return found, True
     near = [flash(model, T + dt, z) for dt in (-t_tol, t_tol)]
-    split = [f.vapor_fraction for f in near + [found] if f.phase != "fluid"]
-    return found, (any(agrees(f) for f in near)
-                   or bool(split) and min(split) - tol <= vapor_fraction <= max(split) + tol)
+    if any(agrees(f) for f in near):
+        return found, True
+    split = np.array([shares(f) for f in near + [found]])
+    inside = (split.min(axis=0) - tol <= own) & (own <= split.max(axis=0) + tol)
+    return found, bool(inside.all() if known else inside[0])
+
+
+def is_saturated(model, T: float, z: np.ndarray, kind: str, t_tol: float = T_TOL) -> bool:
+    """True if a flash finds a "bubble" or "dew" point within ``t_tol`` of ``T``.
+
+    There the two-phase region ends, or a pure fluid changes from liquid to vapour. The
+    bubble and dew equations of a cubic equation of state also hold elsewhere, with an
+    incipient phase that is the feed itself.
+    """
+    sides = {flash(model, T + dt, z).phase for dt in (-t_tol, t_tol)}
+    return sides in ({"two", "Vap" if kind == "dew" else "Liq"}, {"two", "fluid"}, {"Liq", "Vap"})
 
 
 def k_value_gap(model, T: float, x: np.ndarray, y: np.ndarray) -> Optional[dict]:
@@ -605,8 +639,25 @@ def stored_k_values(sb, ref: dict) -> Optional[dict]:
         sb.pressure.set_value(before, skip_validation=True)
 
 
-def _check_block(sb, tol: float, t_tol: float) -> dict:
-    """Compare one solved state block with a flash at its temperature and pressure."""
+def _specified_saturation(m) -> Dict[int, str]:
+    """``{id(state block): "bubble" or "dew"}`` where an equation outside the property
+    package uses that temperature, such as "outlet temperature = dew point"."""
+    kinds = {"temperature_bubble": "bubble", "temperature_dew": "dew"}
+    used: Dict[int, str] = {}
+    if any(sb.component(name) is not None for sb in vle_states(m) for name in kinds):
+        for con in m.component_data_objects(pyo.Constraint, active=True, descend_into=True):
+            if not isinstance(con.parent_block().parent_component(), StateBlock):
+                for v in identify_variables(con.body, include_fixed=False):
+                    if v.parent_component().local_name in kinds:
+                        used[id(v.parent_block())] = kinds[v.parent_component().local_name]
+    return used
+
+
+def _check_block(sb, tol: float, t_tol: float, saturated: Optional[str] = None) -> dict:
+    """Compare one solved state block with a flash at its temperature and pressure.
+
+    ``saturated``: the "bubble" or "dew" temperature of the block is specified; it must be one.
+    """
     model = fugacity_model(sb)
     T = pyo.value(sb.temperature)
     row = {"block": sb.name.replace("fs.", "", 1), "flow_mol": pyo.value(sb.flow_mol),
@@ -618,7 +669,18 @@ def _check_block(sb, tol: float, t_tol: float) -> dict:
             for p in ("Liq", "Vap"))
     with _untouched(sb):
         found, ok = compare_split(model, T, z, row["vapor_fraction"], x, y, tol, t_tol)
+        if saturated:
+            T_sat = pyo.value(sb.component(f"temperature_{saturated}")[model.pair])
+            if not is_saturated(model, T_sat, z, saturated, t_tol):
+                row.update(not_saturated=saturated, saturation_temperature=T_sat)
+                ok = False
     row["flash_vapor_fraction"] = found.vapor_fraction
+    if not ok and found.phase != "fluid":
+        own, other = (_vapor_shares(z, *split)[1:] for split in ((row["vapor_fraction"], y),
+                                                                 (found.vapor_fraction, found.y)))
+        worst = int(np.abs(own - other).argmax())
+        row.update(compound=[j for j, v in zip(model.comps, z) if v > MINOR][worst],
+                   compound_in_vapor=float(own[worst]), flash_compound_in_vapor=float(other[worst]))
     row["false"] = not ok
     return row
 
@@ -628,20 +690,22 @@ def check_equilibrium(m, tol: float = VF_TOL, t_tol: float = T_TOL) -> dict:
 
     Returns ``checked`` (number of states compared), ``false_equilibrium`` (rows with
     the state block, its T, P, equilibrium temperature, its vapour fraction and the one
-    of the flash), ``unknown`` (states where the flash gave no answer, with the
-    reason) and ``root_condition_dropped`` (see :func:`drop_excluded_root_conditions`).
-    The model is left as it was.
+    of the flash, the same for the compound that differs most, and ``not_saturated`` and
+    ``saturation_temperature`` if its specified bubble or dew temperature is none), ``unknown`` (states where the flash
+    gave no answer, with the reason) and ``root_condition_dropped`` (see
+    :func:`drop_excluded_root_conditions`). The model is left as it was.
     """
     blocks = [sb for sb in vle_states(m) if (pyo.value(sb.flow_mol, exception=False) or 0.0) > 0.0]
     largest = max((pyo.value(sb.flow_mol) for sb in blocks), default=0.0)
     out: dict = {"checked": 0, "false_equilibrium": [], "unknown": [],
                  "root_condition_dropped": [sb.name.replace("fs.", "", 1) for sb in blocks
                                             if root_conditions_dropped(sb)]}
+    saturated = _specified_saturation(m)
     for sb in blocks:
         if pyo.value(sb.flow_mol) <= NEGLIGIBLE_FLOW * largest:
             continue
         try:
-            row = _check_block(sb, tol, t_tol)
+            row = _check_block(sb, tol, t_tol, saturated.get(id(sb)))
         except Exception as err:        # a check must never cost the user the solution
             out["unknown"].append({"block": sb.name.replace("fs.", "", 1),
                                    "reason": str(err)[:120] or type(err).__name__})
@@ -652,6 +716,23 @@ def check_equilibrium(m, tol: float = VF_TOL, t_tol: float = T_TOL) -> dict:
     return out
 
 
+def describe_false_state(r: dict) -> str:
+    """One line for a row of ``false_equilibrium``."""
+    vf = r["flash_vapor_fraction"]              # None after a round trip through JSON
+    where = r["block"] + (f" (stream {r['stream']})" if r.get("stream") else "")
+    if r.get("not_saturated"):
+        return (f"NOT A {r['not_saturated'].upper()} POINT: the specification of {where} uses "
+                f"{r['saturation_temperature']:.2f} K, where a flash finds none")
+    line = f"NOT AN EQUILIBRIUM: {where} at {r['temperature']:.2f} K has vapour fraction {r['vapor_fraction']:.4f}, "
+    if vf is None or not math.isfinite(vf):
+        return line + "a flash gives a single fluid phase"
+    line += f"a flash gives {vf:.4f}"
+    if r.get("compound"):
+        line += (f"; {100.0 * r['compound_in_vapor']:.1f} % of {r['compound']} is in the vapour, "
+                 f"{100.0 * r['flash_compound_in_vapor']:.1f} % in the flash")
+    return line
+
+
 def format_equilibrium(check: dict) -> List[str]:
     """Lines for a text report; empty if nothing was checked."""
     if not check or not (check["checked"] or check["unknown"]):
@@ -659,12 +740,7 @@ def format_equilibrium(check: dict) -> List[str]:
     false, unknown = check["false_equilibrium"], check["unknown"]
     lines = [f"flash check: {check['checked'] - len(false)} of {check['checked']} vapour-liquid states "
              "confirmed" + (f", {len(unknown)} not checked" if unknown else "")]
-    for r in false:
-        vf = r["flash_vapor_fraction"]          # None after a round trip through JSON
-        where = r["block"] + (f" (stream {r['stream']})" if r.get("stream") else "")
-        lines.append(f"  NOT AN EQUILIBRIUM: {where} at {r['temperature']:.2f} K has vapour fraction "
-                     f"{r['vapor_fraction']:.4f}, a flash gives "
-                     + ("a single fluid phase" if vf is None or not math.isfinite(vf) else f"{vf:.4f}"))
+    lines += ["  " + describe_false_state(r) for r in false]
     for r in unknown:
         lines.append(f"  not checked: {r['block']} ({r['reason']})")
     if check.get("root_condition_dropped"):

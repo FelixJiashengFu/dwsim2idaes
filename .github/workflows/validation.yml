@@ -53,7 +53,8 @@ jobs:
           sudo apt-get install -y -qq liblapack3 libblas3 libgfortran5
           python -m pip install -q --upgrade pip
           if [ "${{ matrix.side }}" = baseline ]; then pip install -q "dwsim2idaes==$BASELINE"; else pip install -q .; fi
-          idaes get-extensions --distro ubuntu2204
+          for i in 1 2 3 4 5; do idaes get-extensions --distro ubuntu2204 && break; sleep $((i * 15)); done   # the download server sometimes answers 503
+          ipopt --version || ~/.idaes/bin/ipopt --version
           pip list | grep -i -E "dwsim2idaes|idaes|pyomo|numpy"
       - name: Fetch the DWSIM samples
         run: |

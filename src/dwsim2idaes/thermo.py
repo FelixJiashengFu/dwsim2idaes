@@ -280,7 +280,8 @@ class DwsimPure:
             Tk = _T(b, T)
             hv = corr.hvap_value(d["hvap"], Tk, d["tc"])
             pref = value(pyunits.convert(b.params.pressure_ref, to_units=pyunits.Pa))
-            ds = (-hv / Tk - corr.R_GAS * (_ln_liquid_ref(d, Tk) - math.log(pref))) * pyunits.J / pyunits.mol / pyunits.K
+            ds = -hv / Tk - corr.R_GAS * (_ln_liquid_ref(d, Tk) - math.log(pref))
+            ds = ds * pyunits.J / pyunits.mol / pyunits.K
             s = DwsimPure.entr_mol_ig_comp.return_expression(b, cobj, T)
             return s + pyunits.convert(ds, b.params.get_metadata().derived_units.ENTROPY_MOLE)
 

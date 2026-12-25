@@ -23,8 +23,8 @@ from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
 from .equilibrium import (
-    check_equilibrium, drop_excluded_root_conditions, format_equilibrium, seed_from_flash,
-    stored_k_values, temperature_of_split, vle_states)
+    check_equilibrium, describe_false_state, drop_excluded_root_conditions, format_equilibrium,
+    seed_from_flash, stored_k_values, temperature_of_split, vle_states)
 from .thermo import refresh_lee_kesler
 
 _log = logging.getLogger("dwsim2idaes")
@@ -583,7 +583,8 @@ def _seed_energy_terms(unit, t):
     refresh_lee_kesler(unit)
     for name in ("heat_duty", "work_mechanical"):
         var = getattr(unit, name, None)
-        if var is not None and not var[t].fixed:
+        # a reactor with a length has its duty per length and position: nothing to seed here
+        if var is not None and t in var and not var[t].fixed:
             try:
                 calculate_variable_from_constraint(var[t], bal[t])
             except Exception as err:
@@ -1008,9 +1009,7 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
         else:
             _restore(found)
     for row in check["false_equilibrium"]:
-        _log.warning("the solution is not a phase equilibrium in %s: vapour fraction %.4f at %.2f K, "
-                     "a flash gives %.4f", row["block"], row["vapor_fraction"], row["temperature"],
-                     row["flash_vapor_fraction"])
+        _log.warning("%s", describe_false_state(row))
     results.dwsim2idaes_equilibrium = check
     return results
 

@@ -11,7 +11,10 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import __version__
 from .density import liquid_molar_volume
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
+from .reactors_eq import equilibrium_reactor
+from .shortcut import shortcut_column
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
+from .kinetics import REACTORS as KINETIC_REACTORS, blocker as kinetic_blocker, kinetic_reactor
 
 # units that only pass a material stream through (tear/recycle blocks)
 PASSTHROUGH = {"Recycle"}
@@ -65,6 +68,8 @@ class UnitPlan:
     init: List[str] = field(default_factory=list)
     internal_arcs: List[Tuple[str, str, str]] = field(default_factory=list)
     duty: Optional[dict] = None
+    # further duties under their own name, for units that have more than one
+    duties: Dict[str, dict] = field(default_factory=dict)
     # guesses for states inside the unit: block path -> (streams in, T, P, vapour, liquid)
     internal: Dict[str, dict] = field(default_factory=dict)     # "pressure" only if it is not the outlets'
 
@@ -112,6 +117,7 @@ class _Ctx:
                  key_of: Optional[Dict[str, str]] = None):
         self.fs = fs
         self.notes: List[str] = []
+        self.kinetics: Dict[str, dict] = {}     # kinetic reactors: unit key -> rate laws, mesh, start profile
         self.imports: set = set()
         self.phase_mode = phase_mode
         self.pkg_key_of = pkg_key_of or {}
@@ -1109,9 +1115,14 @@ HANDLERS: Dict[str, Callable[[_Ctx, Unit], UnitPlan]] = {
     "Mixer": _mixer,
     "Splitter": _splitter,
     "ComponentSeparator": _component_separator,
+    "ShortcutColumn": shortcut_column,
+    "Reactor_Equilibrium": equilibrium_reactor,
+    "Reactor_Gibbs": equilibrium_reactor,
     "Tank": _tank,
     "Pipe": _pipe,
     "Vessel": _vessel,
+    "Reactor_CSTR": kinetic_reactor,
+    "Reactor_PFR": kinetic_reactor,
     "HeatExchanger": _heat_exchanger,
     "Reactor_Conversion": _conversion_reactor,
 }
@@ -1286,6 +1297,8 @@ def _blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
     """Why this particular unit cannot be converted although its kind is supported."""
     if str(u.params.get("OverrideCalculationRoutine", "")).lower() == "true":
         return "a custom script replaces its calculation routine in DWSIM"
+    if u.kind in KINETIC_REACTORS:
+        return kinetic_blocker(fs, u)
     ctx = _Ctx(fs)
     ins = [fs.streams[i] for i in u.inlets.values() if i in fs.streams]
     outs = [fs.streams[i] for i in u.outlets.values() if i in fs.streams]
@@ -1728,10 +1741,15 @@ _IMPORT_LINES = {
     "Heater": "from idaes.models.unit_models import Heater",
     "Mixer": "from idaes.models.unit_models import Mixer",
     "MomentumMixingType": "from idaes.models.unit_models import MomentumMixingType",
+    "ShortcutColumn": "from dwsim2idaes.shortcut import ShortcutColumn",
+    "fix_equilibrium": "from dwsim2idaes.reactors_eq import fix_equilibrium",
     "Separator": "from idaes.models.unit_models import Separator",
     "SplittingType": "from idaes.models.unit_models.separator import SplittingType",
     "EnergySplittingType": "from idaes.models.unit_models.separator import EnergySplittingType",
     "Flash": "from idaes.models.unit_models import Flash",
+    "KineticPFR": "from dwsim2idaes.kinetics import KineticPFR",
+    "KineticCSTR": "from dwsim2idaes.kinetics import KineticCSTR",
+    "build_rate_config": "from dwsim2idaes.kinetics import build_rate_config",
     "Pump": "from idaes.models.unit_models import Pump",
     "PressureChanger": "from idaes.models.unit_models import PressureChanger",
     "ThermodynamicAssumption": "from idaes.models.unit_models.pressure_changer import ThermodynamicAssumption",
@@ -1794,6 +1812,11 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("# Property data read from the DWSIM file (compound constants, correlations, BIPs).")
         a(_literal("THERMO", thermo))
     a("")
+    if ctx.kinetics:
+        a("# Kinetic reactors: the saved rate laws in SI units and, for a plug-flow reactor, the")
+        a("# collocation mesh (relative volume) and the profile the solution starts from.")
+        a(_literal("KINETICS", ctx.kinetics))
+        a("")
     if ctx.reactions:
         a("# Stoichiometric reaction sets read from the DWSIM file.")
         a(_literal("REACTIONS", ctx.reactions))
@@ -1803,6 +1826,12 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a("# (first the port that produces it, then the ports that consume it).")
     a(_literal("STREAMS", streams))
     a("")
+    duties = dict(duties)
+    for p in plans:
+        for name, rec in p.duties.items():
+            while duties.get(name, rec) is not rec:          # DWSIM allows two units with one tag
+                name += "'"
+            duties[name] = rec
     a("# Duties and powers reported by DWSIM (W), for validation.")
     a(_literal("DUTIES", duties))
     a("")
