@@ -171,6 +171,9 @@ def test_stale_products_and_wrong_minimum_reflux_are_reported(tmp_path):
     assert any("BOTT (0.25 instead of 0)" in n and "DIST" not in n for n in flashed.notes)
     clean = convert_file(column(tmp_path / "c2.dwxmz"))
     assert not any("shortcut column" in n for n in clean.notes)
+    partial, = (n for n in convert_file(column(tmp_path / "c3.dwxmz", condenser="PartialCond")).notes
+                if "shortcut column" in n)
+    assert "not in equilibrium with the distillate" in partial
 
 
 def test_minimum_reflux_check_counts_a_component_missing_from_one_product(tmp_path, monkeypatch):

@@ -284,7 +284,8 @@ class ShortcutColumnData(UnitModelBlockData):
     CONFIG.declare("heavy_key", ConfigValue(domain=str))
     CONFIG.declare("condenser_type", ConfigValue(
         default="total", domain=In(["total", "partial"]),
-        doc="total: liquid distillate at its bubble point; partial: vapour distillate at its dew point"))
+        doc="total: liquid distillate at its bubble point; partial: vapour distillate at its dew point, "
+            "with a reflux of the same composition at its bubble point (DWSIM's simplification)"))
     CONFIG.declare("minimum_reflux", ConfigValue(
         default=True, domain=bool, doc="Build Underwood's equations and the stage count"))
     CONFIG.declare("distributed_components", ConfigValue(
@@ -884,6 +885,12 @@ def shortcut_column(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
             p.duties[f"{u.tag} ({name})"] = {
                 "unit": u.key, "var": name + "_duty", "dwsim": duty * 1000.0, "sign": sign}
 
+    if cond == "PartialCond":
+        # against a reflux in equilibrium with the distillate: condenser duty -3 %, -37 % and +17 %
+        # for the three partial condensers of the DWSIM samples
+        ctx.note(f"shortcut column '{u.tag}': as in DWSIM, the reflux of the partial condenser has the composition of "
+                 "the distillate and its bubble-point temperature. It is not in equilibrium with the distillate, so "
+                 "both duties are approximations")
     if ctx.phase_mode == "vle":
         ctx.note(f"shortcut column '{u.tag}' pairs single-phase states whatever the phase option says: a saturated "
                  "product is not blurred by the smoothed phase split of a vapour-liquid state, and the feed keeps the "
