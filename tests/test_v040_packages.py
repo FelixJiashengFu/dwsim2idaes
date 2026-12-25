@@ -111,11 +111,12 @@ def _vessel(path, other):
                   [("VAP", 320.0, 4.0e6, 6.0, 1.0, PH, PR), ("LIQ", 320.0, 4.0e6, 4.0, 0.0, PH, PR)], other=other)
 
 
-def test_vessel_keeps_the_package_that_splits_its_feed(tmp_path):
+def test_unit_keeps_the_package_that_decides_its_products(tmp_path):
     path = _vessel(tmp_path / "v.dwxml", "Raoult")
     assert _choice(path) == (OTHER, [])
     fs = read_flowsheet(path)
-    for kind in ("CapeOpenUO", "DistillationColumn", "ShortcutColumn", "Reactor_Gibbs", "Reactor_Equilibrium"):
+    for kind in ("CapeOpenUO", "DistillationColumn", "ShortcutColumn", "Reactor_Gibbs", "Reactor_Equilibrium",
+                 "Compressor", "Expander"):
         next(iter(fs.units.values())).kind = kind
         assert with_used_packages(fs, HANDLERS) is fs
 
@@ -156,17 +157,12 @@ def test_phase_split_of_the_outlet_comes_before_the_duty(tmp_path):
     assert package == PR and "misses the saved phase split" in note
 
 
-@pytest.mark.parametrize("by", [PR, OTHER])
-def test_temperature_found_by_the_unit(tmp_path, by):
-    """DWSIM 5 saves the temperature that the named package gives for a duty. The enthalpies
-    tell which package found it."""
-    duty = _duty(_cooler(tmp_path / "x.dwxml", "HeatRemoved"), by)
-    package, notes = _choice(_cooler(tmp_path / "c.dwxml", "HeatRemoved", duty))
-    assert package == by
-    if by == OTHER:
-        assert not notes
-    else:
-        assert "310.0 K with the second, 310.0 K in the file" in notes[0]
+def test_temperature_found_by_the_unit(tmp_path):
+    """DWSIM 5 passes on the temperature that the named package gives for a duty; later
+    versions pass the enthalpy, and the outlet stream finds the temperature."""
+    duty = _duty(_cooler(tmp_path / "x.dwxml", "HeatRemoved"), PR)
+    assert _choice(_cooler(tmp_path / "a.dwxml", "HeatRemoved", duty)) == (OTHER, [])
+    assert _choice(_cooler(tmp_path / "b.dwxml", "HeatRemoved", duty, spec=PH))[0] == PR
 
 
 @pytest.mark.solve
