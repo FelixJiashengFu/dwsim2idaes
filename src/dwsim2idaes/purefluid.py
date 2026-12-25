@@ -564,6 +564,7 @@ class PurePlan:
         self.units: List[str] = []                           # DWSIM tags
         self.links: List[str] = []                           # arcs that hand over a phase split
         self.qualities: Dict[str, float] = {}                # state path -> vapour fraction to fix
+        self.thermo: Dict[str, dict] = {}                    # package key or "default" -> thermo spec
         from .steam import SteamPlan
         self.steam = SteamPlan()                             # units on DWSIM's steam tables
 
@@ -635,6 +636,25 @@ def package_for(ctx, streams, pkg_key: str, package_kind: str, saturated: bool) 
     attr = f"m.fs.props_{pkg_key}_pure_{key}" if pkg_key else f"m.fs.props_pure_{key}"
     ctx.pure.packages[attr] = (pkg_key, key)
     return attr
+
+
+def isentropic_point_is_wet(ctx, u) -> bool:
+    """True for a machine with dry pure streams whose isentropic outlet state is two-phase.
+
+    DWSIM flashes that state at the inlet entropy; a vapour-only package would take
+    the enthalpy of a subcooled vapour instead.
+    """
+    if u.kind not in ("Compressor", "Expander"):
+        return False
+    streams = [ctx.in_stream(u), ctx.out_stream(u)]
+    name = single_compound(ctx, streams)
+    package_id = u.package_id or next((s.package_id for s in streams if s and s.package_id in ctx.pkg_key_of), "")
+    spec = ctx.pure.thermo.get(ctx.pkg_key_for(package_id) or "default")
+    if name is None or [ctx.label(s) for s in streams] != ["V", "V"] or spec is None or spec["model"] == "IAPWS95":
+        return False
+    fluid = PureFluid(spec, ctx.key_of[name])
+    a, b = streams
+    return fluid.state(b.pressure, fluid.entropy(a.temperature, a.pressure, "Vap"), "entropy")[0] == TWO_PHASE
 
 
 _BUILD = re.compile(r"m\.fs\.(\w+) = (\w+)\(")

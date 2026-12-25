@@ -363,6 +363,27 @@ def test_a_state_that_leaves_its_regime_is_reported(tmp_path, caplog):
     assert "this solution is not valid" in caplog.text
 
 
+@pytest.mark.parametrize("package", ["Raoult", "PengRobinson"])
+def test_dry_turbine_with_a_wet_isentropic_point(tmp_path, package):
+    """Both streams are vapour, but the isentropic outlet is not: a vapour-only package takes the
+    enthalpy of a subcooled vapour there and misses 8 to 9 % of the power."""
+    P1, P2, T1, eff = 2e6, 1e4, 650.0, 0.5
+    path = one_unit(tmp_path / "e.dwxmz", "Expander", [("A", T1, P1, 5.0, {"Water": 1.0}, 1.0)],
+                    [("B", 400.0, P2, 5.0, {"Water": 1.0}, 1.0)], package=package, compounds=("Water",),
+                    CalcMode="OutletPressure", POut=P2, AdiabaticEfficiency=100 * eff, ProcessPath="Adiabatic")
+    c = convert_file(path)
+    assert "'u_UNIT.properties_isentropic': ('two-phase'" in c.code
+    p = fluid(path, "Water")
+    v = validate(c, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0 and not v.init_failed
+    phase, T, vf = p.state(P2, p.entropy(T1, P1, "Vap"), "entropy")
+    assert phase == pf.TWO_PHASE and 0.85 < vf < 0.87
+    h_iso = vf * p.enthalpy(T, P2, "Vap") + (1 - vf) * p.enthalpy(T, P2, "Liq")
+    work = 5.0 * eff * (h_iso - p.enthalpy(T1, P1, "Vap"))
+    assert pyo.value(v.model.fs.u_UNIT.work_mechanical[0]) == pytest.approx(work, rel=1e-4)
+    assert pf.check_regimes(v.model) == []
+
+
 # ---------------------------------------------------------------------------
 # SteamTables
 # ---------------------------------------------------------------------------
@@ -514,7 +535,7 @@ for _name in ("test_refrigeration_loop_solves", "test_flash_and_feed_of_a_boilin
               "test_expander_into_the_two_phase_region", "test_wet_pure_stream_enters_a_mixture",
               "test_a_state_that_leaves_its_regime_is_reported", "test_closed_loop_without_a_pressure_level",
               "test_loop_closed_through_a_heat_exchanger",
-              "test_rankine_cycle_agrees_with_the_steam_tables",
+              "test_dry_turbine_with_a_wet_isentropic_point", "test_rankine_cycle_agrees_with_the_steam_tables",
               "test_wet_steam_through_splitter_valve_and_mixer", "test_steam_on_one_side_of_an_exchanger",
               "test_water_passes_to_another_property_package"):
     for _mark in solve:

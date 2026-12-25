@@ -176,6 +176,7 @@ class _Ctx:
 
     def unit_props(self, u: Unit, force_vle: bool = False) -> str:
         ss = [self.fs.streams[i] for i in list(u.inlets.values()) + list(u.outlets.values())]
+        force_vle = force_vle or purefluid.isentropic_point_is_wet(self, u)
         return self.props(ss, force_vle, package_id=u.package_id)
 
     def note(self, msg: str):
@@ -1213,6 +1214,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         ctx.note(n)
 
     # ---- units ------------------------------------------------------------
+    ctx.pure.thermo = thermo_packages
     plans: Dict[str, UnitPlan] = {}
     for uid, u in list(converted.items()):
         try:
