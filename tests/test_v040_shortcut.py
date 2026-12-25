@@ -1,8 +1,8 @@
 """ShortcutColumn: Fenske, Underwood, Gilliland and the two duties.
 
-The numbers of the synthetic flowsheet are the converged values of the converted model
-(as in ``fixture.py``); what they are tested against are closed-form results, IDAES' own
-bubble and dew points, and the balances. Comparisons with real DWSIM results need the
+The saved products of the synthetic flowsheet are rough guesses, not a solution: the solved
+unit is tested against closed-form results, IDAES' own bubble and dew points, and the
+balances. Comparisons with real DWSIM results need the
 DWSIM sample files and live in the validation reports.
 """
 import math
