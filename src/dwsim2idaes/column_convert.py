@@ -31,7 +31,11 @@ _DUTY = {"": 1e3, "kW": 1e3, "W": 1.0, "MW": 1e6, "kJ/h": 1 / 3.6, "kcal/h": 418
 K_CLOSE = 1e-3            # as good as the digits of a stored profile: nothing to calibrate
 MAX_X_ERROR = 0.01        # median error in mole fraction beyond which the model does not describe the stored column
 K_TRACE = 0.1             # a trace compound off by more than this is calibrated as well
-MAX_IMBALANCE = 0.01      # of the balances of a stage in the stored profile
+MAX_OFFSET = 3.0          # ln K, reached by dissolved gases only
+HEAT_CLOSE = 1e-3         # part of the internal heat flow that a stage balance may miss without an offset
+MAX_HEAT_OFFSET = 0.05    # above it the missing heat is an error of the stored result and is not reproduced
+MAX_HEAT_GAP = 0.25       # and above this the stored profile is no solution at all
+MAX_IMBALANCE = 0.01      # part of the feed that a stage of the stored profile may lose or gain
 NEGLIGIBLE = 1e-8         # mole fraction below which a compound is left out of the stages
 _SIGNIFICANT = 1e-3       # mole fraction from which a component counts in that measure
 PHASE_TOL = 1e-4          # as in codegen: a feed with less of the other phase is single-phase
@@ -519,41 +523,92 @@ def _k_deviation(ln_k, c: _Column) -> Tuple[float, float, float]:
     return (float(np.median(worst)), float(np.max(worst)), float(np.median(moved))) if worst else (0.0, 0.0, 0.0)
 
 
-def _closure(c: _Column, h_v=None, h_l=None) -> Tuple[float, float]:
-    """How well the stored profile solves the balances: (component flows, enthalpies), worst stage.
+def _feed_states(c: _Column) -> List[Tuple[float, float, np.ndarray, np.ndarray]]:
+    """T, P, x, y of every feed on arrival and after the flash to its stage, two entries per feed."""
+    out = []
+    for f in c.feeds:
+        s, start = f["stream"], f.get("start") or {}
+        z = np.array([s.z.get(n, 0.0) for n in c.names])
+        z = z / z.sum()
+        x = y = z
+        T = s.temperature
+        if "inlet" in start:                   # ChemSep's own flash of the stream, at another T if vf was given
+            T, x, y = start["inlet"]["temperature"], np.array(start["inlet"]["x"]), np.array(start["inlet"]["y"])
+        elif f["inlet"] == "port" and PHASE_TOL < s.vapor_fraction < 1.0 - PHASE_TOL:
+            x, y = (np.array([p.x.get(n, 0.0) for n in c.names]) for p in (s.liquid, s.vapor))
+        out.append((T, s.pressure, x, y))
+        at = start.get("at_stage")
+        out.append((at["temperature"], at["pressure"], np.array(at["x"]), np.array(at["y"])) if at else out[-1])
+    return out
 
-    Component flows relative to the feed; enthalpies relative to the heat of vaporisation of the
-    largest vapour flow, and only if ``h_v`` and ``h_l`` are given. Stages next to a feed are left out,
-    because the profile does not tell where the phases of a feed went.
+
+def _feed_flows(c: _Column, h_v, h_l) -> Tuple[np.ndarray, np.ndarray]:
+    """Component flows and enthalpies the feeds bring to stages 1...N (rows 0 and N+1: past the column).
+
+    The counterpart of ``MeshColumn._build_feeds`` at the stored states; ``h_v`` and ``h_l`` belong
+    to :func:`_feed_states`.
     """
     N = c.n
-    fed = {f["stage"] + d for f in c.feeds for d in (-1, 0, 1)}
+    flows, heat = np.zeros((N + 2, len(c.names))), np.zeros(N + 2)
+    for k, ((_, _, x0, y0), (_, _, x1, y1)) in enumerate(zip(*[iter(_feed_states(c))] * 2)):
+        f, s = c.feeds[k], c.feeds[k]["stream"]
+        n = _component_flows(s, c.names)
+        total, stage = float(n.sum()), f["stage"]
+        vf = {"Liq": 0.0, "Vap": 1.0}.get(f["inlet"], min(max(s.vapor_fraction, 0.0), 1.0))
+        if f["inlet"] == "two_phase" and not PHASE_TOL < vf < 1.0 - PHASE_TOL:
+            vf = f["start"]["inlet"]["vapor_fraction"]     # DWSIM sees one phase, so the model flashes at T
+        h_in = (vf * h_v[2 * k] if vf > 0 else 0.0) + ((1.0 - vf) * h_l[2 * k] if vf < 1 else 0.0)
+        above = stage - 1 if f["split"] == "above" else stage
+        below = stage + 1 if f["split"] == "below" else stage
+        above = max(above, 1) if c.condenser != "none" else above
+        below = min(below, N) if c.reboiler != "none" else below
+        at = f.get("at_stage", "Liq") if f["inlet"] != "port" else "Liq"
+        if at != "two_phase":
+            j = above if at == "Vap" else below
+            flows[j] += n
+            heat[j] += total * h_in
+            continue
+        hv, hl, vf = h_v[2 * k + 1], h_l[2 * k + 1], f["vapor_fraction"]
+        flows[above] += total * vf * y1
+        flows[below] += total * (1.0 - vf) * x1
+        if c.energy == "enthalpy":
+            vf = min(max((h_in - hl) / (hv - hl), 0.0), 1.0)      # what the adiabatic flash of the model gives
+            heat[above] += total * vf * hv
+            heat[below] += total * (1.0 - vf) * hl
+    return flows, heat
+
+
+def _closure(c: _Column, h_v, h_l) -> Tuple[float, List[float]]:
+    """What the balances of the stored profile leave over: component flows, heat flow per stage.
+
+    Component flows on the worst stage, relative to the feed; the heat in W that every stage lacks,
+    which on the end stages is the duty. ``h_v`` and ``h_l`` are the molar enthalpies on the stages and
+    in the feed states.
+    """
+    N = c.n
+    flows, heat_in = _feed_flows(c, h_v[N:], h_l[N:])
     U, W = np.zeros(N), np.zeros(N)
     for d in c.draws.values():
         (W if d["phase"] == "Vap" else U)[d["stage"] - 1] += d["flow"]
     U[0] += c.distillate
     V, L = np.array(c.vapor), np.array(c.liquid)
-    x_out = c.x.copy()
-    if c.reboiler == "total_vapor":
-        x_out[-1] = c.y[-1]
-    feed = max(sum(f["stream"].flow_mol for f in c.feeds), 1e-30)
-    mass = heat = 0.0
+    vapor_bottoms = c.reboiler == "total_vapor"
+    x_out, h_out = c.x.copy(), np.array(h_l[:N])
+    if vapor_bottoms:
+        x_out[-1], h_out[-1] = c.y[-1], h_v[N - 1]
+    feed = max(float(flows.sum()), 1e-30)
+    mass, heat = 0.0, [0.0] * N
     for j in range(N):
-        if j + 1 in fed:
-            continue
-        net = -(V[j] + W[j]) * c.y[j] - (L[j] + U[j]) * x_out[j]
-        q = 0.0
-        if h_v is not None:
-            q = -(V[j] + W[j]) * h_v[j] - (L[j] + U[j]) * h_l[j]
+        net = flows[j + 1] - (V[j] + W[j]) * c.y[j] - (L[j] + U[j]) * x_out[j]
+        q = heat_in[j + 1] - (V[j] + W[j]) * h_v[j] - (L[j] + U[j]) * h_out[j]
         if j + 1 < N:
             net = net + V[j + 1] * c.y[j + 1]
-            q += V[j + 1] * h_v[j + 1] if h_v is not None else 0.0
+            q += V[j + 1] * h_v[j + 1]
         if j > 0:
             net = net + L[j - 1] * x_out[j - 1]
-            q += L[j - 1] * h_l[j - 1] if h_v is not None else 0.0
+            q += L[j - 1] * h_out[j - 1]
         mass = max(mass, float(np.abs(net).max()) / feed)
-        if h_v is not None and not (j == 0 and c.condenser != "none" or j == N - 1 and c.reboiler != "none"):
-            heat = max(heat, abs(q) / (max(V.max(), 1e-30) * 3.0e4))
+        heat[j] = -float(q)
     return mass, heat
 
 
@@ -585,6 +640,22 @@ def _calibrate(ln_k, c: _Column) -> Tuple[Dict[str, List[float]], float]:
             b, a = (float(q) for q in np.polyfit(v, d, 1, w=w))
         out[name] = [a, b]
     return out, Tm
+
+
+def _offsets(ln_k, c: _Column) -> np.ndarray:
+    """``ln K_stored - ln K_model`` on every stage, zero for compounds that are not there."""
+    out = np.zeros_like(ln_k)
+    for j in range(c.n):
+        # with an efficiency of 1, y/x carries more digits than the printed K-values
+        exact = abs(c.efficiency - 1.0) < 1e-9 and not (
+            j == 0 and c.condenser == "total" or j == c.n - 1 and c.reboiler == "total_liquid")
+        for i in range(len(c.names)):
+            x, y, k = c.x[j, i], c.y[j, i], c.k[j, i]
+            if min(x, y) > 1e-6 and exact:
+                k = y / x
+            if max(x, y) > 1e-9 and k > 0:
+                out[j, i] = math.log(k) - ln_k[j, i]
+    return np.clip(out, -MAX_OFFSET, MAX_OFFSET)
 
 
 def _corrected(ln_k, c: _Column, table, Tm):
@@ -663,9 +734,7 @@ def _check_specs(c: _Column, fs: Flowsheet, duties: Dict[str, float]) -> None:
             continue
         if s["type"] == "duty":
             # the file repeats the specified duty as the result, even if the profile belongs to another one
-            end = 1 if s["section"] == "condenser" else c.n
-            fed = any(f["stage"] == end for f in c.feeds)            # _duties() leaves feeds out
-            stored = float("nan") if fed else duties.get(s["section"], float("nan"))
+            stored = duties.get(s["section"], float("nan"))
         if math.isfinite(stored) and abs(stored - s["value"]) > 0.02 * max(abs(s["value"]), abs(stored)):
             c.notes.append(f"the stored profile has a {what} of {stored:.5g}, not the specified {s['value']:.5g}; "
                            "the specification is used")
@@ -769,7 +838,10 @@ def _plan(ctx, u: Unit, UnitPlan):
     if c.k is None:
         with np.errstate(divide="ignore", invalid="ignore"):
             c.k = np.where(c.x > 0, c.y / np.where(c.x > 0, c.x, 1.0), 0.0)
-    ref = evaluate_profile(cfg_liq, cfg_vap, keys, c.temperature, c.pressure, c.x, c.y)
+    T_f, P_f, x_f, y_f = zip(*_feed_states(c))
+    ref = evaluate_profile(cfg_liq, cfg_vap, keys, [*c.temperature, *T_f], [*c.pressure, *P_f],
+                           np.vstack([c.x, x_f]), np.vstack([c.y, y_f]))
+    ref["ln_k"] = ref["ln_k"][:c.n]
     if not np.isfinite(ref["ln_k"]).all():
         raise ColumnError("the property model has no K-values at the stored stage states")
     raw = _k_deviation(ref["ln_k"], c)
@@ -803,14 +875,38 @@ def _plan(ctx, u: Unit, UnitPlan):
     if (correction is None or traces) and raw[0] > K_CLOSE:
         c.notes.append(f"the {model} model differs from the stored stage K-values by a median |d ln K| of {raw[0]:.2g}")
 
-    enthalpy = c.energy == "enthalpy"
-    mass, heat = _closure(c, *((ref["h_vapor"], ref["h_liquid"]) if enthalpy else ()))
+    mass, heat_offset = _closure(c, ref["h_vapor"], ref["h_liquid"])
     if mass > MAX_IMBALANCE:
         raise ColumnError(f"its stored stage profile is not a steady state: a stage loses or gains {mass:.2g} of the feed")
-    if heat > MAX_IMBALANCE:
-        c.notes.append(f"the stored profile misses the enthalpy balances of the {model} model by up to {heat:.1%} of the "
-                       "internal heat flow, so internal flows and duties will deviate")
-    start = _duties(c, ref) if enthalpy else {}
+    # What calibration leaves over is small, but recycles through azeotropic columns multiply it. Kept
+    # as a constant per stage, the stored profile is the base case and the model answers to changes.
+    k_offset = None
+    if raw[0] > K_CLOSE or raw[1] > 10 * K_CLOSE:
+        used = ref["ln_k"] if correction is None else _corrected(ref["ln_k"], c, correction, Tm)
+        k_offset = _offsets(used, c)
+    start: Dict[str, float] = {}
+    for section, j in (("condenser", 0), ("reboiler", -1)):
+        if getattr(c, section) != "none":
+            start[section], heat_offset[j] = heat_offset[j], 0.0
+    if c.energy != "enthalpy" or not all(map(math.isfinite, [*heat_offset, *start.values()])):
+        start, heat_offset = {}, [0.0] * c.n
+    heat = max(map(abs, heat_offset)) / (max(max(c.vapor), 1e-30) * 3.0e4)
+    if heat > MAX_HEAT_GAP:
+        raise ColumnError(f"its stored stage profile misses the enthalpy balance of a stage by {heat:.0%} of the internal "
+                          "heat flow")
+    if heat > MAX_HEAT_OFFSET:
+        worst = 1 + max(range(c.n), key=lambda j: abs(heat_offset[j]))
+        c.notes.append(f"the stored profile misses the enthalpy balance of stage {worst} by {heat:.1%} of the internal heat "
+                       "flow (often a feed that ChemSep or DWSIM flashed differently); this is not reproduced, so internal "
+                       "flows and duties will deviate")
+    if heat <= HEAT_CLOSE or heat > MAX_HEAT_OFFSET:
+        heat_offset = None
+    if k_offset is not None or heat_offset is not None:
+        parts = [f"ln K (median of the worst compound {fit[0]:.2g})"] if k_offset is not None else []
+        parts += [f"heat (up to {heat:.2%} of the internal heat flow)"] if heat_offset is not None else []
+        c.notes.append(f"anchored to the stored stage profile: what the {model} model still misses in {' and '.join(parts)} "
+                       "is kept as a constant offset per stage, so the base case is no test of the model; "
+                       f"m.fs.{u.key}.anchor.set_value(0) removes the offsets")
     _check_specs(c, fs, start)
 
     # --- plan -----------------------------------------------------------------------------------
@@ -857,6 +953,10 @@ def _plan(ctx, u: Unit, UnitPlan):
     if correction is not None:
         column["k_correction"] = {ctx.key_of[n]: [_digits(a), _digits(b)] for n, (a, b) in correction.items()}
         column["k_correction_temperature"] = _digits(Tm)
+    if k_offset is not None:
+        column["k_offset"] = [[_digits(v, 7) for v in row] for row in k_offset]
+    if heat_offset is not None:
+        column["heat_offset"] = [_digits(v, 7) for v in heat_offset]
     column["profile"] = {
         "temperature": [_digits(v) for v in c.temperature], "vapor": [_digits(v) for v in c.vapor],
         "liquid": [_digits(v) for v in c.liquid], "distillate": _digits(c.distillate),
@@ -913,18 +1013,3 @@ def _plan(ctx, u: Unit, UnitPlan):
         ctx.note(f"column '{u.tag}': DWSIM flashes its products again with the flowsheet's property package; they leave "
                  "as saturated liquid or vapour at the temperature of that package, not at the stage temperature")
     return p
-
-
-def _duties(c: _Column, ref: dict) -> Dict[str, float]:
-    """Heat added in condenser and reboiler (W) from the enthalpy balance of the stored end stages.
-
-    Feeds are ignored; this is a starting value and decides the sign of the stored duties.
-    """
-    hv, hl, N = ref["h_vapor"], ref["h_liquid"], c.n
-    out = {}
-    if c.condenser != "none" and N > 1:
-        out["condenser"] = float(c.vapor[0] * hv[0] + (c.liquid[0] + c.distillate) * hl[0] - c.vapor[1] * hv[1])
-    if c.reboiler != "none" and N > 1:
-        h_out = hv[-1] if c.reboiler == "total_vapor" else hl[-1]
-        out["reboiler"] = float(c.vapor[-1] * hv[-1] + c.liquid[-1] * h_out - c.liquid[-2] * hl[-2])
-    return {k: v for k, v in out.items() if math.isfinite(v)}

@@ -11,11 +11,13 @@ and the condenser as stage 1::
 
     component balance   V[j+1] y[j+1,i] + L[j-1] x[j-1,i] + F[j,i] = (V[j]+W[j]) y[j,i] + (L[j]+U[j]) x[j,i]
     total balance       V[j+1] + L[j-1] + F[j] = V[j] + W[j] + L[j] + U[j]
-    equilibrium         f_vap(T, P, y)[i] = f_liq(T, P, x)[i] * exp(a[i] + b[i] (1/T - 1/Tm))
+    equilibrium         f_vap(T, P, y)[i] = f_liq(T, P, x)[i] * exp(a[i] + b[i] (1/T - 1/Tm) + d[j,i])
     summation           sum(y[j]) = sum(x[j])
     enthalpy balance    with the condenser duty on stage 1 and the reboiler duty on stage N
 
-``a`` and ``b`` are an optional K-value correction per component (zero by default). A cubic
+``a`` and ``b`` are an optional K-value correction per component (zero by default). ``d`` and a
+heat flow per stage are optional constant offsets that make a known profile the exact solution of the
+base case; ``unit.anchor`` scales them, and with ``unit.anchor.set_value(0)`` they are gone. A cubic
 equation of state needs no complementarity conditions here, because on a stage both phases are
 known to be present. The column is solved from its specifications: each specification is a
 variable that is fixed (``reflux_ratio``, ``bottoms_flow``, ...), so it can be swept, optimised
@@ -323,6 +325,9 @@ class MeshColumnData(UnitModelBlockData):
         Murphree vapour efficiency of the stages other than condenser and reboiler
     ``k_correction``, ``k_correction_temperature``
         ``{component: [a, b]}`` and ``Tm`` of the equilibrium equation
+    ``k_offset``, ``heat_offset``
+        ``ln K`` per stage and component and W per stage (scaled with the feed): what is left between
+        the model and the profile, see ``anchor``
     ``profile``
         ``temperature``, ``vapor``, ``liquid`` per stage and ``x``, ``y`` per stage and component:
         the starting point, and the reference of :func:`profile_deviations`
@@ -394,6 +399,15 @@ class MeshColumnData(UnitModelBlockData):
             i: given.get(i, (0.0, 0.0))[1] for i in comps})
         self._corrected = bool(given)
         self._Tm = float(col.get("k_correction_temperature") or 1.0)
+        # Constant differences between the model and the profile it was taken from.
+        k_offset, heat_offset = col.get("k_offset"), col.get("heat_offset")
+        self.anchor = pyo.Param(mutable=True, initialize=1.0 if k_offset or heat_offset else 0.0,
+                                doc="1: the offsets apply, 0: the property model alone")
+        self.k_offset = pyo.Param(self.stages, self.column_components, mutable=True, default=0.0, initialize={
+            (j, i): v for j, row in enumerate(k_offset or [], 1) for i, v in zip(comps, row)})
+        self.heat_offset = pyo.Param(self.stages, mutable=True, default=0.0, units=pyunits.W, initialize=dict(
+            enumerate(heat_offset or [], 1)))
+        self._offsets = (bool(k_offset), bool(heat_offset))
         # Used by initialize() only: shifts of ln K and of the enthalpy balance that make the starting
         # profile an exact solution, times a factor that is taken back to zero.
         self.homotopy = pyo.Param(mutable=True, initialize=0.0)
@@ -486,6 +500,8 @@ class MeshColumnData(UnitModelBlockData):
                 return sum(b._fugacity(liq[j], i, j) / vap[j].pressure for i in comps) == 1.0
             return sum(vap[j].mole_frac_comp[i] for i in comps) == sum(liq[j].mole_frac_comp[i] for i in comps)
 
+        feed_ratio = sum(self._feed_total.values()) / F0
+
         def enthalpy_residual(j):
             hv = {k: vap[k].enth_mol_phase["Vap"] for k in (j, j + 1) if k <= N}
             hl = {k: liq[k].enth_mol_phase["Liq"] for k in (j - 1, j) if k >= 1}
@@ -500,6 +516,8 @@ class MeshColumnData(UnitModelBlockData):
                 r = r + self.condenser_duty[t]
             if j == N and reb != "none":
                 r = r + self.reboiler_duty[t]
+            if self._offsets[1]:
+                r = r + self.anchor * self.heat_offset[j] * feed_ratio
             return r / (F0 * H_SCALE)
 
         @self.Constraint(self.stages)
@@ -529,6 +547,8 @@ class MeshColumnData(UnitModelBlockData):
             shift = self.k_correction_a[i] + self.k_correction_b[i] * (pyunits.K / sb.temperature - 1.0 / self._Tm)
         if stage is not None:
             shift = shift + self.homotopy * self.k_shift[stage, i]
+            if self._offsets[0]:
+                shift = shift + self.anchor * self.k_offset[stage, i]
         return f * exp(shift)
 
     def _build_feeds(self, col, t, comps, N, cond, reb, f_comp, f_enth, f_vap):
@@ -862,7 +882,7 @@ class MeshColumnData(UnitModelBlockData):
                 x, y = pyo.value(self.liquid[j].mole_frac_comp[i]), pyo.value(self.vapor[j].mole_frac_comp[i])
                 if min(x, y) > 10.0 * FLOOR and not self.has_efficiency:
                     # f_liq/x and f_vap/y at the stored state; their ratio should be y/x
-                    ratio = value(self._fugacity(self.liquid[j], i)) / x / (
+                    ratio = value(self._fugacity(self.liquid[j], i, j)) / x / (
                         value(self.vapor[j].fug_phase_comp["Vap", i]) / y)
                     if ratio > 0:
                         shift = math.log(y / x) - math.log(ratio)
@@ -1141,7 +1161,8 @@ def profile_deviations(m, columns: Dict[str, dict]) -> List[dict]:
     rows = []
     for unit, col in _columns(m, columns):
         row = {"unit": col["tag"], "stages": len(col["pressure"]), "held": bool(unit.held),
-               "k_calibrated": bool(col.get("k_correction"))}
+               "k_calibrated": bool(col.get("k_correction")),
+               "anchored": bool(pyo.value(unit.anchor)) and any(unit._offsets)}
         if not unit.held:
             row.update(unit.profile_deviation())
         rows.append(row)
@@ -1170,7 +1191,8 @@ def format_profile_deviations(rows: List[dict]) -> str:
             continue
         lines.append(f"{head}{r['max_abs_dT_K']:>9.3g} K{r['stage_dT']:>5}{r['max_abs_dx']:>11.2g}{r['stage_dx']:>5}"
                      f"{r['max_rel_dV']:>10.2%}{r['max_rel_dL']:>10.2%}"
-                     + ("  (K-values calibrated)" if r["k_calibrated"] else ""))
+                     + ("  (K-values calibrated)" if r["k_calibrated"] else "")
+                     + ("  (anchored to this profile)" if r["anchored"] else ""))
     return "\n".join(lines)
 
 
