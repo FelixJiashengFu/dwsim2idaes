@@ -561,6 +561,28 @@ def test_steam_tables_need_water(tmp_path):
         convert_file(path)
 
 
+def test_unit_without_a_property_package_next_to_steam(tmp_path):
+    """A unit whose package id is missing in the file gets the one the first unit uses, here SteamTables."""
+    s = fixture.stream
+    streams = [
+        s("MAT-a", "A", 300.0, 1e6, 1.0, WATER, 0.0, pkg="PP-steam"),
+        s("MAT-b", "B", 350.0, 1e6, 1.0, WATER, 0.0, pkg="PP-steam"),
+        s("MAT-c", "C", 238.0, P_LOW, 1.0, PROPANE, 0.0, pkg="gone"),
+        s("MAT-d", "D", 242.777, P_LOW, 1.0, PROPANE, 0.4, pkg="gone"),
+    ]
+    units = [
+        fixture.unit("HT-1", "HEAT", "Heater", ["MAT-a"], ["MAT-b"], pkg="PP-steam", CalcMode="OutletTemperature",
+                     OutletTemperature=350.0, DeltaP=0.0, Eficiencia=100),
+        fixture.unit("HT-2", "BOIL", "Heater", ["MAT-c"], ["MAT-d"], pkg="gone", CalcMode="HeatAdded", DeltaQ=8.0,
+                     DeltaP=0.0, Eficiencia=100),
+    ]
+    path = fixture.write(tmp_path / "n.dwxmz", streams, units, compounds=("Propane", "Water"),
+                         extra_packages=[dict(id="PP-steam", kind="SteamTables")])
+    with pytest.raises(ConversionError, match="'SteamTables' describes pure water, but the streams 'C', 'D'"):
+        convert_file(path)
+    assert convert_file(path, cut_unsupported=True).cut_units == ["BOIL"]
+
+
 def test_rankine_cycle_agrees_with_the_steam_tables(tmp_path):
     v = validate(convert_file(rankine_cycle(tmp_path / "r.dwxmz")), keep_model=True)
     assert v.optimal and v.degrees_of_freedom == 0 and not v.init_failed

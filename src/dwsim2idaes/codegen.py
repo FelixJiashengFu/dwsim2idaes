@@ -156,8 +156,7 @@ class _Ctx:
                     package_id = s.package_id
                     break
         pkg_key = self.pkg_key_for(package_id)
-        pkg = self.fs.packages.get(package_id) or next(iter(self.fs.packages.values()), None)
-        pure = purefluid.package_for(self, ss, pkg_key, pkg.kind if pkg else "", saturated=force_vle)
+        pure = purefluid.package_for(self, ss, pkg_key, saturated=force_vle)
         if pure:
             return pure
         labels = {self.label(s) for s in ss} - {""}
@@ -1257,7 +1256,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 stream_ports.setdefault(sid, []).append(dst)
                 if s.spec_type != "Temperature_and_Pressure" and s.source is None:
                     ctx.note(f"feed '{s.tag}' is specified by {s.spec_type} in DWSIM; the converted "
-                             "model fixes its temperature and pressure at the DWSIM values")
+                             "model fixes its pressure and temperature (if two-phase: vapour fraction) at the DWSIM values")
             else:
                 su, sidx = src
                 sp = plans[su.id].out_ports.get(sidx)

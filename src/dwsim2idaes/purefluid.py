@@ -41,7 +41,7 @@ from scipy.optimize import brentq
 from idaes.core.base.property_base import StateBlock
 
 from . import correlations as corr
-from .thermo import CUBIC_MODELS, SUPPORTED_PACKAGES, build_property_config
+from .thermo import CUBIC_MODELS, build_property_config
 
 _log = logging.getLogger("dwsim2idaes")
 
@@ -64,7 +64,7 @@ REGIME_VF_TOL = 1e-6
 REGIME_T_TOL = 0.05
 # Mole fraction of other compounds that may arrive at a unit whose package has only one.
 # Each of them is at least MIN_MOLE_FRAC = 1e-8 in the other units of the model.
-PURITY_TOL = 1e-5
+PURITY_TOL = 1e-4
 
 
 class PureState(NamedTuple):
@@ -644,7 +644,7 @@ def _trace(s, name: str) -> float:
     return sum(x for n, x in s.z.items() if n != name)
 
 
-def changes_phase(ctx, streams, package_kind: str = "") -> bool:
+def changes_phase(ctx, streams, model: str = "") -> bool:
     """True if a pure fluid boils, condenses or arrives as a two-phase stream."""
     name = single_compound(ctx, streams)
     if name is None:
@@ -658,20 +658,21 @@ def changes_phase(ctx, streams, package_kind: str = "") -> bool:
     # above the critical pressure a cubic equation of state has one fluid root and the
     # labels mean nothing; the other models give a "liquid" its heat of vaporisation
     dense = all(s.pressure > ctx.fs.compounds[name].pc for s in ss)
-    return not (dense and SUPPORTED_PACKAGES.get(package_kind) in CUBIC_MODELS)
+    return not (dense and model in CUBIC_MODELS)
 
 
-def package_for(ctx, streams, pkg_key: str, package_kind: str, saturated: bool) -> Optional[str]:
+def package_for(ctx, streams, pkg_key: str, saturated: bool) -> Optional[str]:
     """Attribute of the pure-fluid package for these streams, or None if they need none.
 
     ``saturated``: the unit specifies or computes a phase split, so even streams that
     DWSIM found in a single phase need a state with a defined split.
     """
-    if package_kind == "SteamTables":
-        from . import steam
+    from . import steam
+    model = ctx.pure.thermo.get(pkg_key or "default", {}).get("model", "")
+    if model == steam.MODEL:
         return steam.package_for(ctx, streams)
     name = single_compound(ctx, streams)
-    if name is None or not (saturated or changes_phase(ctx, streams, package_kind)):
+    if name is None or not (saturated or changes_phase(ctx, streams, model)):
         return None
     key = ctx.key_of[name]
     attr = f"m.fs.props_{pkg_key}_pure_{key}" if pkg_key else f"m.fs.props_pure_{key}"
@@ -687,14 +688,15 @@ def isentropic_point_is_wet(ctx, u) -> bool:
     """
     if u.kind not in ("Compressor", "Expander"):
         return False
-    streams = [ctx.in_stream(u), ctx.out_stream(u)]
-    name = single_compound(ctx, streams)
-    package_id = u.package_id or next((s.package_id for s in streams if s and s.package_id in ctx.pkg_key_of), "")
+    a, b = ctx.in_stream(u), ctx.out_stream(u)
+    name = single_compound(ctx, [a, b])
+    if name is None or not ctx.label(a) == ctx.label(b) == "V":
+        return False
+    package_id = u.package_id or next((s.package_id for s in (a, b) if s.package_id in ctx.pkg_key_of), "")
     spec = ctx.pure.thermo.get(ctx.pkg_key_for(package_id) or "default")
-    if name is None or [ctx.label(s) for s in streams] != ["V", "V"] or spec is None or spec["model"] == "IAPWS95":
+    if spec is None or spec["model"] == "IAPWS95":      # enthalpy is a state variable there
         return False
     fluid = PureFluid(spec, ctx.key_of[name])
-    a, b = streams
     return fluid.state(b.pressure, fluid.entropy(a.temperature, a.pressure, "Vap"), "entropy")[0] == TWO_PHASE
 
 
@@ -781,7 +783,7 @@ def adapt_unit(ctx, u, plan, thermo_packages: Dict[str, dict]) -> None:
                 own_ports[name].append(port)
     plan.specs = [_adapt_spec(ctx, u, line, plan.key, states) for line in plan.specs]
     ss = _flowing(ctx, [ctx.stream(i) for i in list(u.inlets.values()) + list(u.outlets.values())])
-    traces = [t for t in (_trace(s, max(s.z, key=s.z.get)) for s in ss) if 0.0 < t <= PURE_TRACE]
+    traces = [t for t in (_trace(s, max(s.z, key=s.z.get)) for s in ss) if 1e-12 < t <= PURE_TRACE]
     if traces:
         ctx.note(f"'{u.tag}': up to {max(traces):.1g} mol/mol of other compounds in its streams is below the smallest "
                  f"mole fraction of the converted model ({PURE_TRACE:g}); the fluid is treated as pure")
