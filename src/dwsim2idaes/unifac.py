@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from importlib import resources
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 
 from pyomo.environ import exp, log
 
@@ -64,21 +64,39 @@ def interaction_table(model: str) -> Dict[Tuple[int, int], Tuple[float, float, f
     return out
 
 
-# DWSIM's own UNIFAC table holds other values than the published one for a few
-# main-group pairs. These two were obtained by fitting them to flash results
-# that DWSIM stored (21 activity coefficients in the 9 two-phase streams of
-# Production_of_Ethanolamines.dwxmz): the fit gives 83.024 and -330.479 and
-# lowers the largest deviation in ln(gamma) from 0.13 to 3.4e-5.
+# DWSIM's own UNIFAC table holds other values than the published one for some
+# main-group pairs. For these two, flash results that DWSIM stored prove which
+# value it uses: a fit to the activity coefficients in the two-phase streams of
+# Production_of_Ethanolamines.dwxmz gives 83.02 and -330.48, the entries of
+# DWSIM's table, and lowers the largest deviation in ln(gamma) from 0.13 to 7e-5.
 _FITTED_TO_DWSIM = {"UNIFAC": {(5, 14): 83.02, (14, 7): -330.48}, "MODFAC": {}}
 
-# Pairs that also differ, but for which no stored result is available to fit.
-# They keep the published value and the conversion says so. Main groups 1-16
-# were compared for UNIFAC; for MODFAC, groups 1, 3 and 5-7 and the pairs in
-# which the 2006 and 2016 revisions disagree.
+
+def _pairs(lower_ids: Dict[int, Tuple[int, ...]]) -> FrozenSet[Tuple[int, int]]:
+    return frozenset((m, n) for n, ms in lower_ids.items() for m in ms)
+
+
+# All other pairs that differ, listed under the higher main-group id. No stored
+# result shows DWSIM's value at work, so they keep the published value and the
+# conversion says so. Both tables were compared completely (DWSIM of July 2026;
+# its interaction tables have not changed since 2016). Most UNIFAC entries come from
+# the groups 38 (ACF) and 42-47 (silanes, NMP, CFCs, amides, glycol ethers):
+# there DWSIM's table lists each pair twice with contradicting numbers, and the
+# second entry, which is the one it uses, is shifted by one row.
 _DIFFERS_IN_DWSIM = {
-    "UNIFAC": {(4, 42), (4, 43), (5, 43), (7, 17), (8, 17), (12, 41)},
-    "MODFAC": {(1, 61), (11, 56), (16, 42)},
+    "UNIFAC": _pairs({
+        17: (7, 8), 25: (24,), 37: (30,), 38: (1, 2, 3, 4, 5, 6, 13, 15, 16, 18, 24), 41: (12, 25),
+        42: (1, 3, 4, 5, 7, 9, 13, 14, 15, 20), 43: (1, 3, 4, 5, 14, 15, 20, 24, 42),
+        44: (1, 2, 3, 4, 5, 7, 8, 23, 25, 29, 31, 37, 38), 45: (1, 3, 5, 6, 26, 40), 46: (1, 2, 5, 7, 20),
+        47: (1, 2, 3, 4, 5, 7, 9, 11, 19, 22, 24, 25, 31, 41),
+    }),
+    "MODFAC": _pairs({
+        42: (16, 23), 43: (14,), 56: (2, 11, 13, 14, 15, 16, 19, 21, 22, 23, 33, 45, 53, 55), 61: (1,),
+    }),
 }
+
+# DWSIM's surface area Q of a subgroup where it is not the published one (CH2Cl2, published 1.988)
+_AREA_IN_DWSIM = {"UNIFAC": {47: 1.998}, "MODFAC": {}}
 
 
 def published_subgroup(model: str, stored: int) -> Optional[int]:
@@ -134,6 +152,8 @@ def unifac_spec(model: str, groups: Dict[str, Optional[Dict[int, int]]],
             continue
         counts: Dict[int, int] = {}
         for sid, n in stored.items():
+            if sid < 0:                                 # reader._groups marks unreadable entries like this
+                raise UnifacError(f"compound '{names[key]}' has an unreadable entry in its {model} group list")
             pid = published_subgroup(model, sid)
             if pid is None:
                 raise UnifacError(
@@ -183,6 +203,11 @@ def unifac_spec(model: str, groups: Dict[str, Optional[Dict[int, int]]],
         notes.append(
             f"{model}: DWSIM's interaction parameters for {', '.join(other)} differ from the published table; the "
             "published ones are used, so activity coefficients can deviate from DWSIM where these groups meet")
+    for g, area_dwsim in _AREA_IN_DWSIM[model].items():
+        if any(table[g].name in by_name for by_name in shown.values()):
+            notes.append(
+                f"{model}: DWSIM has the surface area {area_dwsim:g} for the subgroup {table[g].name}; the published "
+                f"value {table[g].Q:g} is used, which can change activity coefficients by about 1 %")
     spec = {"r_power": GROUP_MODELS[model], "groups": shown, "r": r, "q": q, "abc": abc}
     return spec, notes
 

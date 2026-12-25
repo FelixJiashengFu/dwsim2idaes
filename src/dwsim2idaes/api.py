@@ -12,13 +12,14 @@ from .reader import read_flowsheet
 
 
 def convert_file(path: str, cut_unsupported: bool = False, phases: str = "auto",
-                 translate_controllers: bool = False) -> Conversion:
+                 translate_controllers: bool = False, columns: bool = True) -> Conversion:
     """Read a ``.dwxmz``/``.dwxml`` file and convert it (see :func:`codegen.convert`)."""
     return convert(
         read_flowsheet(path),
         cut_unsupported=cut_unsupported,
         phases=phases,
         translate_controllers=translate_controllers,
+        columns=columns,
     )
 
 
@@ -46,6 +47,7 @@ class Validation:
     equilibrium: dict = field(default_factory=dict)
     # stored K-values against the converted property model, see runtime.reference_vle()
     reference_vle: List[dict] = field(default_factory=list)
+    columns: List[dict] = field(default_factory=list)       # stage profiles against the stored ones
 
     @property
     def false_equilibrium(self) -> List[dict]:
@@ -75,6 +77,9 @@ class Validation:
         reference = rt.format_reference_vle(self.reference_vle)
         if reference:
             lines += [""] + reference
+        if self.columns:
+            from .column import format_profile_deviations
+            lines += ["", format_profile_deviations(self.columns)]
         return "\n".join(lines)
 
     def to_html(self, conversion: Conversion, **limits) -> str:
@@ -88,6 +93,7 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
     """Build, initialise and solve the converted model; compare it with DWSIM."""
     from . import runtime as rt
     mod = load_module(conversion.code)
+    columns = getattr(mod, "COLUMNS", None)
     t0 = time.time()
 
     def attempt(feed_vf: bool):
@@ -99,7 +105,7 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         dof = rt.dof(m)
         failed = mod.initialize(m, outlvl=outlvl)
         try:
-            results = rt.solve(m, tee=tee)
+            results = mod.solve_with_columns(m, columns, tee=tee) if columns else rt.solve(m, tee=tee)
             status, optimal = str(results.solver.termination_condition), rt._ok(results)
             check = getattr(results, "dwsim2idaes_equilibrium", {})
         except Exception as err:            # e.g. IPOPT terminated by a signal
@@ -120,6 +126,8 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
     other = {s.tag for s in conversion.flowsheet.streams.values()
              if s.liquid2_fraction > 1e-6 or s.solid_fraction > 1e-6}
     reference = {tag: ref for tag, ref in mod.STREAMS.items() if tag.rstrip("'") not in other}
+    if columns and optimal:
+        rows = mod.mark_held_streams(rows, m, columns, mod.STREAMS)
     return Validation(
         status=status,
         optimal=optimal,
@@ -132,4 +140,5 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         model=m if keep_model else None,
         equilibrium=rt.name_streams(check, m, mod.STREAMS) if optimal and check else {},
         reference_vle=rt.reference_vle(m, reference) if optimal else [],
+        columns=mod.profile_deviations(m, columns) if columns and optimal else [],
     )

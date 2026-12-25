@@ -1,12 +1,13 @@
 """Turn a DWSIM :class:`~dwsim2idaes.ir.Flowsheet` into an IDAES model script."""
 from __future__ import annotations
 
+import functools
 import math
 import pprint
 import re
 from copy import copy
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from . import __version__
 from .density import liquid_molar_volume
@@ -15,6 +16,7 @@ from .reactors_eq import equilibrium_reactor
 from .shortcut import shortcut_column
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
 from .kinetics import REACTORS as KINETIC_REACTORS, blocker as kinetic_blocker, kinetic_reactor
+from . import purefluid
 
 # units that only pass a material stream through (tear/recycle blocks)
 PASSTHROUGH = {"Recycle"}
@@ -86,6 +88,9 @@ class Conversion:
     ignored_units: List[str]
     thermo_packages: Dict[str, dict] = field(default_factory=dict)
     reactions: Dict[str, dict] = field(default_factory=dict)
+    columns: Dict[str, dict] = field(default_factory=dict)      # unit key -> column data
+    # Recycle blocks that were not closed (see column_convert.unsteady_recycles): tag -> reason
+    open_recycles: Dict[str, str] = field(default_factory=dict)
     # converted units whose saved DWSIM streams do not close the mass balance:
     # unit tag -> (mass out - mass in) / max(mass in, mass out)
     reference_imbalance: Dict[str, float] = field(default_factory=dict)
@@ -126,7 +131,11 @@ class _Ctx:
         self.thermo_packages: Dict[str, dict] = {}      # set by convert() before the handlers run
         # set of (pkg_key, phase_mode) tuples needed in build_model()
         self.phase_sets: set = set()
+        self.pure = purefluid.PurePlan()
+        self.loop_pressure: Dict[str, float] = {}       # closed loops without a pressure level
         self.reactions: Dict[str, dict] = {}
+        self.thermo_packages: Dict[str, dict] = {}      # set by convert() before the handlers run
+        self.columns: Dict[str, dict] = {}              # unit key -> data of its MeshColumn
         flows = [s.flow_mol for s in fs.streams.values() if math.isfinite(s.flow_mol)]
         self.fmax = max(flows + [1e-30])
 
@@ -172,6 +181,10 @@ class _Ctx:
                     package_id = s.package_id
                     break
         pkg_key = self.pkg_key_for(package_id)
+        pkg = self.fs.packages.get(package_id) or next(iter(self.fs.packages.values()), None)
+        pure = purefluid.package_for(self, ss, pkg_key, pkg.kind if pkg else "", saturated=force_vle)
+        if pure:
+            return pure
         labels = {self.label(s) for s in ss} - {""}
         if force_vle or self.phase_mode == "vle" or "2" in labels or not labels:
             mode = "VLE"
@@ -291,13 +304,8 @@ def _heater(ctx: _Ctx, u: Unit, cooler: bool = False) -> UnitPlan:
                  f"{out.vapor_fraction:.4g}; the outlet temperature is fixed at the DWSIM result instead")
     elif mode == "OutletVaporFraction":
         vf = ctx.f(u, "OutletVaporFraction", out.vapor_fraction)
-        pure = sum(1 for x in out.z.values() if x > 1e-12) == 1
         sp.append(f"rt.fix_outlet_vapor_fraction(u, {_num(vf)})")
-        if pure:
-            ctx.note(f"'{u.tag}' brings a pure fluid to saturation (vapour fraction {vf:g}); in the "
-                     "(F, T, P, x) state variables the phase split of a saturated pure fluid is not "
-                     "determined, so this unit's duty and downstream phase fractions may differ from DWSIM")
-        elif vf <= 0.0 or vf >= 1.0:
+        if vf <= 0.0 or vf >= 1.0:
             ctx.note(f"'{u.tag}' specifies a saturated outlet (vapour fraction {vf:g}); the converted "
                      f"model sets the outlet temperature to the {'dew' if vf >= 1 else 'bubble'} point")
     else:
@@ -382,18 +390,18 @@ def _pump(ctx: _Ctx, u: Unit) -> UnitPlan:
 
 
 def _pump_volume(ctx: _Ctx, u: Unit, p: UnitPlan, eff: float) -> None:
-    """Let the pump use the liquid density DWSIM used for its power.
+    """Let the pump use the density DWSIM used for its power.
 
-    DWSIM: power = dP * mass flow / (rho * efficiency), where rho is the density
-    saved for the liquid phase of the inlet stream. Depending on the package
-    options that is a cubic-EoS, Rackett, COSTALD or correlation value, so no
-    single formula reproduces it, while the file holds the number itself. The
+    DWSIM: power = dP * mass flow / (rho * efficiency), where rho is a density saved
+    with the inlet stream: that of its liquid phase, in files up to DWSIM 6 that of
+    the whole stream (a trace of vapour already lowers it by some percent). Depending
+    on the package options it is a cubic-EoS, Rackett, COSTALD or correlation value,
+    so no single formula reproduces it, while the file holds the number itself. The
     model's own volume is scaled by the ratio at the DWSIM state, which keeps its
     dependence on temperature, pressure and composition for other operating points.
     """
     inl, out = ctx.in_stream(u), ctx.out_stream(u)
     spec = ctx.unit_thermo(u)
-    rho = inl.liquid_density
     mw = sum(x * ctx.fs.compounds[n].mw for n, x in inl.z.items() if n in ctx.fs.compounds) / 1000.0
     if spec is None or not ctx.label(inl) or not mw > 0.0:
         return
@@ -404,22 +412,23 @@ def _pump_volume(ctx: _Ctx, u: Unit, p: UnitPlan, eff: float) -> None:
         ctx.note(f"pump '{u.tag}': the liquid volume of the {spec['model']} model could not be compared with the "
                  "density DWSIM saved, so the power can differ from DWSIM")
         return
-    if not (math.isfinite(rho) and rho > 0.0):
+    saved = [d for d in (inl.liquid_density, inl.density) if math.isfinite(d) and d > 0.0]
+    if not saved:
         ctx.note(f"pump '{u.tag}': the file holds no liquid density for its inlet; the power follows the "
                  f"{spec['model']} liquid volume ({mw / v:.4g} kg/m3) and can differ from DWSIM")
         return
     power = ctx.f(u, "DeltaQ") * 1000.0 * eff
-    implied = (out.pressure - inl.pressure) * inl.flow_mass / power if power > 0.0 else rho
+    implied = (out.pressure - inl.pressure) * inl.flow_mass / power if power > 0.0 else saved[0]
+    rho = min(saved, key=lambda d: abs(d - implied))
     if abs(implied / rho - 1.0) > PUMP_DENSITY_TOL:
-        # seen in files of older versions, mostly with some vapour in the inlet
         ctx.note(f"pump '{u.tag}': the saved power belongs to a density of {implied:.4g} kg/m3, not to the "
-                 f"{rho:.4g} kg/m3 saved for the liquid of its inlet; the converted model follows the saved "
-                 "density, so its power deviates from the saved one")
+                 f"{rho:.4g} kg/m3 saved with its inlet; the converted model follows the saved density, so its "
+                 "power deviates from the saved one")
     ratio = (mw / rho) / v
     if abs(ratio - 1.0) <= PUMP_DENSITY_TOL:
         return
     p.specs.append(f"rt.scale_pump_volume(u, {_num(ratio)})  # DWSIM: {rho:.6g} kg/m3")
-    ctx.note(f"pump '{u.tag}': DWSIM takes the liquid density of the inlet for the power, {rho:.4g} kg/m3; the "
+    ctx.note(f"pump '{u.tag}': DWSIM takes the density saved with the inlet for the power, {rho:.4g} kg/m3; the "
              f"{spec['model']} model gives {mw / v:.4g} kg/m3; the pump's liquid volume is scaled by "
              f"{ratio:.4f} (calibrated on the DWSIM result), so its power check does not test the density")
 
@@ -738,6 +747,42 @@ def _conversion(ctx: _Ctx, u: Unit, rxn: Reaction) -> float:
     return reached
 
 
+def _reacting_share(ctx: _Ctx, u: Unit, rxn: Reaction, first: bool) -> float:
+    """Part of the base reactant (0 to 1) that a conversion in DWSIM refers to.
+
+    A reaction set to the vapour or the liquid phase converts only what the reactor's
+    inlet holds of the base reactant in that phase; "Mixture" means all of it. Later
+    rank groups (``first`` False) start from a state DWSIM does not save.
+    """
+    phase = rxn.phase.lower()
+    if phase not in ("vapor", "liquid"):
+        return 1.0
+    where = f"Reactor_Conversion '{u.tag}': reaction '{rxn.name}'"
+    total = vapor = 0.0
+    for s in (ctx.stream(i) for i in u.inlets.values()):
+        n, state = s.flow_mol * s.z.get(rxn.base_reactant, 0.0), ctx.label(s)
+        total += n
+        if state == "V":
+            vapor += n
+        elif state == "2":
+            vapor += s.flow_mol * s.vapor_fraction * s.vapor.x.get(rxn.base_reactant, 0.0)
+    if not total > 0.0:
+        return 1.0
+    share = min(max(vapor / total, 0.0), 1.0)
+    if phase == "liquid":
+        share = 1.0 - share
+    if share > 1.0 - PHASE_TOL:
+        return 1.0
+    if not first:
+        ctx.note(f"{where} runs only in the {phase} phase and after other reactions; how much of "
+                 f"{rxn.base_reactant} is in that phase then is not saved, so its conversion is applied to all of it")
+        return 1.0
+    ctx.note(f"{where} runs only in the {phase} phase, which holds {100 * share:.4g} % of the {rxn.base_reactant} "
+             "at the inlet; DWSIM's conversion refers to that part, so the converted model fixes the conversion of "
+             "the whole stream that follows at the DWSIM state (it does not follow the phase split)")
+    return share
+
+
 def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
     if not u.inlets:
         raise ConversionError([f"Reactor_Conversion '{u.tag}' has no inlet"])
@@ -775,6 +820,7 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
         if base not in ctx.key_of or base not in r.stoichiometry or r.stoichiometry[base] >= 0:
             raise ConversionError([f"Reactor_Conversion '{u.tag}': reaction '{r.name}' has invalid base reactant '{base}'"])
         conv = _conversion(ctx, u, r)
+        conv *= _reacting_share(ctx, u, r, first=ranks.get(r.id, 0) == min(ranks.get(q.id, 0) for q in rxns))
         rkey = sanitize(r.name or r.id)
         while rkey in used_rkeys:
             rkey += "_2"
@@ -858,8 +904,10 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
         q = sum(e for e in (ctx.fs.energy_streams[i].power for i in u.energy) if math.isfinite(e))
         if q:
             p.specs.append(f"{ru}.heat_duty.fix({_num(q)})  # W, from the attached energy stream")
+            groups = len({ranks.get(r.id, 0) for _, r, _ in conv_specs})
             ctx.note(f"reactor '{u.tag}' is adiabatic but has an energy stream of {q / 1000.0:g} kW; DWSIM adds "
-                     "that energy to the products, and so does the converted model")
+                     "that energy to the products" + (", and so does the converted model" if groups == 1 else
+                     f" after each of the {groups} rank groups, the converted model only once"))
         else:
             p.specs.append(f"{ru}.heat_duty.fix(0.0)  # adiabatic conversion reactor")
     elif mode == "Isothermic":
@@ -1104,6 +1152,23 @@ def _heat_exchanger(ctx: _Ctx, u: Unit) -> UnitPlan:
     return p
 
 
+def _column(ctx: _Ctx, u: Unit) -> UnitPlan:
+    from .column_convert import plan_column
+    return plan_column(ctx, u)
+
+
+def _column_blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
+    """Why a column has to stay cut; None for other units and for columns that can be converted."""
+    if u.kind not in COLUMN_KINDS:
+        return None
+    from .column_convert import blocker
+    return blocker(fs, u)
+
+
+# Not every unit of these classes is a column that can be converted (CapeOpenUO is any
+# CAPE-OPEN unit), so they count as supported per unit: see _column_blocker().
+COLUMN_KINDS = ("AbsorptionColumn", "CapeOpenUO", "DistillationColumn")
+
 HANDLERS: Dict[str, Callable[[_Ctx, Unit], UnitPlan]] = {
     "Heater": _heater,
     "Cooler": _cooler,
@@ -1125,9 +1190,15 @@ HANDLERS: Dict[str, Callable[[_Ctx, Unit], UnitPlan]] = {
     "Reactor_PFR": kinetic_reactor,
     "HeatExchanger": _heat_exchanger,
     "Reactor_Conversion": _conversion_reactor,
+    **dict.fromkeys(COLUMN_KINDS, _column),
 }
 
 SUPPORTED_UNITS = sorted(HANDLERS)
+
+
+def has_handler(fs: Flowsheet, u: Unit) -> bool:
+    """Whether this unit (not just its class) can be translated; see :data:`COLUMN_KINDS`."""
+    return u.kind in HANDLERS and not _column_blocker(fs, u)
 
 
 # ---------------------------------------------------------------------------
@@ -1217,16 +1288,52 @@ def _parse_linear_spec(expr: str) -> Optional[Tuple[float, float]]:
         return None
     if s in ("X", "x"):
         return 1.0, 0.0
-    m = re.fullmatch(r"([+-]?[\d.eE+-]+)\*[xX]([+-][\d.eE+-]+)?", s)
-    if m:
-        return float(m.group(1)), float(m.group(2) or 0.0)
-    m = re.fullmatch(r"[xX]([+-][\d.eE+-]+)", s)
-    if m:
-        return 1.0, float(m.group(1))
-    m = re.fullmatch(r"([+-]?[\d.eE+-]+)\+[xX]", s)
-    if m:
-        return 1.0, float(m.group(1))
+    try:
+        m = re.fullmatch(r"([+-]?[\d.eE+-]+)\*[xX]([+-][\d.eE+-]+)?", s)
+        if m:
+            return float(m.group(1)), float(m.group(2) or 0.0)
+        m = re.fullmatch(r"[xX]([+-][\d.eE+-]+)", s)
+        if m:
+            return 1.0, float(m.group(1))
+        m = re.fullmatch(r"([+-]?[\d.eE+-]+)\+[xX]", s)
+        if m:
+            return 1.0, float(m.group(1))
+    except ValueError:
+        pass                    # e.g. "100-2*X"
     return None
+
+
+# Quantity (in DWSIM's unit system) of the variables a controller can refer to, and its SI unit there
+_CONTROLLER_UNITS = {
+    "temperature": ("temperature", "K"),
+    "pressure": ("pressure", "Pa"),
+    "flow_mol": ("molarflow", "mol/s"),
+    "deltaP": ("deltaP", "Pa"),
+    "heat_duty": ("heatflow", "kW"),
+    "work_mechanical": ("heatflow", "kW"),
+}
+
+
+def _spec_unit_problem(fs: Flowsheet, src: _ControllerVar, dst: _ControllerVar,
+                       lin: Tuple[float, float]) -> Optional[str]:
+    """Why a Spec expression cannot be used with SI values; None if it can.
+
+    DWSIM evaluates it with X, and stores the result, in the unit system selected
+    in the file (an Adjust block keeps its target in SI).
+    """
+    units = []
+    for var in (src, dst):
+        quantity, si = _CONTROLLER_UNITS.get(var.path.rpartition(".")[2], ("", ""))
+        units.append((quantity, fs.display_units.get(quantity) or si, si))
+    if all(unit == si for _, unit, si in units):
+        return None
+    same = units[0][:2] == units[1][:2]
+    # units with a zero of their own (C, F, gauge pressures) allow no factor either
+    if same and (lin == (1.0, 0.0) or (lin[1] == 0.0 and units[0][0] != "temperature"
+                                       and not units[0][1].endswith("g"))):
+        return None
+    return ("its expression holds for the units selected in the file, "
+            + " and ".join(dict.fromkeys(unit for _, unit, _ in units if unit)))
 
 
 def _translate_controllers(ctx: _Ctx, ignored: List[Unit], plans: Dict[str, UnitPlan],
@@ -1279,6 +1386,8 @@ def _translate_controllers(ctx: _Ctx, ignored: List[Unit], plans: Dict[str, Unit
                      "one of its variables has no counterpart in the converted model")
             elif not dst.fixed or dst.path in freed:
                 keep(u, f"the target variable {dst.path} is calculated by the converted model, not specified")
+            elif unit_problem := _spec_unit_problem(ctx.fs, src, dst, lin):
+                keep(u, unit_problem)
             else:
                 freed.add(dst.path)
                 scale, offset = lin
@@ -1306,8 +1415,7 @@ def _blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
     if u.kind == "Pump" and ins and ctx.label(ins[0]) in ("V", "2"):
         return ("its inlet contains vapour; DWSIM then applies the incompressible-liquid formula "
                 "to a gas, which the IDAES Pump does not reproduce")
-    present = {n for s in ins + outs if ctx.label(s) for n, x in s.z.items() if x > 1e-12}
-    if len(present) == 1 and ("2" in labels or {"V", "L"} <= labels):
+    if u.kind not in purefluid.SUPPORTED_KINDS and purefluid.changes_phase(ctx, ins + outs):
         return ("a pure fluid changes phase across it; temperature and pressure do not fix the phase "
                 "split of a pure fluid in the IDAES vapour-liquid formulation")
     if u.kind in ("Compressor", "Expander") and ins and outs:
@@ -1325,7 +1433,8 @@ def analyze(fs: Flowsheet) -> dict:
     kinds: Dict[str, int] = {}
     for u in fs.units.values():
         kinds[u.kind] = kinds.get(u.kind, 0) + 1
-    unsupported = sorted(k for k in kinds if k not in HANDLERS and k not in PASSTHROUGH and k not in LOGICAL)
+    unsupported = sorted({u.kind for u in fs.units.values()
+                          if u.kind not in PASSTHROUGH and u.kind not in LOGICAL and not has_handler(fs, u)})
     pk_ids = {u.package_id for u in fs.units.values() if u.kind in HANDLERS and u.package_id}
     pk_ids |= {s.package_id for s in fs.streams.values() if s.package_id}
     pk_kinds = sorted({fs.packages[i].kind for i in pk_ids if i in fs.packages}) or \
@@ -1352,6 +1461,33 @@ def _stream_mass_flow(fs: Flowsheet, s: Stream) -> float:
         return s.flow_mass
     mw = sum(x * fs.compounds[n].mw for n, x in s.z.items() if n in fs.compounds)
     return s.flow_mol * mw / 1000.0
+
+
+# The outlet of a Recycle block is the last guess of the solver for its inlet. 160 of the
+# 168 blocks in the DWSIM samples agree within 0.09 K and 1 % of the flow; the others were
+# saved before the loop had converged (0.6 to 335 K, or 1.4 to 94 % of the flow).
+RECYCLE_T_TOL = 0.1
+RECYCLE_F_TOL = 0.01
+
+
+def open_recycle(fs: Flowsheet, u: Unit) -> Optional[str]:
+    """How far the two sides of a Recycle block are apart in the file, or None if they agree.
+
+    The converted model has no such block: its loop is closed, so everything in it moves
+    by what is missing here.
+    """
+    a, b = (fs.streams.get(ports.get(0, "")) for ports in (u.inlets, u.outlets))
+    if a is None or b is None:
+        return None
+    dt = b.temperature - a.temperature
+    scale = max(abs(a.flow_mol), abs(b.flow_mol))
+    df = (b.flow_mol - a.flow_mol) / scale if scale > 0.0 else 0.0
+    if not (math.isfinite(dt) and math.isfinite(df)) or (
+            abs(dt) <= RECYCLE_T_TOL and abs(df) <= RECYCLE_F_TOL):
+        return None
+    dh = b.enth_mass * _stream_mass_flow(fs, b) - a.enth_mass * _stream_mass_flow(fs, a)
+    return (f"{dt:+.2f} K, {df:+.2%} of the flow"
+            + (f" and {dh / 1000.0:+.4g} kW" if math.isfinite(dh) else ""))
 
 
 def reference_mass_imbalance(fs: Flowsheet, u: Unit) -> Optional[float]:
@@ -1384,8 +1520,32 @@ def _check_ports(ctx: _Ctx, u: Unit, plan: UnitPlan) -> None:
                 raise ConversionError([f"{u.kind} '{u.tag}': {what} connector {idx} is not mapped"])
 
 
+def _cut_columns_on_failure(convert_fn):
+    """If the flowsheet converts without its columns only, convert it without them.
+
+    A column brings in its own streams, compounds and property package. With ``cut_unsupported`` a
+    problem there must cost the column, not the rest of the flowsheet.
+    """
+    @functools.wraps(convert_fn)
+    def wrapper(fs, cut_unsupported=False, phases="auto", translate_controllers=False, columns=True):
+        kw = dict(cut_unsupported=cut_unsupported, phases=phases, translate_controllers=translate_controllers)
+        try:
+            return convert_fn(fs, columns=columns, **kw)
+        except ConversionError as err:
+            if not (cut_unsupported and columns is True and any(
+                    u.kind in COLUMN_KINDS and has_handler(fs, u) for u in fs.units.values())):
+                raise
+            try:
+                return convert_fn(fs, columns=f"with it the flowsheet cannot be converted: {'; '.join(err.problems)[:200]}",
+                                  **kw)
+            except ConversionError:
+                raise err from None
+    return wrapper
+
+
+@_cut_columns_on_failure
 def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
-            translate_controllers: bool = False) -> Conversion:
+            translate_controllers: bool = False, columns: Union[bool, str] = True) -> Conversion:
     """Convert ``fs``; raise :class:`ConversionError` if that is not possible.
 
     With ``cut_unsupported=True`` unit operations that have no IDAES mapping
@@ -1394,26 +1554,43 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
 
     ``phases="auto"`` (default) gives every unit the smallest phase set that
     covers what DWSIM found around it (vapour only, liquid only or VLE);
-    ``phases="vle"`` uses the full vapour-liquid package everywhere.
+    ``phases="vle"`` uses the full vapour-liquid package everywhere. A unit in
+    which a pure fluid boils or condenses gets a package of its own either way
+    (see :mod:`purefluid`).
 
     With ``translate_controllers=True``, supported DWSIM ``Adjust`` and linear
     ``Spec`` blocks are converted into simultaneous Pyomo equality constraints.
+
+    ``columns=False`` treats every distillation and absorption column as unsupported; a string
+    does the same and is given as the reason.
     """
     if phases not in ("auto", "vle"):
         raise ValueError("phases must be 'auto' or 'vle'")
     problems: List[str] = []
 
-    blocked = {uid: _blocker(fs, u) for uid, u in fs.units.items() if u.kind in HANDLERS}
-    converted = {uid: u for uid, u in fs.units.items() if u.kind in HANDLERS and not blocked[uid]}
+    no_column = {uid: r for uid, r in ((uid, _column_blocker(fs, u)) for uid, u in fs.units.items()) if r}
+    if columns is not True:
+        no_column = {uid: no_column.get(uid) or columns or "columns were switched off"
+                     for uid, u in fs.units.items() if u.kind in COLUMN_KINDS}
+    blocked = {uid: _blocker(fs, u) for uid, u in fs.units.items()
+               if u.kind in HANDLERS and u.kind not in COLUMN_KINDS}
+    converted = {uid: u for uid, u in fs.units.items()
+                 if u.kind in HANDLERS and not blocked.get(uid) and uid not in no_column}
     ignored = [u for u in fs.units.values() if u.kind in LOGICAL]
     unsupported = [u for u in fs.units.values()
-                   if u.kind not in HANDLERS and u.kind not in PASSTHROUGH and u.kind not in LOGICAL]
+                   if (u.kind not in HANDLERS and u.kind not in PASSTHROUGH and u.kind not in LOGICAL)
+                   or u.id in no_column]
     if unsupported and not cut_unsupported:
         kinds = sorted({u.kind for u in unsupported})
         problems.append("unsupported unit operations: " + ", ".join(
             f"{k} ({', '.join(u.tag for u in unsupported if u.kind == k)})" for k in kinds))
+        problems += [f"{fs.units[uid].kind} '{fs.units[uid].tag}': {why}" for uid, why in no_column.items()]
     early_notes: List[str] = list(fs.notes)
     for u in unsupported:
+        if u.id in no_column:
+            early_notes.append(f"{u.kind} '{u.tag}' was cut out ({no_column[u.id]}): its outlet streams are feeds "
+                               "fixed at the DWSIM values")
+            continue
         early_notes.append(f"{u.kind} '{u.tag}' is not supported and was cut out: its outlet streams are "
                            "feeds fixed at the DWSIM values")
     for uid, reason in blocked.items():
@@ -1435,8 +1612,10 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     if problems:
         raise ConversionError(problems)
 
+    open_recycles: Dict[str, str] = {}          # Recycle blocks to leave open: unit id -> reason
+
     def resolve_source(s: Stream, depth: int = 0) -> Optional[Tuple[Unit, int]]:
-        if s.source is None or depth > 50:
+        if s.source is None or depth > 50 or s.source in open_recycles:
             return None
         src = fs.units[s.source]
         if src.kind in PASSTHROUGH:
@@ -1480,16 +1659,6 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         early_notes.append("compounds absent from every converted stream were left out: " + ", ".join(dropped))
     if not present:
         raise ConversionError(["no compound has a non-zero mole fraction in any stream"])
-
-    tmp_ctx = _Ctx(fs, phases)
-    if len(present) == 1:
-        boiling = [s.tag for s in active_streams.values() if tmp_ctx.label(s) == "2"]
-        if boiling:
-            raise ConversionError([
-                "single-compound flowsheet with two-phase streams (" + ", ".join(boiling[:4])
-                + ("..." if len(boiling) > 4 else "") + "): temperature and pressure cannot define the "
-                "state of a boiling pure fluid, and the enthalpy-based state definition this needs is "
-                "not implemented yet"])
 
     # Compare actual translated data, not just the EOS family. Two PR
     # packages may legitimately carry different binary parameters.
@@ -1545,6 +1714,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         try:
             plan = HANDLERS[u.kind](ctx, u)
             _check_ports(ctx, u, plan)
+            purefluid.adapt_unit(ctx, u, plan, thermo_packages)
             plans[uid] = plan
         except ConversionError as e:
             # nothing of a unit that is left out may stay behind in the script
@@ -1566,6 +1736,12 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         src = resolve_source(s)
         return src if src is not None and src[1] in plans[src[0].id].out_ports else None
 
+    if any(u.kind in COLUMN_KINDS for u in converted.values()):
+        from .column_convert import unsteady_recycles
+        open_recycles.update(unsteady_recycles(fs, converted, resolve_source))
+        for uid, why in open_recycles.items():
+            ctx.note(f"recycle '{fs.units[uid].tag}' is left open, its outlet is a feed fixed at the DWSIM values: {why}")
+
     # ---- connectivity -----------------------------------------------------
     arcs: List[Tuple[str, str, str, str]] = []          # (name, src port, dst port, tag)
     feeds: List[Tuple[str, Stream]] = []                # (dst port, stream)
@@ -1583,6 +1759,9 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 if empty is not None:
                     ctx.note(f"stream '{s.tag}' from {empty[0].kind} '{empty[0].tag}' is empty in DWSIM and has "
                              f"no counterpart in the converted unit; '{u.tag}' gets it as a feed without flow")
+                if s.flow_mol == 0.0:
+                    ctx.note(f"feed '{s.tag}' is empty; if '{u.tag}' can have two phases its flow is fixed at 1e-08 "
+                             "mol/s instead of 0, because an empty stream has no phase split")
                 feeds.append((dst, s))
                 feed_ids.add(sid)
                 stream_ports.setdefault(sid, []).append(dst)
@@ -1604,6 +1783,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
             su, sidx = src
             stream_ports.setdefault(s.id, []).insert(0, plans[su.id].out_ports[sidx])
 
+    purefluid.connect(ctx, plans.values(), arcs, feeds)
     closures = _close_loops(ctx, converted, plans, arcs, feeds)
     controller_lines = _translate_controllers(ctx, ignored, plans, stream_ports, feed_ids) if translate_controllers else []
 
@@ -1661,6 +1841,13 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 entry["xl"] = {key_of[n]: v for n, v in liq.z.items() if n in key_of}
             streams["(inside) " + label[uid] + (f" #{k + 1}" if k else "")] = entry
 
+    for u in fs.units.values():
+        out = fs.streams.get(u.outlets.get(0, "")) if u.kind in PASSTHROUGH else None
+        gap = open_recycle(fs, u) if out is not None and resolve_source(out) and out.sink in converted else None
+        if gap:
+            ctx.note(f"recycle block '{u.tag}' is not converged in the saved DWSIM result (outlet against inlet: "
+                     f"{gap}); the converted loop is closed, so its results differ from DWSIM by that much")
+
     imbalance = {}
     for uid in plans:
         rel = reference_mass_imbalance(fs, fs.units[uid])
@@ -1674,6 +1861,8 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                  "around these units measure the reference, not the conversion")
 
     duties = {label[uid]: p.duty for uid, p in plans.items() if p.duty}
+    for p in plans.values():
+        duties.update(p.duties)
     code = _emit(
         ctx, fs, thermo, thermo_packages, list(plans.values()), arcs, feeds, streams,
         duties, key_of, closures, controller_lines,
@@ -1682,7 +1871,8 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         code=code, flowsheet=fs, thermo=thermo, streams=streams,
         units=list(plans.values()), notes=ctx.notes,
         cut_units=[u.tag for u in unsupported], ignored_units=[u.tag for u in ignored],
-        thermo_packages=thermo_packages, reactions=ctx.reactions,
+        thermo_packages=thermo_packages, reactions=ctx.reactions, columns=ctx.columns,
+        open_recycles={fs.units[uid].tag: why for uid, why in open_recycles.items()},
         reference_imbalance=imbalance,
     )
 
@@ -1697,11 +1887,14 @@ def _vapor_fraction_feed(s: Stream) -> bool:
 def _close_loops(ctx, converted, plans, arcs, feeds) -> List[Tuple[str, Stream]]:
     """Find groups of units that no feed reaches (closed loops, e.g. a refrigerant
     cycle) and pick one connection in each where the amount and composition are fixed."""
+    # The two sides of a heat exchanger exchange heat, not material: a feed on one side
+    # does not supply the other, so each side counts as a unit of its own here.
     port_unit = {}
     for uid, plan in plans.items():
         for port in list(plan.in_ports.values()) + list(plan.out_ports.values()):
-            port_unit[port] = uid
-    succ: Dict[str, set] = {uid: set() for uid in converted}
+            side = port.split(".")[-1].split("_side_")[0] if "_side_" in port else ""
+            port_unit[port] = (uid, side)
+    succ: Dict[tuple, set] = {node: set() for node in port_unit.values()}
     for _, sp, dp, _ in arcs:
         su, du = port_unit.get(sp), port_unit.get(dp)
         if su and du:
@@ -1723,14 +1916,21 @@ def _close_loops(ctx, converted, plans, arcs, feeds) -> List[Tuple[str, Stream]]
             continue
         out.append((name, by_tag[tag]))
         stack = [du]
+        loop = set()
         while stack:
             u = stack.pop()
             if u in closed:
                 continue
             closed.add(u)
+            loop.add(u)
             stack.extend(succ[u] - closed)
         ctx.note(f"the units around stream '{tag}' form a closed loop without a feed; its flow and "
                  "composition are fixed at the DWSIM values")
+        if not any("pressure.fix(" in line for u, _ in loop for line in plans[u].specs):
+            # pressure differences alone leave the level open and one equation too many
+            ctx.loop_pressure[name] = by_tag[tag].pressure
+            ctx.note(f"no unit in the closed loop around '{tag}' sets a pressure; the pressure of that stream is "
+                     "fixed at the DWSIM value")
     return out
 
 
@@ -1760,6 +1960,8 @@ _IMPORT_LINES = {
     "StoichiometricReactor": "from idaes.models.unit_models import StoichiometricReactor",
     "GenericReactionParameterBlock":
         "from idaes.models.properties.modular_properties import GenericReactionParameterBlock",
+    "MeshColumn": "from dwsim2idaes.column import (\n    MeshColumn, column_property_config, format_profile_deviations, "
+                  "mark_held_streams,\n    profile_deviations, solve_with_columns)",
 }
 
 
@@ -1803,6 +2005,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("from dwsim2idaes.thermo import build_property_config, build_reaction_config")
     else:
         a("from dwsim2idaes.thermo import build_property_config")
+    L.extend(purefluid.emit_imports(ctx))
     a("")
     if multi_pkg:
         a("# Property packages read from the DWSIM file (multi-package flowsheet).")
@@ -1821,6 +2024,11 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("# Stoichiometric reaction sets read from the DWSIM file.")
         a(_literal("REACTIONS", ctx.reactions))
         a("")
+    if ctx.columns:
+        a("# Columns: specifications and the stage profile stored in the file, which is the starting")
+        a("# point of the solution and the reference for validation. Stage 1 is the top.")
+        a(_literal("COLUMNS", ctx.columns))
+        a("")
     a("# Converged DWSIM stream results: used as the initial guess and as the reference")
     a("# for validation. 'ports' is where the stream lives in the IDAES flowsheet")
     a("# (first the port that produces it, then the ports that consume it).")
@@ -1835,6 +2043,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a("# Duties and powers reported by DWSIM (W), for validation.")
     a(_literal("DUTIES", duties))
     a("")
+    L.extend(purefluid.emit_states(ctx))
     a(_literal("UNITS", [n for p in plans for n in p.init]))
     a("")
     a("")
@@ -1842,7 +2051,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a('    """Build the flowsheet: property package(s), unit models and connections."""')
     a(f"    m = pyo.ConcreteModel(name={fs.name!r})")
     a("    m.fs = FlowsheetBlock(dynamic=False)")
-    sets = ctx.phase_sets or {(ctx.default_pkg_key, "VLE")}
+    sets = ctx.phase_sets or (set() if ctx.pure or ctx.pure.steam else {(ctx.default_pkg_key, "VLE")})
     order_mode = {"VLE": 0, "Vap": 1, "Liq": 2}
     for pkg_key, mode in sorted(sets, key=lambda x: (x[0], order_mode[x[1]])):
         attr = ctx._props_attr(pkg_key, mode)
@@ -1855,12 +2064,14 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         else:
             a("    # liquid-only variant for units where DWSIM found no vapour")
             a(f'    {attr} = GenericParameterBlock(**build_property_config({spec_expr}, phases="Liq"))')
+    L.extend(purefluid.emit_packages(ctx, multi_pkg))
     a("")
     for p in plans:
         a(f"    # {p.kind} {p.tag!r}")
         for line in p.build:
             a("    " + line)
     a("")
+    L.extend(purefluid.emit_regimes(ctx, list(key_of.values())))
     a("    # connections (one Arc per DWSIM material stream; recycle blocks vanish)")
     for p in plans:
         for name, src, dst in p.internal_arcs:
@@ -1868,6 +2079,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     for name, src, dst, tag in arcs:
         a(f"    m.fs.{name} = Arc(source=m.fs.{src}, destination=m.fs.{dst})  # {tag!r}")
     a('    pyo.TransformationFactory("network.expand_arcs").apply_to(m)')
+    L.extend(purefluid.emit_links(ctx))
     a("    return m")
     a("")
     a("")
@@ -1875,6 +2087,10 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a('    """Fix the same degrees of freedom that are specified in DWSIM."""')
     a("    # feed streams")
     for dst, s in feeds:
+        special = purefluid.emit_feed(ctx, dst, s, key_of)
+        if special:
+            L.extend(special)
+            continue
         a(f"    rt.fix_feed(m.fs.{dst},  # {s.tag!r}")
         a(f"                flow_mol={_num(s.flow_mol)}, temperature={_num(s.temperature)}, "
           f"pressure={_num(s.pressure)},")
@@ -1891,7 +2107,9 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("    # steady-state balances, so it is set to the DWSIM value at one stream")
     for arc, s in closures:
         x = {key_of[n]: float(f"{v:.12g}") for n, v in s.z.items() if n in key_of}
-        a(f"    rt.close_loop(m.fs.{arc}, flow_mol={_num(s.flow_mol)}, mole_frac={x!r})  # {s.tag!r}")
+        close = purefluid.emit_close_loop(ctx, next(d for n, _, d, _ in arcs if n == arc))
+        level = f", pressure={_num(ctx.loop_pressure[arc])}" if arc in ctx.loop_pressure else ""
+        a(f"    {close}(m.fs.{arc}, flow_mol={_num(s.flow_mol)}, mole_frac={x!r}{level})  # {s.tag!r}")
     for p in plans:
         if not p.specs:
             continue
@@ -1917,14 +2135,24 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a("    set_specifications(m)")
     a("    rt.check_dof(m)")
     a("    initialize(m)")
-    a("    results = rt.solve(m, tee=tee)")
+    if ctx.columns:
+        a("    # holds a column at its DWSIM products if the flowsheet does not converge with it")
+        a("    results = solve_with_columns(m, COLUMNS, tee=tee)")
+    else:
+        a("    results = rt.solve(m, tee=tee)")
     a("    return m, results")
     a("")
     a("")
     a('if __name__ == "__main__":')
     a("    m, results = build_and_solve()")
     a('    print("solver:", results.solver.termination_condition)')
-    a("    print(rt.format_comparison(rt.compare(m, STREAMS)))")
+    if ctx.columns:
+        a("    rows = mark_held_streams(rt.compare(m, STREAMS), m, COLUMNS, STREAMS)")
+        a("    print(rt.format_comparison(rows))")
+        a("    print()")
+        a("    print(format_profile_deviations(profile_deviations(m, COLUMNS)))")
+    else:
+        a("    print(rt.format_comparison(rt.compare(m, STREAMS)))")
     a("    print()")
     a("    print(rt.format_duties(rt.unit_duties(m, DUTIES)))")
     return "\n".join(L) + "\n"
