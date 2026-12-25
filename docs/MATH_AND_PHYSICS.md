@@ -408,6 +408,26 @@ Notice the **Underwood (1970) LMTD approximation** used in `HeatExchanger`:
 
 Unlike the logarithmic mean $`(\Delta T_1 - \Delta T_2)/\ln(\Delta T_1/\Delta T_2)`$, $`\Delta T_{\mathrm{U}}`$ has **no $`0/0`$ removable singularity at $`\Delta T_1 = \Delta T_2`$**, equals $`\Delta T`$ identically when $`\Delta T_1 = \Delta T_2`$, is strictly monotonic, and matches exact LMTD within `0.15%` for $`\Delta T_1/\Delta T_2 \in [0.5, 2]`$.
 
+### 6.1 Equilibrium-Stage Columns (`MeshColumn`)
+
+DWSIM's own `DistillationColumn` / `AbsorptionColumn` and ChemSep columns (`CapeOpenUO`) become a [`MeshColumn`](../src/dwsim2idaes/column.py): one liquid and one vapour state block per stage from two single-phase packages, stages numbered from the top. With vapour $`V_j`$, liquid $`L_j`$, side draws $`W_j`$ (vapour) and $`U_j`$ (liquid, on stage 1 the distillate) and component feeds $`F_{j,i}`$:
+
+```math
+\begin{aligned}
+V_{j+1} y_{j+1,i} + L_{j-1} x_{j-1,i} + F_{j,i} &= (V_j + W_j)\, y_{j,i} + (L_j + U_j)\, x_{j,i}, \\
+\hat{f}_i^V(T_j, P_j, \mathbf{y}_j) &= \hat{f}_i^L(T_j, P_j, \mathbf{x}_j)\,
+\exp\!\left[a_i + b_i\left(\frac{1}{T_j} - \frac{1}{T_m}\right) + \delta_{j,i}\right], \\
+\sum_i y_{j,i} &= \sum_i x_{j,i}, \\
+V_{j+1} h^V_{j+1} + L_{j-1} h^L_{j-1} + Q^F_j + Q_j + q_j &= (V_j + W_j)\, h^V_j + (L_j + U_j)\, h^L_j.
+\end{aligned}
+```
+
+Both phases are known to exist on a stage, so no complementarity is needed, also with a cubic equation of state. $`Q_1`$ and $`Q_N`$ are the condenser and reboiler duties; the two specifications of the column (ratio, flow, duty, temperature, mole fraction, recovery, ...) close the system with zero degrees of freedom.
+
+ChemSep's vapour-pressure constants are not in the file. $`a_i`$ and $`b_i`$ are therefore regressed on the stored stage K-values, and what then remains is kept as the constant offsets $`\delta_{j,i}`$ and $`q_j`$, so that the stored profile is the base case. The same is done for a package of DWSIM whose K-values miss the stored ones by more than $`10^{-3}`$. This matters because recycles through azeotropic columns multiply an error in $`K`$: in the sample `DMC_Methanol_Phenol_backup.dwxmz` a median error of 0.6% in $`K`$ moved a stream by 55% of the largest flow, and with the offsets 2% remain. A conversion note reports every calibration, and `unit.anchor.set_value(0)` removes the offsets. A column whose calibrated model still misses the stage compositions by more than 0.01, or whose stored profile does not close its own balances, stays cut.
+
+A solvent loop can look converged in DWSIM while its make-up and its losses differ (0.0023 mol/s in, 0.0001 mol/s out). The steady state of the closed loop is then far from the stored one, so such a recycle stays a specified stream, with a note.
+
 ---
 
 ## 7. Tear-Free Warm-Start Initialization, IPOPT Barrier Tuning & EO Optimization

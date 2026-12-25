@@ -408,6 +408,26 @@ h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_
 
 它彻底消除了标准 LMTD 在 $`\Delta T_1 = \Delta T_2`$ 处的 $`0/0`$ 可去奇点，在 $`\Delta T_1 = \Delta T_2`$ 处严格精确，且在 $`\Delta T_1/\Delta T_2 \in [0.5, 2]`$ 区间内与精确对数平均温差偏差低于 `0.15%`。
 
+### 6.1 平衡级塔（`MeshColumn`）
+
+DWSIM 自带的 `DistillationColumn` / `AbsorptionColumn` 与 ChemSep 塔（`CapeOpenUO`）转换为 [`MeshColumn`](../src/dwsim2idaes/column.py)：每级各有一个液相和一个气相状态块，取自两个单相物性包，级号自塔顶起。记气相 $`V_j`$、液相 $`L_j`$、侧线采出 $`W_j`$（气）与 $`U_j`$（液，第 1 级为馏出液）、组分进料 $`F_{j,i}`$：
+
+```math
+\begin{aligned}
+V_{j+1} y_{j+1,i} + L_{j-1} x_{j-1,i} + F_{j,i} &= (V_j + W_j)\, y_{j,i} + (L_j + U_j)\, x_{j,i}, \\
+\hat{f}_i^V(T_j, P_j, \mathbf{y}_j) &= \hat{f}_i^L(T_j, P_j, \mathbf{x}_j)\,
+\exp\!\left[a_i + b_i\left(\frac{1}{T_j} - \frac{1}{T_m}\right) + \delta_{j,i}\right], \\
+\sum_i y_{j,i} &= \sum_i x_{j,i}, \\
+V_{j+1} h^V_{j+1} + L_{j-1} h^L_{j-1} + Q^F_j + Q_j + q_j &= (V_j + W_j)\, h^V_j + (L_j + U_j)\, h^L_j.
+\end{aligned}
+```
+
+每一级上气液两相必然共存，因此即使采用立方型状态方程也无需互补条件。$`Q_1`$ 与 $`Q_N`$ 为冷凝器和再沸器热负荷；塔的两个规定量（回流比、流量、热负荷、温度、摩尔分数、回收率等）使方程组自由度为零。
+
+文件中没有 ChemSep 的蒸气压常数，因此 $`a_i`$、$`b_i`$ 由保存的各级 K 值回归得到，剩余偏差作为常数 $`\delta_{j,i}`$ 与 $`q_j`$ 保留，使保存的塔内分布成为基准工况的精确解。DWSIM 物性包的 K 值若与保存值相差超过 $`10^{-3}`$，也作同样处理。这样做是因为经过共沸塔的循环会放大 $`K`$ 的误差：在样例 `DMC_Methanol_Phenol_backup.dwxmz` 中，$`K`$ 的中位误差仅 0.6%，就使一股物流偏移了最大流量的 55%；加上偏移量后只剩 2%。每次校正都会写入转换说明；`unit.anchor.set_value(0)` 可去掉这些偏移量。若校正后级组成误差仍大于 0.01，或保存的分布本身不满足衡算，则该塔保持切除。
+
+DWSIM 中看似收敛的溶剂循环，其补充量与损失量可能并不相等（例如进 0.0023 mol/s、出 0.0001 mol/s）。闭合后的稳态会远离保存的结果，所以这类循环保留为给定物流，并写入说明。
+
 ---
 
 ## 7. 免撕裂热启动初始化、IPOPT 障碍参数调优与 EO 灵敏度/优化
