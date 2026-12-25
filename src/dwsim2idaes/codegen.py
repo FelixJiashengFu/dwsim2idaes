@@ -896,9 +896,11 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
     for rkey, r, conv in conv_specs:
         base, conv = limited.get(rkey, (r.base_reactant, conv))
         # DWSIM runs the rank groups one after another: a conversion refers to the
-        # reactant that all lower ranks left (or made)
-        earlier = {k: float(q.stoichiometry[base]) for k, q, _ in conv_specs
-                   if ranks.get(q.id, 0) < ranks.get(r.id, 0) and base in q.stoichiometry}
+        # reactant that all lower ranks left (or made). The share of a reactant that runs
+        # out also counts what its own rank makes of it, see _limiting_reactants().
+        earlier = {k: float(q.stoichiometry[base]) for k, q, _ in conv_specs if base in q.stoichiometry
+                   and (ranks.get(q.id, 0) < ranks.get(r.id, 0)
+                        or rkey in limited and ranks.get(q.id, 0) == ranks.get(r.id, 0) and q.stoichiometry[base] > 0)}
         p.specs.append(
             f"rt.fix_conversion({ru}, {rkey!r}, {ctx.key_of[base]!r}, {_num(conv)}, "
             f"stoich_base={_num(r.stoichiometry[base])}" + (f", earlier={earlier!r})" if earlier else ")")
@@ -953,17 +955,25 @@ def _limiting_reactants(ctx: _Ctx, u: Unit, conv_specs, ranks: Dict[str, int]) -
     for rank in sorted({ranks.get(r.id, 0) for _, r, _ in conv_specs}):
         group = [(k, r, conv * max(n.get(r.base_reactant, 0.0), 0.0) / abs(r.stoichiometry[r.base_reactant]))
                  for k, r, conv in conv_specs if ranks.get(r.id, 0) == rank]
-        used = {c: sum(-r.stoichiometry.get(c, 0.0) * extent for _, r, extent in group
-                       if r.stoichiometry.get(c, 0.0) < 0) / n[c] for c in n if n[c] > 0}
+
+        def moles(c, sign):
+            """What the reactions of this rank make (1) or use up (-1) of a compound."""
+            return sum(max(sign * r.stoichiometry.get(c, 0.0), 0.0) * extent for _, r, extent in group)
+
+        # what another reaction of the group makes of a reactant is there for the others
+        there = {c: n.get(c, 0.0) + moles(c, 1) for c in ctx.key_of}
+        used = {c: moles(c, -1) / v for c, v in there.items() if v > 0}
         for c in sorted(used, key=used.get, reverse=True):
             users = [(k, r, extent) for k, r, extent in group if r.stoichiometry.get(c, 0.0) < 0 and k not in out]
             if used[c] < 1.0 - REACTANT_GONE or all(r.base_reactant == c for _, r, _ in users):
                 continue
             for k, r, extent in users:
-                out[k] = (c, -r.stoichiometry[c] * extent / n[c] * (1.0 - REACTANT_LEFT) / used[c])
+                out[k] = (c, -r.stoichiometry[c] * extent / there[c] * (1.0 - REACTANT_LEFT) / used[c])
             ctx.note(f"reactor '{u.tag}': {c} runs out; the reactions that use it are specified by their share of it "
                      "(" + ", ".join(f"{r.name} {100 * out[k][1]:.4g} %" for k, r, _ in users) + "), so that no "
-                     f"change of the inlet can ask for more of it than there is; {REACTANT_LEFT:g} of it is left over")
+                     f"change of the inlet can ask for more of it than there is; {REACTANT_LEFT:g} of it is left over"
+                     + (f"; the conversions in the file ask for {used[c]:.4g} times what there is, so all of them "
+                        "are lowered by that factor" if used[c] > 1.0 + REACTANT_GONE else ""))
         for _, r, extent in group:
             for c, nu in r.stoichiometry.items():
                 n[c] = n.get(c, 0.0) + nu * extent

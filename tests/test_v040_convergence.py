@@ -237,28 +237,52 @@ def test_feed_state_is_solved_without_the_idaes_routine(tmp_path):
 # ---------------------------------------------------------------------------
 # reactions limited by a reactant that runs out
 # ---------------------------------------------------------------------------
+HYDROGENATION = dict(id="R1", name="R1", type="Conversion", base="Propylene", phase="Vapor", expression="60",
+                     dh_rxn=-124300.0, stoich={"Propylene": -1.0, "Hydrogen": -1.0, "Propane": 1.0})
+CRACKING = dict(HYDROGENATION, id="R2", name="R2", base="Propane", expression="20", dh_rxn=124300.0,
+                stoich={"Propylene": 1.0, "Hydrogen": 1.0, "Propane": -1.0})
+HYDROGENOLYSIS = dict(HYDROGENATION, id="R2", name="R2", base="Ethanol", expression="30",
+                      stoich={"Ethanol": -1.0, "Hydrogen": -2.0, "Methane": 2.0, "Water": 1.0})
+
+
+def reactor(path, feed, product, reactions, reached=None, ranks=None):
+    """An isothermal conversion reactor; ``feed`` and ``product`` in mol/s."""
+    streams = [fixture.stream(sid, tag, 500.0, 2.0e5, sum(n.values()), {k: v / sum(n.values()) for k, v in n.items()}, 1.0)
+               for sid, tag, n in (("MAT-feed", "FEED", feed), ("MAT-prod", "PRODUCT", product))]
+    units = [fixture.unit("RX-1", "RX", "Reactor_Conversion", ["MAT-feed"], ["MAT-prod"], ReactionSetID="RS",
+                          ReactorOperationMode="Isothermic", OutletTemperature=500.0)]
+    tree = fixture.build_xml(streams, units, compounds=tuple(feed), reactions=reactions,
+                             reaction_sets=[dict(id="RS", name="Set", reactions=[r["id"] for r in reactions])])
+    for item in tree.getroot().iter("Reaction"):
+        if item.get("Rank"):
+            item.set("Rank", str((ranks or {}).get(item.get("ReactionID"), 0)))
+    for obj in tree.getroot().iter("SimulationObject"):
+        if obj.findtext("Name") == "RX-1" and reached:
+            conversions = fixture._sub(obj, "ReactionConversions")
+            for rid, value in reached.items():
+                fixture._sub(conversions, "Item", repr(value), ID=rid)
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+    return path
+
+
 def hydrogenation(path, reached=0.25, excess=1.0):
     """C3H6 + H2 -> C3H8 at 60 % of the propylene, but the hydrogen lasts for 25 % only.
 
     ``excess`` scales the propylene of the saved feed, as an open recycle would.
     """
-    n = {"Propane": 1.0, "Propylene": 8.0 * excess, "Hydrogen": 2.0}
-    F = sum(n.values())
-    out = {"Propane": 3.0, "Propylene": 6.0, "Hydrogen": 0.0}
-    streams = [fixture.stream("MAT-feed", "FEED", 500.0, 2.0e5, F, {k: v / F for k, v in n.items()}, 1.0),
-               fixture.stream("MAT-prod", "PRODUCT", 500.0, 2.0e5, 9.0, {k: v / 9.0 for k, v in out.items()}, 1.0)]
-    units = [fixture.unit("RX-1", "RX", "Reactor_Conversion", ["MAT-feed"], ["MAT-prod"], ReactionSetID="RS",
-                          ReactorOperationMode="Isothermic", OutletTemperature=500.0)]
-    reaction = dict(id="R1", name="R1", type="Conversion", base="Propylene", phase="Vapor", expression="60",
-                    dh_rxn=-124300.0, stoich={"Propylene": -1.0, "Hydrogen": -1.0, "Propane": 1.0})
-    tree = fixture.build_xml(streams, units, compounds=("Propane", "Propylene", "Hydrogen"), reactions=[reaction],
-                             reaction_sets=[dict(id="RS", name="Set", reactions=["R1"])])
-    for obj in tree.getroot().iter("SimulationObject"):
-        if obj.findtext("Name") == "RX-1":
-            conversions = fixture._sub(obj, "ReactionConversions")
-            fixture._sub(conversions, "Item", repr(reached), ID="R1")
-    tree.write(path, encoding="utf-8", xml_declaration=True)
-    return path
+    return reactor(path, {"Propane": 1.0, "Propylene": 8.0 * excess, "Hydrogen": 2.0},
+                   {"Propane": 3.0, "Propylene": 6.0, "Hydrogen": 0.0}, [HYDROGENATION], {"R1": reached})
+
+
+def solved_product(conversion):
+    """Flows (mol/s) of the compounds behind the reactor."""
+    mod = load_module(conversion.code)
+    m = mod.build_model()
+    mod.set_specifications(m)
+    mod.initialize(m)
+    assert rt._ok(rt.solve(m))
+    out = m.fs.u_RX.outlet
+    return {j: pyo.value(out.flow_mol[0] * x) for (_, j), x in out.mole_frac_comp.items()}
 
 
 @pytest.mark.solve
@@ -267,15 +291,41 @@ def hydrogenation(path, reached=0.25, excess=1.0):
 def test_limited_reaction_is_specified_by_the_reactant_that_runs_out(tmp_path, excess):
     c = convert_file(hydrogenation(tmp_path / "h.dwxml", excess=excess))
     assert "'Hydrogen', 0.999999, stoich_base=-1" in c.code
-    assert any("Hydrogen runs out" in n and "1e-06 of it is left over" in n for n in c.notes)
-    mod = load_module(c.code)
-    m = mod.build_model()
-    mod.set_specifications(m)
-    mod.initialize(m)
-    assert rt._ok(rt.solve(m))
-    out = m.fs.u_RX.outlet
-    left = pyo.value(out.flow_mol[0] * out.mole_frac_comp[0, "Hydrogen"])
-    assert left == pytest.approx(2.0e-6, rel=0.02)
+    assert any("Hydrogen runs out" in n and "1e-06 of it is left over" in n and "times" not in n for n in c.notes)
+    assert solved_product(c)["Hydrogen"] == pytest.approx(2.0e-6, rel=0.02)
+
+
+@pytest.mark.solve
+@need_ipopt
+@pytest.mark.parametrize("propane, product, limited", [
+    (10.0, {"Propane": 11.0, "Propylene": 4.0, "Hydrogen": 1.0}, False),
+    (5.0, {"Propane": 7.0, "Propylene": 3.0, "Hydrogen": 0.0}, True),
+])
+def test_reactant_that_another_reaction_makes(tmp_path, propane, product, limited):
+    """3 mol/s of hydrogen are used and only 2 are fed: the other reaction makes the rest."""
+    feed = {"Propane": propane, "Propylene": 5.0, "Hydrogen": 2.0}
+    c = convert_file(reactor(tmp_path / "r.dwxml", feed, product, [HYDROGENATION, CRACKING], {"R1": 0.6, "R2": 0.2}))
+    assert any("runs out;" in n for n in c.notes) == limited
+    assert solved_product(c) == pytest.approx(product, abs=1e-5)
+
+
+def test_reactant_that_no_stream_contains(tmp_path):
+    """Hydrogen made by the first reaction and used up by the second is no compound of the model."""
+    n = {"Propane": 5.0, "Propylene": 5.0, "Hydrogen": 0.0}
+    c = convert_file(reactor(tmp_path / "r.dwxml", n, n, [HYDROGENATION, CRACKING], {"R1": 1.0 / 6.0, "R2": 0.2},
+                             ranks={"R1": 1}))
+    assert "'Hydrogen'" not in c.code
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_limited_conversions_that_are_not_in_the_file(tmp_path):
+    """60 % and 30 % need 3.6 mol/s of hydrogen. DWSIM lowers both; without its result they share the 2 there are."""
+    feed = {"Propane": 1.0, "Propylene": 4.0, "Hydrogen": 2.0, "Ethanol": 2.0, "Methane": 1.0, "Water": 1.0}
+    c = convert_file(reactor(tmp_path / "r.dwxml", feed, feed, [HYDROGENATION, HYDROGENOLYSIS]))
+    assert any("ask for 1.8 times what there is, so all of them are lowered" in n for n in c.notes)
+    out = solved_product(c)
+    assert (out["Propylene"], out["Ethanol"]) == pytest.approx((4.0 - 2.4 / 1.8, 2.0 - 0.6 / 1.8), abs=1e-5)
 
 
 def test_reaction_that_is_not_limited_keeps_its_base_reactant(tmp_path):
