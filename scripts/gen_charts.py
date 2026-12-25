@@ -467,7 +467,7 @@ def build_hero_svg(lang: str, rows: List[dict]) -> str:
 # ---------------------------------------------------------------------------
 def build_architecture_svg(lang: str) -> str:
     zh = lang == "zh"
-    title = "dwsim2idaes 0.3.1 端到端编译与方程导向工作流" if zh else "dwsim2idaes 0.3.1 End-to-End Compiler & Equation-Oriented Architecture"
+    title = "dwsim2idaes 0.4.0 端到端编译与方程导向工作流" if zh else "dwsim2idaes 0.4.0 End-to-End Compiler & Equation-Oriented Architecture"
     sub = "从 DWSIM 序贯模块文件（.dwxmz / .dwxml）到 IDAES/Pyomo 可微代数系统、热启动 IPOPT 求解与非线性优化" if zh else "From DWSIM sequential-modular files (.dwxmz/.dwxml) to differentiable IDAES/Pyomo models, warm-started IPOPT & EO optimization"
 
     stages = [
@@ -487,7 +487,7 @@ def build_architecture_svg(lang: str) -> str:
          "#fbbf24"),
         ("3. 单元与相态编译器" if zh else "3. Unit & Phase Compiler",
          "codegen.py",
-         ["15 类化工单元操作映射" if zh else "15 Unit Operation Maps",
+         ["23 类化工单元操作映射" if zh else "23 Unit Operation Types",
           "按单元裁剪 Vap/Liq/VLE" if zh else "Per-Unit Vap/Liq/VLE",
           "无进料闭环自动闭合" if zh else "Auto Closed-Loop Closure",
           "可选 --cut / 控制器联立" if zh else "Cut-Mode & Adjust/Spec"],

@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dwsim2idaes"
-version = "0.3.1"
+version = "0.4.0"
 description = "Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo models with cubic & activity-coefficient thermodynamics, EO sensitivity & optimization"
 readme = "docs/PYPI.md"
 requires-python = ">=3.10"
-license = "BSD-3-Clause"
+license = "BSD-3-Clause AND MIT"
 license-files = ["LICENSE", "src/dwsim2idaes/data/LICENSE-*.txt"]
 authors = [{ name = "dwsim2idaes contributors" }]
 keywords = [

@@ -4,14 +4,14 @@
 
 <h1>dwsim2idaes</h1>
 
-<b>v0.3.1</b> · Accuracy fixes (reaction heat, two-phase feeds, VLE smoothing) · Operating maps · Batch validation
+<b>v0.4.0</b> · Distillation columns · UNIFAC · Kinetic and equilibrium reactors · Boiling pure fluids and steam · Flash check after every solve
 
 <p><b>Convert DWSIM flowsheets (<code>.dwxmz</code> / <code>.dwxml</code>) into equation-oriented IDAES / Pyomo models</b><br>
-15 unit operations · 7 cubic &amp; activity-coefficient property models · Multi-package flowsheets · Tear-free IPOPT warm-start · Simultaneous EO sensitivity &amp; optimization</p>
+23 DWSIM unit types · 10 property packages · Multi-package flowsheets · Tear-free IPOPT warm-start · Simultaneous EO sensitivity &amp; optimization</p>
 
 <p>
-  <a href="#supported-units--property-packages"><img alt="units 15 models" src="https://img.shields.io/badge/unit%20models-15-0284c7?style=flat-square"></a>
-  <a href="#supported-units--property-packages"><img alt="property models 7" src="https://img.shields.io/badge/property%20models-7%20(PR%20%C2%B7%20SRK%20%C2%B7%20NRTL%20%C2%B7%20UNIQUAC)-ea580c?style=flat-square"></a>
+  <a href="#supported-units--property-packages"><img alt="units 23 types" src="https://img.shields.io/badge/unit%20types-23-0284c7?style=flat-square"></a>
+  <a href="#supported-units--property-packages"><img alt="property packages 10" src="https://img.shields.io/badge/property%20packages-10%20(PR%20%C2%B7%20SRK%20%C2%B7%20NRTL%20%C2%B7%20UNIFAC)-ea580c?style=flat-square"></a>
   <a href="#validation-175-dwsim-samples"><img alt="samples 175 read" src="https://img.shields.io/badge/DWSIM%20samples-175%20audited-0d9488?style=flat-square"></a>
   <a href="#testing-verification--license"><img alt="pytest live solver tests" src="https://img.shields.io/badge/pytest%20%2B%20IPOPT-live%20solves-15803d?style=flat-square"></a>
   <a href="scripts/verify_math.py"><img alt="math verified 23 of 23" src="https://img.shields.io/badge/math%20verified-23%20%2F%2023-7c3aed?style=flat-square"></a>
@@ -58,7 +58,7 @@
 
 <table>
   <tr>
-    <td align="center" width="25%"><h3>15 Units · 7 EOS</h3><sub>PR · PR-78 · SRK · Ideal<br>NRTL · UNIQUAC · Wilson</sub></td>
+    <td align="center" width="25%"><h3>23 units · 10 packages</h3><sub>PR · PR-78 · SRK · Ideal · Steam<br>NRTL · UNIQUAC · Wilson · UNIFAC</sub></td>
     <td align="center" width="25%"><h3>98 models generated</h3><sub>175 upstream files<br>12 complete · 86 partial</sub></td>
     <td align="center" width="25%"><h3>1.15 × 10⁻¹⁶</h3><sub>10-pt Gauss–Legendre Entropy<br><code>u = ln(T/Tref)</code> vs <code>scipy.quad</code></sub></td>
     <td align="center" width="25%"><h3>0 SIGSEGV (SRK)</h3><sub>Root-Caused &amp; Fixed Upstream<br>IDAES/ASL Cubic Hessian Crash</sub></td>
@@ -68,7 +68,7 @@
 | What you want to do | Entry point | What it gives you |
 |---|---|---|
 | **Convert &amp; validate a DWSIM flowsheet** | `dwsim2idaes validate plant.dwxmz --html report.html` | IPOPT solve + stream/duty parity + standalone HTML report |
-| **Convert partial plants around columns** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | Cuts unsupported blocks cleanly; their outlets become fixed feeds at DWSIM states |
+| **Convert partial plants around unsupported units** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | Cuts unsupported blocks cleanly; their outlets become fixed feeds at DWSIM states |
 | **Run EO sweeps, sensitivities &amp; optimization** | `parametric_sweep`, `sensitivity_analysis`, `optimize_flowsheet` | Warm-started continuations, physical/elasticity Jacobians &amp; IPOPT NLP optimization |
 | **Inspect, diff, or diagram any flowsheet** | `dwsim2idaes inspect` / `graph` / `ir` / `diff` / `survey` | Mermaid &amp; Graphviz DOT PFDs, SI JSON IR, stream diffs, batch folder surveys |
 | **Study the 8-chapter math &amp; physics monograph** | [`docs/MATH_AND_PHYSICS.md`](docs/MATH_AND_PHYSICS.md) · [`scripts/verify_math.py`](scripts/verify_math.py) | First-principles derivations from Gibbs–Helmholtz to SRK ASL proof + 23 checks |
@@ -275,14 +275,14 @@ Because every unit's inlet state is already known from DWSIM, `rt.initialize()` 
 ## Architecture & Repository Layout
 
 <div align="center">
-<img src="docs/assets/architecture-pipeline.svg" width="920" alt="dwsim2idaes 0.3.1 6-stage compiler and equation-oriented engineering architecture">
+<img src="docs/assets/architecture-pipeline.svg" width="920" alt="dwsim2idaes 0.4.0 6-stage compiler and equation-oriented engineering architecture">
 </div>
 
 ```mermaid
 flowchart LR
     DW[".dwxmz / .dwxml<br/>DWSIM Flowsheet"] --> RD["reader.py &amp; ir.py<br/>SI IR · 25 Corr · BIPs · Rxns"]
-    RD --> TH["thermo.py &amp; correlations.py<br/>PR · PR-78 · SRK · Ideal · NRTL · UNIQUAC · Wilson"]
-    TH --> CG["codegen.py<br/>15 Units · Phase Pruning · Multi-Pkg · Adjust/Spec"]
+    RD --> TH["thermo.py &amp; correlations.py<br/>PR · SRK · Ideal · NRTL · UNIQUAC · Wilson · UNIFAC · Steam"]
+    TH --> CG["codegen.py<br/>23 Unit Types · Phase Pruning · Multi-Pkg · Adjust/Spec"]
     CG --> PY["Editable IDAES Script<br/>THERMO · STREAMS · DUTIES · build_model()"]
     PY --> RT["runtime.py &amp; api.py<br/>Tear-Free Init · WARM_START · IPOPT Solve"]
     RT --> AN["analysis.py &amp; graph.py<br/>Sweeps · Sensitivity · NLP Opt · Mermaid / HTML"]
@@ -293,7 +293,9 @@ flowchart LR
 | [`src/dwsim2idaes/reader.py`](src/dwsim2idaes/reader.py) · [`ir.py`](src/dwsim2idaes/ir.py) | Safe XML/ZIP parser &amp; SI intermediate representation (compounds, 7 package BIPs, streams, reactions, units) |
 | [`src/dwsim2idaes/correlations.py`](src/dwsim2idaes/correlations.py) | 25 DWSIM/ChemSep equations, 10-pt Gauss–Legendre $`h^{\mathrm{ig}}/s^{\mathrm{ig}}`$, analytic `dpsat_dT`, Pitzer $`\Delta H_{\mathrm{vap}}`$, Rackett |
 | [`src/dwsim2idaes/thermo.py`](src/dwsim2idaes/thermo.py) | `DwsimPure`, `DwsimCubicPR78`, `patch_idaes_srk_cubic_roots`, `DwsimNRTL`, `DwsimUNIQUAC`, `DwsimWilson`, `build_reaction_config` |
-| [`src/dwsim2idaes/codegen.py`](src/dwsim2idaes/codegen.py) | 15 unit handlers, per-unit phase pruning, multi-package emitter, closed-loop closure, `Adjust`/`Spec` translator |
+| [`src/dwsim2idaes/codegen.py`](src/dwsim2idaes/codegen.py) | Unit handlers, per-unit phase pruning, multi-package emitter, closed-loop closure, `Adjust`/`Spec` translator |
+| `column.py` · `chemsep.py` · `shortcut.py` · `kinetics.py` · `reactors_eq.py` · `purefluid.py` · `steam.py` · `unifac.py` | Columns, reactors, pure fluids, steam tables and UNIFAC (0.4.0) |
+| `equilibrium.py` · `audit.py` | Independent flash check after a solve; comparison of a file with the property model without solving (0.4.0) |
 | [`src/dwsim2idaes/runtime.py`](src/dwsim2idaes/runtime.py) · [`api.py`](src/dwsim2idaes/api.py) | Tear-free decoupled unit initializer, `WARM_START` IPOPT driver, fast DOF counter, DWSIM parity comparator |
 | [`src/dwsim2idaes/analysis.py`](src/dwsim2idaes/analysis.py) · [`graph.py`](src/dwsim2idaes/graph.py) · [`cli.py`](src/dwsim2idaes/cli.py) | `parametric_sweep`, `sensitivity_analysis`, `optimize_flowsheet`, Mermaid/DOT/HTML reports, 9 CLI subcommands |
 | [`examples/`](examples/) | `cooler_flash`, `gas_network`, `ethanol_water_nrtl`, and [`optimize_cooler_flash.py`](examples/optimize_cooler_flash.py) |
@@ -303,7 +305,7 @@ flowchart LR
 
 ## Supported Units & Property Packages
 
-### Unit Operations (15 Mapped + Recycles &amp; Controllers)
+### Unit Operations (23 DWSIM Types + Recycles &amp; Controllers)
 
 | DWSIM Unit | IDAES Target Model | Supported Calculation Modes &amp; Options |
 |---|---|---|
@@ -314,14 +316,18 @@ flowchart LR
 | `Mixer` | `Mixer` | Outlet pressure = minimum, average, or smooth maximum of inlets |
 | `Splitter` | `Separator` (`totalFlow`) | Split ratios, mass flow, or molar flow specifications |
 | `ComponentSeparator` *(new)* | `Separator` (`componentFlow`) | Per-component % molar/mass recovery, component molar or mass flows (`equal_temperature`) |
-| `Vessel` | `Flash` (+ `Mixer`) | Adiabatic at inlet conditions, fixed flash $`T`$ and/or $`P`$ |
+| `Vessel` | `Flash` (+ `Mixer`) | Adiabatic or with its energy stream, fixed flash $`T`$ and/or $`P`$, DWSIM's calculation modes |
 | `HeatExchanger` | `HeatExchanger` (0D, Underwood) | Hot/cold outlet $`T`$, duty, $`U`$ &amp; $`A`$, area; countercurrent/cocurrent; heat loss; both-side $`\Delta P`$; cross-package sides |
 | `Pipe`, `Tank` *(new)* | `Heater` (+ `Mixer`) | Steady-state holdup / hydraulic segment preserving DWSIM converged $`\Delta P`$ and duty/$`T_{\mathrm{out}}`$ |
 | `Reactor_Conversion` *(new)* | `StoichiometricReactor` (+ `Flash`) | Single or multi-reaction sets with fractional conversion, stoichiometry, `constant_dh_rxn`, adiabatic/isothermal/fixed-$`T`$ |
+| `DistillationColumn`, `AbsorptionColumn`, ChemSep (`CapeOpenUO`) *(0.4.0)* | `MeshColumn` (equilibrium stages) | Total, partial or no condenser and reboiler, side draws, several feeds, Murphree efficiency; ratio, duty, temperature, product flow, purity and recovery specifications; warm-started from the stored profile |
+| `ShortcutColumn` *(0.4.0)* | `ShortcutColumn` | Fenske line through both keys, Underwood, Gilliland; total or partial condenser |
+| `Reactor_PFR`, `Reactor_CSTR` *(0.4.0)* | `PFR`, `CSTR` with the saved rate laws | Arrhenius and heterogeneous catalytic rates; isothermal, adiabatic (PFR), outlet temperature; converted only if DWSIM's result is reproduced within 1 % |
+| `Reactor_Equilibrium`, `Reactor_Gibbs` *(0.4.0)* | `StoichiometricReactor` + mass action | Vapour outlet; $`K(T)`$ from the file; adiabatic, isothermal, outlet temperature |
 | `Recycle` | *(vanishes → plain `Arc`)* | Seamless simultaneous loop closure; feedless cycles auto-closed via `close_loop()` |
 | `Adjust`, `Spec` *(new opt.)* | Native Pyomo `Constraint` | Ignored by default; pass `--translate-controllers` to turn into simultaneous EO equality constraints |
 
-### Property Packages (7 Models + Multi-Package Flowsheets)
+### Property Packages (10 + Multi-Package Flowsheets)
 
 | DWSIM Package | IDAES Formulation | VLE &amp; Bubble/Dew Method | Notes |
 |---|---|---|---|
@@ -332,12 +338,16 @@ flowchart LR
 | **NRTL** *(new)* | `DwsimNRTL` (Liq) + `Ideal` (Vap) | `SmoothVLE` + `LogBubbleDew` | Exact DWSIM $`A, B, C, \alpha`$ + analytic Gibbs–Helmholtz $`h^E, s^E`$ |
 | **UNIQUAC** *(new)* | `DwsimUNIQUAC` (Liq) + `Ideal` (Vap) | `SmoothVLE` + `LogBubbleDew` | Exact $`r_i, q_i`$ combinatorial + residual + analytic $`h^E, s^E`$ |
 | **Wilson** *(new)* | `DwsimWilson` (Liq) + `Ideal` (Vap) | `SmoothVLE` + `LogBubbleDew` | CAS/name BIP resolution + analytic $`h^E, s^E`$ |
+| **UNIFAC**, **modified UNIFAC (Dortmund)** *(0.4.0)* | `DwsimUNIFAC`, `DwsimMODFAC` (Liq) + `Ideal` (Vap) | `SmoothVLE` + `LogBubbleDew` | Group counts from the file, open parameter tables of the `thermo` package |
+| **Steam tables** *(0.4.0)* | IDAES Helmholtz (IAPWS-95) | built in | Flow, pressure and enthalpy as state variables |
 
 ### Current Limitations &amp; Roadmap
 
-* **Not yet mapped**: Rigorous tray-by-tray distillation/absorption columns, kinetic/equilibrium/Gibbs reactors (`PFR`, `CSTR`, `Reactor_Equilibrium`, `Reactor_Gibbs`), three-phase liquid–liquid–vapor vessels, solids, and petroleum pseudo-components. Use `--cut-unsupported` to optimize the compression train or heat-exchanger network around them.
-* **Remaining property packages**: Group-contribution activity models (`UNIFAC`, `MODFAC`), `Lee-Kesler-Plöcker`, `IAPWS` steam tables, and `CoolProp` fluid packages.
-* **Pure-fluid phase change**: Boiling/condensing single-component units remain ill-posed in $`(T, P)`$ state variables (`FTPx`) and are refused or cut; a heater that brings a pure fluid exactly to saturation is converted with a note, because its phase split (and duty) is not determined. An enthalpy-based $`(F, H, P, x)`$ state definition is planned.
+* **Not converted**: liquid–liquid extractors and three-phase vessels, columns with reactions, liquid-phase equilibrium reactors, solids and petroleum pseudo-components. Use `--cut-unsupported` to convert the plant around them.
+* **Remaining property packages**: Chao–Seader, Grayson–Streed, Lee–Kesler–Plöcker, NIST-modified UNIFAC, PRSV2 and `CoolProp` fluid packages.
+* **ChemSep columns**: ChemSep's vapour-pressure constants are not in the file, so the K-values of most of these columns are calibrated to the stored profile. In the base case such a column does not test the K-values; the conversion notes say where this applies. A column that does not solve is held at the DWSIM products, and the reports say so.
+* **Boiling pure fluids** keep the phase DWSIM found (liquid, two-phase or vapour). A sweep reports the points where a state would change its phase.
+* **"Optimal" is not "right"**: compare with the stored results, the flash check and the notes. Files that solve but stay far from DWSIM are listed in the [validation report](docs/validation-v0.4.0.md).
 
 ---
 

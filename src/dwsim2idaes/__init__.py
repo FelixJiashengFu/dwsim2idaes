@@ -1,5 +1,5 @@
 """Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo models."""
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 from .reader import DwsimReadError, read_flowsheet  # noqa: E402
 from .thermo import SUPPORTED_PACKAGES  # noqa: E402
