@@ -39,6 +39,8 @@ def liquid_molar_volume(spec: dict, x: Dict[str, float], T: float, P: float) -> 
     ``spec`` is a :func:`~dwsim2idaes.thermo.thermo_spec` dictionary and ``x`` is
     keyed like its components.
     """
+    if spec["model"] == "IAPWS95":
+        return None             # steam tables: the converted model uses the density of IAPWS-95 itself
     comps = spec["components"]
     x = {k: v for k, v in x.items() if k in comps and v > 0.0}
     tot = sum(x.values())

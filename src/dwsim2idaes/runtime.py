@@ -22,6 +22,7 @@ from idaes.core.util.initialization import propagate_state, solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
+from . import purefluid
 from .equilibrium import (
     check_equilibrium, describe_false_state, drop_excluded_root_conditions, format_equilibrium,
     seed_from_flash, stored_k_values, temperature_of_split, vle_states)
@@ -142,14 +143,19 @@ def fix_feed(port, *, flow_mol, temperature, pressure, mole_frac, vapor_fraction
         fs.add_component(name + "_tref", pyo.Param(initialize=float(temperature), mutable=True))
 
 
-def close_loop(arc, *, flow_mol, mole_frac):
+def close_loop(arc, *, flow_mol, mole_frac, pressure=None):
     """Fix amount and composition where a closed loop is cut open.
 
     The flow and mole-fraction equalities of ``arc`` are deactivated and the
     destination port gets the given values; temperature and pressure stay
-    connected, so the loop is still closed energetically.
+    connected, so the loop is still closed energetically. ``pressure`` is for a
+    loop in which no unit sets a pressure: its level is then given here as well.
     """
     blk = arc.expanded_block
+    if pressure is not None:
+        blk.pressure_equality.deactivate()
+        for v in arc.destination.pressure.values():
+            v.fix(pressure)
     for name in ("flow_mol_equality", "mole_frac_comp_equality"):
         c = getattr(blk, name, None)
         if c is None:
@@ -877,6 +883,13 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
             unit = get(m, name)
             for arc in internal.get(id(unit), ()):
                 propagate_state(arc)        # the part before it is already initialised
+            if purefluid.is_pure_unit(unit):
+                snapshot = _snapshot(unit)
+                if not purefluid.initialize_unit(unit, outlvl):
+                    _restore(snapshot)
+                    failed.append(name)
+                    _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
+                continue
             if hasattr(unit, "hold_products"):
                 snapshot = _snapshot(unit)
                 try:
@@ -1108,6 +1121,7 @@ def _solve_ladder(m, tee, solver, options, smoothing):
             if eps is None and smoothing is not None:
                 _log.warning("converged only with the default VLE smoothing of IDAES; phase "
                              "fractions close to a phase boundary are approximate")
+            purefluid.warn_left_regimes(m)
             break
     return results
 
@@ -1169,7 +1183,7 @@ def stream_results(m, streams: Dict[str, dict]) -> Dict[str, dict]:
         elif path.endswith("liq_outlet"):
             row["vapor_fraction"] = 0.0
         elif sb is not None:
-            row["vapor_fraction"] = _val(sb.phase_frac["Vap"]) if "Vap" in sb.phase_list else 0.0
+            row["vapor_fraction"] = purefluid.vapor_fraction(sb)
         else:
             row["vapor_fraction"] = float("nan")
         row["one_phase"] = _is_one_phase(sb, row["vapor_fraction"])
