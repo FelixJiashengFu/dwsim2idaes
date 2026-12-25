@@ -129,8 +129,9 @@ def _groups(c: ET.Element, tag: str) -> Optional[Dict[int, int]]:
     out: Dict[int, int] = {}
     for item in e.findall("Item"):
         gid, n = _f(item.get("GroupID")), _f(item.get("Value"))
-        # an unreadable entry must not vanish: id -1 is unknown to every table and stops the conversion
-        gid, n = (int(gid), int(n)) if math.isfinite(gid) and math.isfinite(n) else (-1, 1)
+        # an entry that is no pair of integers must not vanish or be rounded into another group:
+        # id -1 is unknown to every table and stops the conversion
+        gid, n = (int(gid), int(n)) if gid.is_integer() and n.is_integer() else (-1, 1)
         if n != 0:
             out[gid] = out.get(gid, 0) + n
     return out
