@@ -1321,11 +1321,14 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
 def _close_loops(ctx, converted, plans, arcs, feeds) -> List[Tuple[str, Stream]]:
     """Find groups of units that no feed reaches (closed loops, e.g. a refrigerant
     cycle) and pick one connection in each where the amount and composition are fixed."""
+    # The two sides of a heat exchanger exchange heat, not material: a feed on one side
+    # does not supply the other, so each side counts as a unit of its own here.
     port_unit = {}
     for uid, plan in plans.items():
         for port in list(plan.in_ports.values()) + list(plan.out_ports.values()):
-            port_unit[port] = uid
-    succ: Dict[str, set] = {uid: set() for uid in converted}
+            side = port.split(".")[-1].split("_side_")[0] if "_side_" in port else ""
+            port_unit[port] = (uid, side)
+    succ: Dict[tuple, set] = {node: set() for node in port_unit.values()}
     for _, sp, dp, _ in arcs:
         su, du = port_unit.get(sp), port_unit.get(dp)
         if su and du:
@@ -1357,7 +1360,7 @@ def _close_loops(ctx, converted, plans, arcs, feeds) -> List[Tuple[str, Stream]]
             stack.extend(succ[u] - closed)
         ctx.note(f"the units around stream '{tag}' form a closed loop without a feed; its flow and "
                  "composition are fixed at the DWSIM values")
-        if not any("pressure.fix(" in line for u in loop for line in plans[u].specs):
+        if not any("pressure.fix(" in line for u, _ in loop for line in plans[u].specs):
             # pressure differences alone leave the level open and one equation too many
             ctx.loop_pressure[name] = by_tag[tag].pressure
             ctx.note(f"no unit in the closed loop around '{tag}' sets a pressure; the pressure of that stream is "

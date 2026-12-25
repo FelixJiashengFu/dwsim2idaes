@@ -147,11 +147,11 @@ def test_refrigeration_loop_solves(tmp_path, package):
     assert [T["wet"], T["vap"]] == pytest.approx([p.tsat(P_LOW)] * 2, abs=1e-5)
     h_liq = p.enthalpy(T["liq"], P_HIGH, "Liq")
     h_low = {ph: p.enthalpy(T["wet"], P_LOW, ph) for ph in ("Liq", "Vap")}
-    # duties and the vapour fraction behind the valve, from the independent enthalpies
-    assert pyo.value(fs.u_COND.heat_duty[0]) == pytest.approx(
-        F * (h_liq - p.enthalpy(T["hot"], P_HIGH, "Vap")), rel=1e-5)
-    # Raoult liquids carry the small (P - Pref)*V term of IDAES
+    # duties and the vapour fraction behind the valve, from the independent enthalpies;
+    # a Raoult liquid carries a (P - Pref)*V term in IDAES that PureFluid leaves out
     tol = 1e-5 if package != "Raoult" else 2e-2
+    assert pyo.value(fs.u_COND.heat_duty[0]) == pytest.approx(
+        F * (h_liq - p.enthalpy(T["hot"], P_HIGH, "Vap")), rel=tol)
     assert pyo.value(fs.u_EVAP.heat_duty[0]) == pytest.approx(F * (h_low["Vap"] - h_liq), rel=tol)
     wet = fs.u_VALVE.control_volume.properties_out[0].phase_frac["Vap"]
     assert pyo.value(wet) == pytest.approx((h_liq - h_low["Liq"]) / (h_low["Vap"] - h_low["Liq"]), rel=tol)
@@ -282,6 +282,30 @@ def test_closed_loop_without_a_pressure_level(tmp_path):
     duty = F * (p.enthalpy(300.0, P_LOW, "Vap") - p.enthalpy(235.0, P_LOW, "Liq"))
     assert pyo.value(v.model.fs.u_BOIL.heat_duty[0]) == pytest.approx(duty, rel=1e-6)
     assert pyo.value(v.model.fs.u_COND.heat_duty[0]) == pytest.approx(-duty, rel=1e-6)
+
+
+def test_loop_closed_through_a_heat_exchanger(tmp_path):
+    """The gas feed on the hot side does not supply the propane that circulates on the cold side."""
+    s, gas = fixture.stream, {"Methane": 0.95, "Propane": 0.05}
+    streams = [
+        s("MAT-g", "GAS", 290.0, 2e6, 10.0, gas, 1.0), s("MAT-h", "COOL", 262.0, 2e6, 10.0, gas, 1.0),
+        s("MAT-1", "BOILING", 253.4, 2.5e5, 1.0, PROPANE, 0.8), s("MAT-2", "WET", 253.4, 2.5e5, 1.0, PROPANE, 0.2),
+    ]
+    units = [
+        fixture.unit("HX-1", "HX", "HeatExchanger", ["MAT-g", "MAT-2"], ["MAT-h", "MAT-1"],
+                     CalculationMode="CalcTempColdOut", HotSideOutletTemperature=262.0, Area=20.0,
+                     FlowDir="CounterCurrent"),
+        fixture.unit("CL-1", "COND", "Cooler", ["MAT-1"], ["MAT-2"], CalcMode="OutletVaporFraction",
+                     OutletVaporFraction=0.2, DeltaP=0.0, Eficiencia=100),
+    ]
+    c = convert_file(fixture.write(tmp_path / "ring.dwxmz", streams, units))
+    assert sum("form a closed loop without a feed" in n for n in c.notes) == 1
+    v = validate(c, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0
+    fs = v.model.fs
+    assert pyo.value(fs.u_COND.inlet.flow_mol[0]) == pytest.approx(1.0, rel=1e-8)
+    # steady ring: the condenser takes out what the gas gives off
+    assert pyo.value(fs.u_COND.heat_duty[0]) == pytest.approx(pyo.value(fs.u_HX.hot_side.heat[0]), rel=1e-6)
 
 
 def test_a_state_that_leaves_its_regime_is_reported(tmp_path, caplog):
@@ -457,6 +481,7 @@ for _name in ("test_refrigeration_loop_solves", "test_flash_and_feed_of_a_boilin
               "test_splitter_keeps_the_quality", "test_exchanger_boils_propane_against_a_gas_mixture",
               "test_expander_into_the_two_phase_region", "test_wet_pure_stream_enters_a_mixture",
               "test_a_state_that_leaves_its_regime_is_reported", "test_closed_loop_without_a_pressure_level",
+              "test_loop_closed_through_a_heat_exchanger",
               "test_rankine_cycle_agrees_with_the_steam_tables",
               "test_wet_steam_through_splitter_valve_and_mixer", "test_steam_on_one_side_of_an_exchanger",
               "test_water_passes_to_another_property_package"):
