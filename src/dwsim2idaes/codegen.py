@@ -1041,6 +1041,33 @@ def reference_mass_imbalance(fs: Flowsheet, u: Unit) -> Optional[float]:
     return gap(list(u.inlets.values()), list(u.outlets.values()))
 
 
+# The outlet of a Recycle block is the last guess of the solver for its inlet. 160 of the
+# 168 blocks in the DWSIM samples agree within 0.09 K and 1 % of the flow; the others were
+# saved before the loop had converged (0.6 to 335 K, or 1.4 to 94 % of the flow).
+RECYCLE_T_TOL = 0.1
+RECYCLE_F_TOL = 0.01
+
+
+def open_recycle(fs: Flowsheet, u: Unit) -> Optional[str]:
+    """How far the two sides of a Recycle block are apart in the file, or None if they agree.
+
+    The converted model has no such block: its loop is closed, so everything in it moves
+    by what is missing here.
+    """
+    a, b = (fs.streams.get(ports.get(0, "")) for ports in (u.inlets, u.outlets))
+    if a is None or b is None:
+        return None
+    dt = b.temperature - a.temperature
+    scale = max(abs(a.flow_mol), abs(b.flow_mol))
+    df = (b.flow_mol - a.flow_mol) / scale if scale > 0.0 else 0.0
+    if not (math.isfinite(dt) and math.isfinite(df)) or (
+            abs(dt) <= RECYCLE_T_TOL and abs(df) <= RECYCLE_F_TOL):
+        return None
+    dh = b.enth_mass * _stream_mass_flow(fs, b) - a.enth_mass * _stream_mass_flow(fs, a)
+    return (f"{dt:+.2f} K, {df:+.2%} of the flow"
+            + (f" and {dh / 1000.0:+.4g} kW" if math.isfinite(dh) else ""))
+
+
 def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
             translate_controllers: bool = False) -> Conversion:
     """Convert ``fs``; raise :class:`ConversionError` if that is not possible.
@@ -1303,6 +1330,13 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                  f"(worst: '{worst}', {imbalance[worst]:+.2%}); the file does not hold a converged "
                  "steady state there (a dynamic-simulation snapshot or an unconverged recycle), so deviations "
                  "around these units measure the reference, not the conversion")
+
+    for u in fs.units.values():
+        out = fs.streams.get(u.outlets.get(0, "")) if u.kind in PASSTHROUGH else None
+        gap = open_recycle(fs, u) if out is not None and resolve_source(out) and out.sink in converted else None
+        if gap:
+            ctx.note(f"recycle block '{u.tag}' is not converged in the saved DWSIM result (outlet against inlet: "
+                     f"{gap}); the converted loop is closed, so its results differ from DWSIM by that much")
 
     duties = {p.tag: p.duty for p in plans.values() if p.duty}
     code = _emit(

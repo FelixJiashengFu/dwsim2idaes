@@ -131,6 +131,26 @@ def test_unsupported_kinds_still_say_why(tmp_path):
         convert_file(path)
 
 
+def test_recycle_block_saved_before_it_converged_is_noted(tmp_path):
+    """The model closes the loop, so the jump across the block shows up as a deviation."""
+    def ring(T_out):
+        s = fixture.stream
+        streams = [s("MAT-1", "A", 300.0, 1e6, F, PROPANE, 0.0), s("MAT-2", "B", 290.0, 1e6, F, PROPANE, 0.0),
+                   s("MAT-3", "C", T_out, 1e6, F, PROPANE, 0.0)]
+        units = [
+            fixture.unit("CL-1", "COOL", "Cooler", ["MAT-1"], ["MAT-2"], CalcMode="OutletTemperature",
+                         OutletTemperature=290.0, DeltaP=0.0, Eficiencia=100),
+            fixture.unit("RC-1", "REC", "Recycle", ["MAT-2"], ["MAT-3"]),
+            fixture.unit("HT-1", "HEAT", "Heater", ["MAT-3"], ["MAT-1"], CalcMode="OutletTemperature",
+                         OutletTemperature=300.0, DeltaP=0.0, Eficiencia=100),
+        ]
+        c = convert_file(fixture.write(tmp_path / "r.dwxmz", streams, units, compounds=("Propane",)))
+        return [n for n in c.notes if "recycle block 'REC' is not converged" in n]
+    assert ring(290.0) == []
+    (note,) = ring(279.0)
+    assert "-11.00 K" in note
+
+
 # ---------------------------------------------------------------------------
 # pure fluids: solved
 # ---------------------------------------------------------------------------
