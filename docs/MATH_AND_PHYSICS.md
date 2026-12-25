@@ -232,6 +232,30 @@ h^E = -R T^2 \left(\frac{\partial (g^E / RT)}{\partial T}\right)_{P, \mathbf{x}}
 s^E = \frac{h^E - g^E}{T}.
 ```
 
+### 4.0 Reference Fugacity and Enthalpy as DWSIM Defines Them (v0.4.0)
+
+The equations above are the textbook form. DWSIM multiplies the liquid fugacity of its activity-coefficient packages by a Poynting factor with the *absolute* pressure difference, unless the file switches it off, and replaces the vapour pressure by Henry's constant $`H_i`$ above the critical temperature (Raoult's law does the latter only):
+
+```math
+\ln\frac{\hat{f}_i^{L}}{x_i} =
+\begin{cases}
+\ln\gamma_i + \ln P_i^{\mathrm{sat}}(T) + \dfrac{V_i^{L}(T)\,\sqrt{(P - P_i^{\mathrm{sat}})^2 + \varepsilon^2}}{RT}, & T < 0.98\,T_{c,i}, \\[2ex]
+\ln H_i(T), \quad H_i = \dfrac{\rho_w/M_w}{H_i^{cp}\exp\!\left[C_i\left(\frac{1}{T} - \frac{1}{298.15\,\mathrm{K}}\right)\right]}, & T > 1.02\,T_{c,i},
+\end{cases}
+```
+
+with $`\rho_w/M_w = 996/18\ \mathrm{kmol/m^3}`$, a linear blend of the two fugacities in between (a switch at $`T_c`$ before DWSIM 5.8), and $`\varepsilon = 100\ \mathrm{Pa}`$ to round the corner for IPOPT. $`H^{cp}`$ and $`C`$ come from Sander's compilation (Atmos. Chem. Phys. 23, 10901, 2023); compounds outside DWSIM's list get nitrogen's values, or an extrapolated vapour pressure in newer versions. The choice is checked against the two-phase streams stored in the file and reported in the conversion notes. Below the coldest stream $`H_i`$ is bent down, so that the bubble point that the smooth VLE formulation solves for stays inside the temperature bounds.
+
+The file also names the enthalpy method:
+
+| Setting | Liquid enthalpy of the model |
+|---|---|
+| Ideal | $`h^{ig} - \Delta h^{vap} + P V^L`$ |
+| Excess | the same $`+\,h^E`$, with DWSIM's $`h^E = -RT^2\sum_i x_i\,\partial\gamma_i/\partial T`$ (each term of the Gibbs–Helmholtz sum weighted with $`\gamma_i`$) |
+| Lee–Kesler (default since 5.8) | $`h^{ig}`$ + departure of the Lee–Kesler (1975) equation of state, for the vapour as well |
+
+The Lee–Kesler departure needs the reduced densities $`y`$ of the simple fluid and of n-octane at $`T_r`$, $`P_r`$: $`P_r/T_r = y\,Z(T_r, y)`$. They are variables of the state block, with that equation as constraint. $`T_r`$ and $`P_r/T_r`$ are limited to the branch of the phase (saturated or metastable), because an absent phase has no root of its own.
+
 ### 4.1 NRTL (Renon & Prausnitz, 1968)
 
 With DWSIM's quadratic interaction energy $`\tau_{ij}(T) = \frac{A_{ij} + B_{ij}T + C_{ij}T^2}{R_{\mathrm{cal}} T}`$, $`\tau_{ij}' = \frac{-A_{ij}/T^2 + C_{ij}}{R_{\mathrm{cal}}}`$, $`G_{ij} = \exp(-\alpha_{ij}\tau_{ij})`$, and auxiliary sums $`S_i = \sum_j x_j G_{ji}`$, $`C_i = \sum_j x_j G_{ji}\tau_{ji}`$:
@@ -419,6 +443,7 @@ Baseline validation over all **175 sample flowsheets** in the DWSIM repository i
 | PR, PR-78 $`\kappa(\omega)`$, SRK cubic & departure functions | [`thermo.py`](../src/dwsim2idaes/thermo.py) | `verify_math.py` Checks 8–10; `test_v02_features.py` |
 | Upstream IDAES/ASL SRK `b = -1.0` Hessian fix | [`thermo.py`](../src/dwsim2idaes/thermo.py) | `verify_math.py` Check 11; `test_srk_and_pr78_*` |
 | NRTL, UNIQUAC, Wilson Gibbs–Duhem & Gibbs–Helmholtz | [`thermo.py`](../src/dwsim2idaes/thermo.py) | `verify_math.py` Checks 12–15; `test_activity_*` |
+| Poynting factor, Henry's law, enthalpy methods, Lee–Kesler | [`correlations.py`](../src/dwsim2idaes/correlations.py), [`thermo.py`](../src/dwsim2idaes/thermo.py), [`lee_kesler.py`](../src/dwsim2idaes/lee_kesler.py) | `test_v040_thermo.py` |
 | Smooth min/max error bound & Underwood LMTD exactness | [`correlations.py`](../src/dwsim2idaes/correlations.py), [`runtime.py`](../src/dwsim2idaes/runtime.py) | `verify_math.py` Checks 16–17 |
 | Isentropic compression, Joule–Thomson, stoichiometry & EO IFT | [`codegen.py`](../src/dwsim2idaes/codegen.py), [`analysis.py`](../src/dwsim2idaes/analysis.py) | `verify_math.py` Checks 18–21; `test_v02_features.py` |
 | 175-sample `validation.jsonl` & README numeric parity | [`docs/validation.jsonl`](validation.jsonl) | `verify_math.py` Check 22 |

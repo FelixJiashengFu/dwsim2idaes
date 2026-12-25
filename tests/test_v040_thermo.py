@@ -16,6 +16,7 @@ from dwsim2idaes import correlations as corr
 from dwsim2idaes import lee_kesler
 from dwsim2idaes import runtime as rt
 from dwsim2idaes import thermo as th
+from dwsim2idaes.ir import PropertyPackage
 from dwsim2idaes.reader import read_flowsheet
 from dwsim2idaes.thermo import build_property_config, enthalpy_mode, thermo_spec
 
@@ -240,8 +241,7 @@ def _liquid_enthalpy(spec, T, x, P=101325.0):
     ({"EnthalpyEntropyCpCvCalculationMode": "Ideal"}, "Ideal", False),
     ({"EnthalpyEntropyCpCvCalculationMode": "Excess"}, "Excess", True),
     ({"EnthalpyEntropyCpCvCalculationMode": "LeeKesler"}, "LeeKesler", False),
-    # both present: the stored enthalpies of such files follow the older setting
-    ({"EnthalpyEntropyCpCvCalculationMode": "LeeKesler", "PP_ENTH_CP_CALC_METHOD": "1"}, "Ideal", False),
+    ({"EnthalpyEntropyCpCvCalculationMode": "LeeKesler", "PP_ENTH_CP_CALC_METHOD": "1"}, "LeeKesler", False),
 ])
 def test_excess_enthalpy_follows_the_file(tmp_path, options, mode, excess):
     path = str(fixture.ethanol_water_flash(tmp_path / "f.dwxml"))
@@ -256,6 +256,36 @@ def test_excess_enthalpy_follows_the_file(tmp_path, options, mode, excess):
     assert abs(with_ - without) > 50.0
     if mode != "LeeKesler":
         assert _liquid_enthalpy(spec, 340.0, x) == (with_ if excess else without)
+
+
+@pytest.mark.parametrize("version, mode", [
+    ("5.8.7344.26098", "Ideal"), ("5.8.7356.18801", "LeeKesler"), ("8.6.8.0", "LeeKesler"), ("", "LeeKesler")])
+def test_file_with_both_enthalpy_settings(version, mode):
+    """The stored enthalpies of Pervaporation (build 7344) and cs2 (build 7356) decide which one counts."""
+    pkg = PropertyPackage(id="p", kind="NRTL", options={
+        "EnthalpyEntropyCpCvCalculationMode": "LeeKesler", "PP_ENTH_CP_CALC_METHOD": "1"})
+    assert enthalpy_mode(pkg, version) == mode
+
+
+@pytest.mark.parametrize("package, version, p0", [
+    ("Raoult", "5.5.6886.1", 101325.0), ("Raoult", "5.6.6975.1", 0.0), ("NRTL", "5.0.6442.1", 0.0),
+    ("NRTL", "5.2.6731.1", 101325.0), ("NRTL", "5.2.6820.1", 0.0), ("NRTL", "8.8.0.0", 0.0)])
+def test_pressure_volume_term_of_the_liquid_enthalpy(tmp_path, package, version, p0):
+    """H_liq = H_ig - Hvap + (P - p0)*V; the stored enthalpies date the change of p0 to zero."""
+    T, P, x = 330.0, 3e5, {"Ethanol": 0.35, "Water": 0.65}
+    path = str(tmp_path / "f.dwxml")
+    tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", T, P, 10.0, x, 0.0)], [], compounds=tuple(x),
+                             package=package,
+                             nrtl={("Ethanol", "Water"): dict(A12=-109.63, A21=1332.31, alpha12=0.3031)})
+    tree.getroot().find("GeneralInfo/BuildVersion").text = version
+    tree.write(path)
+    spec, _ = _spec(path)
+    want = 0.0
+    for j, c in spec["components"].items():
+        ig = corr.enth_ig_value(c["cp_ig"], T, 298.15)
+        want += x[j] * pyo.value(ig - corr.hvap_value(c["hvap"], T, c["tc"])
+                                 + (P - p0) / corr.dens_liq_value(c["dens_liq"], T, c["tc"], c["pc"]))
+    assert _liquid_enthalpy(spec, T, x, P) == pytest.approx(want, abs=1e-6)
 
 
 @pytest.mark.parametrize("package", ["PengRobinson", "SRK", "Raoult"])
@@ -443,6 +473,50 @@ def test_choice_of_henry_constants(tmp_path, compounds, cas, version, stored, ex
     assert (e["hcp"], e["c"]) == expected
 
 
+def _extrapolated(spec, key, T):
+    c = spec["components"][key]
+    return math.exp(pyo.value(corr.ln_psat_value(c["psat"], T, c["tc"], c["pc"], c["omega"])))
+
+
+def test_file_whose_dwsim_extrapolated_the_vapour_pressure(tmp_path):
+    """DWSIM 7.4 (sample with an electrolysis cell): y*P/x of oxygen is the vapour pressure equation, 100 times
+    below Henry's constant.  Methane, with too little in the liquid to tell, follows."""
+    T, P = 303.0, 101325.0
+    probe, _ = _spec(_with_gas(tmp_path / "p.dwxml", "Methane", T, 1e-12, 0.9, version="7.4.0.0"))
+    psat = _extrapolated(probe, "Methane", T)
+    z = {"Methane": 0.4, "Hydrogen": 0.1, "Water": 0.5}
+    y = {"Methane": 0.6, "Hydrogen": 0.37, "Water": 0.03}
+    x = {"Methane": y["Methane"] * P / psat, "Hydrogen": 1e-16}
+    x["Water"] = 1.0 - sum(x.values())
+    path = tmp_path / "e.dwxml"
+    tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", T, P, 10.0, z, 0.5, x=x, y=y)], [],
+                             compounds=tuple(z), package="NRTL",
+                             nrtl={("Methane", "Water"): dict(A12=500.0, A21=300.0, alpha12=0.3)})
+    tree.getroot().find("GeneralInfo/BuildVersion").text = "7.4.0.0"
+    tree.write(path)
+    spec, _ = _spec(path)
+    for gas in ("Methane", "Hydrogen"):
+        assert _entry(spec, gas) == {"psat": True, "switch": None}
+        assert any(gas in n and "extrapolated" in n and "did the same" in n for n in spec["notes"])
+    # DWSIM multiplies it neither by the activity coefficient nor by the Poynting factor
+    comp = {"Methane": 1e-4, "Hydrogen": 1e-4, "Water": 1.0 - 2e-4}
+    _, b = _state(spec, T, P, comp)
+    _set_phases(b, comp, comp)
+    assert pyo.value(b.fug_phase_comp["Liq", "Methane"]) == pytest.approx(1e-4 * psat, rel=1e-9)
+
+
+@pytest.mark.parametrize("version, switch, psat", [
+    ("8.8.0.0", None, False), ("8.8.0.0", "true", False), ("8.8.0.0", "false", True), ("9.0.4.0", None, True)])
+def test_when_an_unlisted_compound_keeps_its_vapour_pressure(tmp_path, compounds, version, switch, psat):
+    compounds(Gas=_compound("1-23-4", 40.0, 304.21, 7383000.0, 0.22))
+    path = _with_gas(tmp_path / "g.dwxml", "Gas", 330.0, 1e-12, 0.9, version=version)
+    if switch:
+        _edit_package(path, {"UseHenryConstants": switch})
+    spec, _ = _spec(path)
+    assert bool(_entry(spec, "Gas").get("psat")) is psat
+    assert any("extrapolated" in n and "instead" not in n for n in spec["notes"]) is psat
+
+
 def test_compound_that_crosses_its_critical_temperature(tmp_path, compounds):
     """Dimethyl ether is liquid at 320 K and dissolved gas at 400.9 K (DWSIM: y*P/x = 3.421e10 Pa)."""
     psat = dict(VaporPressureEquation=101, Vapor_Pressure_Constant_A=44.704, Vapor_Pressure_Constant_B=-3525.6,
@@ -490,6 +564,7 @@ def test_bubble_point_of_a_gas_stays_inside_the_temperature_bounds(tmp_path):
     e, t_lo = _entry(spec, "Hydrogen"), spec["bounds"]["temperature"][0]
     ln_h = lambda T: pyo.value(corr.ln_henry_value(e, T))
     assert ln_h(t_lo) < math.log(1e4)                                 # below any pressure of the file
+    assert math.exp(-ln_h(32.0)) ** 2 < 1e200                         # no underflow at IDAES' starting point
     for T in (270.0, 300.0, 400.0):                                   # untouched where streams are
         assert ln_h(T) == pytest.approx(math.log(_henry_pa(7.8e-6, 530.0, T)), abs=1e-6)
 
@@ -502,9 +577,9 @@ def test_gas_keeps_its_henry_constant_in_streams_without_it(tmp_path):
     """
     path = tmp_path / "h.dwxml"
     cold = fixture.stream("MAT-cold", "COLD", 334.0, 19323.0, 1.0, {"Hydrogen": 0.0, "Water": 1.0}, 1.0)
-    tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", 480.0, 2e6, 10.0, {"Hydrogen": 0.5, "Water": 0.5}, 0.5,
-                                             x={"Hydrogen": 1e-4, "Water": 1 - 1e-4}, y={"Hydrogen": 0.94, "Water": 0.06}),
-                              cold], [], compounds=("Hydrogen", "Water"), package="Raoult")
+    feed = fixture.stream("MAT-in", "FEED", 480.0, 2e6, 10.0, {"Hydrogen": 0.5, "Water": 0.5}, 0.5,
+                          x={"Hydrogen": 1e-4, "Water": 1 - 1e-4}, y={"Hydrogen": 0.94, "Water": 0.06})
+    tree = fixture.build_xml([feed, cold], [], compounds=("Hydrogen", "Water"), package="Raoult")
     tree.write(path)
     spec, _ = _spec(path)
     e = _entry(spec, "Hydrogen")
@@ -525,6 +600,23 @@ def test_state_block_initialisation_is_repeated_with_warm_start_options(monkeypa
     monkeypatch.setattr(rt, "_restore", lambda s: calls.append(s))
     rt._init_state_block(Block(), 0)
     assert calls == [None, "start", rt.WARM_START]
+
+
+def test_bubble_and_dew_point_estimates_do_not_start_at_hydrogens_critical_point(tmp_path):
+    """IDAES starts at 32 K and gives up after 30 Newton steps, at 37 K."""
+    spec, _ = _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94, extra=(300.0,)))
+    P, z = 1e6, {"Hydrogen": 0.4, "Water": 0.6}
+    _, b = _state(spec, 341.3, P, z)
+    comps = list(z)
+    args = (pyo.units.K, comps, [], "Liq")
+    dew = th.generic_property.estimate_Tdew(b, *args)
+    f = lambda key, T: math.exp(pyo.value(th._ln_liquid_ref(spec["components"][key], T)))
+    assert sum(z[j] * P / f(j, dew) for j in z) == pytest.approx(1.0, rel=1e-4)
+    bubble = th.generic_property.estimate_Tbub(b, *args)
+    assert sum(z[j] * f(j, bubble) for j in z) == pytest.approx(P, rel=1e-3)
+    assert spec["bounds"]["temperature"][0] < bubble < 300.0 < dew
+    # the function of IDAES still serves other packages
+    assert th._IDAES_ESTIMATES["estimate_Tdew"](b, *args) < 50.0
 
 
 @pytest.mark.solve
@@ -667,3 +759,52 @@ def test_lee_kesler_flash_solves(tmp_path):
             h = lee_kesler.departures(phase, T, 101325.0, x, crit)[0] + sum(
                 x[j] * pyo.value(corr.enth_ig_value(c["cp_ig"], T, 298.15)) for j, c in spec["components"].items())
             assert pyo.value(b.enth_mol_phase[phase]) == pytest.approx(h, abs=0.05)
+
+
+# Modules that write a state into a block and read its enthalpy without solving have to call
+# refresh_lee_kesler() in between.  They are developed on other branches, so each check is
+# skipped until its module is there.
+_LK_STATES = [(355.0, 101325.0), (300.0, 2e5), (330.0, 101325.0)]
+
+
+def _lk_enthalpy(spec, phase, T, P, x):
+    crit = {k: (c["tc"], c["pc"], c["omega"]) for k, c in spec["components"].items()}
+    return lee_kesler.departures(phase, T, P, x, crit)[0] + sum(
+        x[j] * pyo.value(corr.enth_ig_value(c["cp_ig"], T, 298.15)) for j, c in spec["components"].items())
+
+
+def test_audit_refreshes_the_densities(tmp_path):
+    audit = pytest.importorskip("dwsim2idaes.audit")
+    x = {"Ethanol": 0.35, "Water": 0.65}
+    mw = sum(x[j] * float(fixture.COMPOUNDS[j]["Molar_Weight"]) for j in x)
+    probe, _ = _spec(_lk_file(tmp_path, [fixture.stream("MAT-0", "S0", 355.0, 101325.0, 1.0, x, 0.0)]))
+    path = _lk_file(tmp_path, [
+        fixture.stream(f"MAT-{i}", f"S{i}", T, P, 1.0, x, 0.0, h=_lk_enthalpy(probe, "Liq", T, P, x) / mw)
+        for i, (T, P) in enumerate(_LK_STATES)])
+    rows = [s["checks"]["enthalpy"]["deviation"] for s in audit.audit_file(path).streams]
+    assert len(rows) == 3 and max(map(abs, rows)) < 1.0
+
+
+def test_column_profile_refreshes_the_densities(tmp_path):
+    column = pytest.importorskip("dwsim2idaes.column")
+    x = {"Ethanol": 0.35, "Water": 0.65}
+    spec, _ = _spec(_lk_file(tmp_path, [fixture.stream("MAT-0", "S0", 355.0, 101325.0, 1.0, x, 0.0)]))
+    T, P = zip(*_LK_STATES)
+    out = column.evaluate_profile(*(build_property_config(spec, phases=p) for p in ("Liq", "Vap")),
+                                  list(x), T, P, [list(x.values())] * 3, [list(x.values())] * 3)
+    for j in range(3):
+        assert out["h_liquid"][j] == pytest.approx(_lk_enthalpy(spec, "Liq", T[j], P[j], x), abs=0.5)
+        assert out["h_vapor"][j] == pytest.approx(_lk_enthalpy(spec, "Vap", T[j], P[j], x), abs=0.5)
+
+
+def test_shortcut_column_refreshes_the_densities(tmp_path):
+    shortcut = pytest.importorskip("dwsim2idaes.shortcut")
+    x = {"Ethanol": 0.35, "Water": 0.65}
+    spec, _ = _spec(_lk_file(tmp_path, [fixture.stream("MAT-0", "S0", 355.0, 101325.0, 1.0, x, 0.0)]))
+    m = pyo.ConcreteModel()
+    m.fs = FlowsheetBlock(dynamic=False)
+    m.fs.p = GenericParameterBlock(**build_property_config(spec, phases="Liq"))
+    m.fs.s = m.fs.p.build_state_block([0], defined_state=True)
+    for T, P in _LK_STATES:
+        shortcut._load_state(m.fs.s[0], "Liq", 1.0, T, P, x)
+        assert pyo.value(m.fs.s[0].enth_mol) == pytest.approx(_lk_enthalpy(spec, "Liq", T, P, x), abs=0.5)
