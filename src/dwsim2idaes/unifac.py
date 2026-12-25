@@ -225,15 +225,17 @@ def group_contribution_spec(fs: Flowsheet, model: str, names) -> Tuple[dict, Lis
     key = {n: fs.compounds[n].key for n in names}
     stored = {key[n]: getattr(fs.compounds[n], f"{model.lower()}_groups") for n in names}
     spec, notes = unifac_spec(model, stored, {k: n for n, k in key.items()})
-    cold, hot = [], []
+    cold, hot, crossing = [], [], []
     for n in names:
         if key[n] in spec["r"]:
             continue
         seen = [s for s in fs.streams.values() if s.z.get(n, 0.0) > 1e-12 and s.temperature > 0]
         # the K-value matters where both phases exist, so those streams decide if there are any
         seen = [s for s in seen if 1e-4 < s.vapor_fraction < 1.0 - 1e-4] or seen
-        supercritical = any(s.temperature >= 0.98 * fs.compounds[n].tc for s in seen)
-        (hot if supercritical else cold).append(n)
+        supercritical = [s.temperature >= 0.98 * fs.compounds[n].tc for s in seen]
+        (hot if any(supercritical) else cold).append(n)
+        if any(supercritical) and not all(supercritical):
+            crossing.append(n)
     spec["wilson_k"] = [key[n] for n in cold]
     if cold:
         notes.append(
@@ -243,6 +245,10 @@ def group_contribution_spec(fs: Flowsheet, model: str, names) -> Tuple[dict, Lis
         notes.append(
             f"{model}: DWSIM has no groups for {', '.join(hot)}. As they occur above their critical temperature, "
             "they get no activity coefficient, and as in DWSIM they are left out of the group sums")
+    if crossing:
+        notes.append(
+            f"{model}: {', '.join(crossing)} also occurs below the critical temperature. DWSIM takes Wilson's K-value "
+            "there; the model uses the vapour pressure without activity coefficient, a few percent apart")
     return spec, notes
 
 

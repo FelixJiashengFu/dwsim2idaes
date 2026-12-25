@@ -368,6 +368,114 @@ def test_generated_script_carries_law_mesh_and_specifications(tmp_path):
     assert "Reactor_PFR" in codegen.SUPPORTED_UNITS and "Reactor_CSTR" in codegen.SUPPORTED_UNITS
 
 
+def catalytic(numerator, denominator="1.0"):
+    return dict(rtype="Heterogeneous_Catalytic", CatalystLoading=1000.0, CatalystVoidFraction=0.4,
+                CatalystAmount=2000.0, law={"ReactionBasis": "PartialPress", "ConcUnit": "bar", "VelUnit": "mol/[kg.s]",
+                                            "RateEquationNumerator": numerator, "RateEquationDenominator": denominator})
+
+
+@pytest.mark.parametrize("kind", ["Reactor_PFR", "Reactor_CSTR"])
+@pytest.mark.parametrize("change", [
+    catalytic("exp(34200-31266/T)*R1"), catalytic("R1*(1.0/(T-T))"), catalytic("log(R1-100.0)"),
+    catalytic("exp((R1-2.0)^0.5)"), dict(orders=FIRST_ORDER, law={"A_Forward": 0.05, "E_Forward": -1e9}),
+])
+def test_a_rate_without_a_value_leaves_only_the_reactor_out(tmp_path, kind, change):
+    """These raised OverflowError, ZeroDivisionError, ... out of convert(), which v0.3.1 converted with a cut."""
+    path = reactor_file(tmp_path / "a.dwxml", kind=kind, out={"Ethanol": 2.0, ISO: 2.0}, sink=True, **change)
+    c = convert(read_flowsheet(path), cut_unsupported=True)
+    assert c.cut_units == ["RX-1"] and any("is not a finite number at 500.00 K" in n for n in c.notes)
+
+
+def test_an_infinite_or_missing_rate_does_not_reach_the_integrator(tmp_path):
+    """LSODA never returns from an infinite derivative, least_squares raises ValueError."""
+    path, _ = first_order(tmp_path / "a.dwxml")
+    rate = case_of(path).laws[0]
+    for bad in (math.inf, math.nan):
+        rate.law["forward"]["A"] = bad
+        with pytest.raises(K.KineticsError, match="not a finite number"):
+            rate({"Ethanol": 24.0, "Isomer": 0.0}, 500.0)
+
+
+def test_absurdly_fast_rates_end_the_integration(tmp_path):
+    path = reactor_file(tmp_path / "a.dwxml", out={"Ethanol": 0.0, ISO: 4.0}, orders=FIRST_ORDER,
+                        law={"A_Forward": 1e150})
+    fs = read_flowsheet(path)
+    assert "too fast to be integrated" in K.blocker(fs, fs.unit_by_tag("RX-1"))
+
+
+def test_a_composition_that_is_not_a_number_is_refused(tmp_path):
+    path, _ = first_order(tmp_path / "a.dwxml")
+    fs = read_flowsheet(path)
+    next(s for s in fs.streams.values() if s.tag == "PRODUCT").z["Ethanol"] = math.nan
+    assert "composition" in K.blocker(fs, fs.unit_by_tag("RX-1"))
+
+
+def parallel_file(path, k_side, k_side_saved, **law):
+    """A -> B with k = 0.05 1/s and A -> C with ``k_side``; the saved outlet belongs to ``k_side_saved``."""
+    k = 0.05 + k_side_saved
+    x = 4.0 * (1.0 - math.exp(-k * 2.0 / (4.0 * R * 500.0 / 1e5)))
+    common = dict(base="Ethanol", type="Kinetic", phase="Vapor", orders=FIRST_ORDER)
+    return reactor_file(path, feed={"Ethanol": 4.0, ISO: 0.0, "Propane": 0.0},
+                        out={"Ethanol": 4.0 - x, ISO: x * 0.05 / k, "Propane": x * k_side_saved / k}, reactions=[
+        dict(common, id="R1", name="main", stoich={"Ethanol": -1.0, ISO: 1.0}, law={"A_Forward": 0.05}),
+        dict(common, id="R2", name="side", stoich={"Ethanol": -1.0, "Propane": 1.0}, law=dict(law, A_Forward=k_side))])
+
+
+def test_the_main_reaction_does_not_hide_a_wrong_by_product(tmp_path):
+    """Three times the saved by-product is only 0.8 % of the largest change, below CHECK_TOL."""
+    def blocked(name, *a, **kw):
+        fs = read_flowsheet(parallel_file(tmp_path / name, *a, **kw))
+        return K.blocker(fs, fs.unit_by_tag("RX-1"))
+    assert blocked("ok.dwxml", 2e-4, 2e-4) is None
+    assert "change of Propane 0.02156 mol/s calculated against 0.007223 saved" in blocked("a.dwxml", 6e-4, 2e-4)
+    assert "change of Propane" in blocked("b.dwxml", 1e-9, 2e-4)
+    # a by-product too small for that: the unit of its rate must not be guessed ...
+    assert "states no unit" in blocked("c.dwxml", 3e-5, 2e-5, VelUnit="")
+    # ... and with a stated unit a note tells how little the saved outlet says about it
+    c = convert(read_flowsheet(parallel_file(tmp_path / "d.dwxml", 3e-5, 2e-5)))
+    assert any("rates of single reactions poorly" in n and "'side' (only to about 33%)" in n and "'main'" not in n
+               for n in c.notes)
+    c = convert(read_flowsheet(tmp_path / "ok.dwxml"))
+    assert not any("poorly" in n for n in c.notes)
+
+
+def test_an_extra_volume_step_must_not_hide_a_wrong_rate_constant(tmp_path):
+    """With dV = 1 one step more is a second reactor: half the rate constant gave the saved outlet."""
+    n, x = 4.0, 1.0 - math.exp(-0.05 * 2.0 / (4.0 * R * 500.0 / 1e5))
+    path = reactor_file(tmp_path / "a.dwxml", orders=FIRST_ORDER, law={"A_Forward": 0.025}, dV=1.0,
+                        out={"Ethanol": n * (1 - x), ISO: n * x})
+    fs = read_flowsheet(path)
+    assert "does not reproduce the saved outlet" in K.blocker(fs, fs.unit_by_tag("RX-1"))
+
+
+@pytest.mark.parametrize("order, reason", [(0.5, "no practical mesh"), (0.9, "Ethanol reacts away completely")])
+def test_a_reactor_the_model_could_not_represent_is_refused_before_the_conversion(tmp_path, order, reason):
+    """Its feed must not leave a compound in the model of the other units (order 0.5), and an order below
+    one has no derivative at zero, where IPOPT gave up (order 0.9)."""
+    path = reactor_file(tmp_path / "a.dwxml", orders={"Ethanol": (order, 0)}, law={"A_Forward": 5.0},
+                        out={"Ethanol": 0.0, ISO: 4.0}, sink=True)
+    fs = read_flowsheet(path)
+    assert reason in K.blocker(fs, fs.unit_by_tag("RX-1"))
+    c = convert(fs, cut_unsupported=True)
+    assert c.cut_units == ["RX-1"] and list(c.thermo["components"]) == ["Isomer"]
+
+
+def test_compounds_no_stream_contains_and_a_headspace_are_refused(tmp_path):
+    other = dict(id="R2", name="other", base="Methane", type="Kinetic", phase="Vapor", orders={"Methane": (1, 0)},
+                 stoich={"Methane": -1.0, "Hydrogen": 2.0}, law={"A_Forward": 0.1})
+    main = dict(id="R1", name="main", base="Ethanol", type="Kinetic", phase="Vapor", orders=FIRST_ORDER,
+                stoich={"Ethanol": -1.0, ISO: 1.0}, law={"A_Forward": 0.05})
+    x = 4.0 * (1.0 - math.exp(-0.05 * 2.0 / (4.0 * R * 500.0 / 1e5)))
+    none = {"Methane": 0.0, "Hydrogen": 0.0}
+    fs = read_flowsheet(reactor_file(tmp_path / "a.dwxml", feed={"Ethanol": 4.0, ISO: 0.0, **none},
+                                     out={"Ethanol": 4.0 - x, ISO: x, **none}, reactions=[main, other]))
+    assert "needs Methane, Hydrogen" in K.blocker(fs, fs.unit_by_tag("RX-1"))
+    fs = read_flowsheet(reactor_file(tmp_path / "b.dwxml", kind="Reactor_CSTR", vapor=0.0, phase="Liquid", T=320.0,
+                                     out={"Ethanol": 2.0, ISO: 2.0}, orders=FIRST_ORDER, law={"A_Forward": 0.05},
+                                     Headspace=0.5))
+    assert "headspace" in K.blocker(fs, fs.unit_by_tag("RX-1"))
+
+
 # ---------------------------------------------------------------------------
 # solved models
 # ---------------------------------------------------------------------------
@@ -487,3 +595,40 @@ def test_converted_pfr_answers_to_changed_conditions(tmp_path):
     v.model.fs.u_RX_1.volume.fix(4.0)
     assert rt._ok(rt.solve(v.model))
     assert 1.0 - out_flow(v, "Ethanol") / 4.0 == pytest.approx(1.0 - (1.0 - x) ** 2, abs=2e-5)
+
+
+@pytest.mark.solve
+def test_vapour_cstr_gives_the_exact_conversion(tmp_path):
+    """A -> 2 B: n X = V k c with c = P/(R T) (1 - X)/(1 + X), a quadratic in X."""
+    n, V, k, c0 = 4.0, 2.0, 0.05, 1e5 / (R * 500.0)
+    a = V * k * c0 / n                                                    # X (1 + X) = a (1 - X)
+    X = (-(1.0 + a) + math.sqrt((1.0 + a) ** 2 + 4.0 * a)) / 2.0
+    path = reactor_file(tmp_path / "a.dwxml", kind="Reactor_CSTR", stoich={"Ethanol": -1.0, ISO: 2.0},
+                        orders=FIRST_ORDER, law={"A_Forward": k}, out={"Ethanol": n * (1 - X), ISO: 2 * n * X})
+    v = validate(convert(read_flowsheet(path)), keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0 and not v.init_failed
+    assert 1.0 - out_flow(v, "Ethanol") / n == pytest.approx(X, abs=1e-7)
+
+
+@pytest.mark.solve
+def test_adiabatic_pfr_against_an_independent_integration(tmp_path):
+    """Endothermic isomerisation of an ideal gas: dX/dV and dT/dV = -dH/cp dX/dV, integrated here."""
+    from scipy.integrate import solve_ivp
+    from dwsim2idaes import correlations as corr
+    path, _ = first_order(tmp_path / "a.dwxml")
+    gas = case_of(path).fluid.comps[0]["cp_ig"]
+    n, V, T0, A, E, dH = 4.0, 2.0, 500.0, 2e4, 5e4, 1000.0 * (HF[ISO] - HF["Ethanol"])
+
+    def slope(_, y):
+        X, T = y
+        cp = (corr.enth_ig_value(gas, T + 0.01, 298.15) - corr.enth_ig_value(gas, T - 0.01, 298.15)) / 0.02
+        dX = A * math.exp(-E / (8.314 * T)) * (1.0 - X) * 1e5 / (R * T) / n
+        return [dX, -dH / cp * dX]
+    X, T = solve_ivp(slope, (0.0, V), [0.0, T0], rtol=1e-9, atol=1e-9).y[:, -1]
+    assert T < 400.0
+    path = reactor_file(tmp_path / "b.dwxml", orders=FIRST_ORDER, law={"A_Forward": A, "E_Forward": E}, T_out=T,
+                        ReactorOperationMode="Adiabatic", out={"Ethanol": n * (1 - X), ISO: n * X})
+    v = validate(convert(read_flowsheet(path)), keep_model=True)
+    assert v.optimal and not v.init_failed
+    assert 1.0 - out_flow(v, "Ethanol") / n == pytest.approx(X, abs=1e-5)
+    assert v.model.fs.u_RX_1.outlet.temperature[0].value == pytest.approx(T, abs=5e-3)

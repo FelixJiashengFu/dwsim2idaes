@@ -31,6 +31,8 @@ VF_TOL = 0.01
 # point, and for a nearly pure fluid, the smoothing of the VLE formulation and the
 # solver tolerance move the split at practically the same temperature.
 T_TOL = 0.1
+# A stream with a compound above this mole fraction can boil completely within T_TOL
+NEARLY_PURE = 0.99
 # streams below this share of the largest flow in the model are not checked
 NEGLIGIBLE_FLOW = 1e-6
 # ln K below this for every compound: both phases are the same fluid
@@ -699,6 +701,11 @@ def _check_block(sb, tol: float, t_tol: float, saturated: Optional[str] = None) 
     x, y = (np.array([max(pyo.value(sb.mole_frac_phase_comp[p, j]), _TINY) for j in model.comps])
             for p in ("Liq", "Vap"))
     with _untouched(sb):
+        if z.max() / z.sum() > NEARLY_PURE and {
+                flash(model, T + dt, z).phase for dt in (-t_tol, t_tol)} == {"Liq", "Vap"}:
+            # compare_split() would accept every split, which confirms none
+            raise NotConverged(f"a nearly pure fluid at its boiling point: within {t_tol:g} K the flash "
+                               "goes from all liquid to all vapour")
         found, ok = compare_split(model, T, z, row["vapor_fraction"], x, y, tol, t_tol)
         if saturated:
             T_sat = pyo.value(sb.component(f"temperature_{saturated}")[model.pair])
