@@ -1187,8 +1187,9 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     plans: Dict[str, UnitPlan] = {}
     for uid, u in list(converted.items()):
         try:
-            plans[uid] = HANDLERS[u.kind](ctx, u)
-            purefluid.adapt_unit(ctx, u, plans[uid], thermo_packages)
+            plan = HANDLERS[u.kind](ctx, u)
+            purefluid.adapt_unit(ctx, u, plan, thermo_packages)
+            plans[uid] = plan
         except ConversionError as e:
             if not cut_unsupported:
                 problems.extend(e.problems)
