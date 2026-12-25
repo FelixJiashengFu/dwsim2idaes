@@ -45,7 +45,7 @@ from .thermo import CUBIC_MODELS, SUPPORTED_PACKAGES, build_property_config
 _log = logging.getLogger("dwsim2idaes")
 
 LIQUID, VAPOUR, TWO_PHASE = "liquid", "vapour", "two-phase"
-_REGIME = {"L": LIQUID, "V": VAPOUR, "2": TWO_PHASE}
+REGIME_OF = {"L": LIQUID, "V": VAPOUR, "2": TWO_PHASE}
 
 # unit operations whose IDAES counterpart works with one closing equation per state
 SUPPORTED_KINDS = {
@@ -213,16 +213,26 @@ def is_pure_state(sb) -> bool:
     return getattr(sb, "dwsim_regime", None) is not None
 
 
-def _pure_states(block) -> List:
-    out = []
-    for b in block.component_objects(pyo.Block, descend_into=True):
-        if isinstance(b, StateBlock):
-            out += [sb for sb in b.values() if is_pure_state(sb)]
-    return out
+def _all_states(block) -> List:
+    return [sb for b in block.component_objects(pyo.Block, descend_into=True)
+            if isinstance(b, StateBlock) for sb in b.values()]
+
+
+def _own_states(block) -> List:
+    """The states this module and :mod:`steam` start from their own guess."""
+    return [sb for sb in _all_states(block) if hasattr(sb, "dwsim_guess")]
 
 
 def is_pure_unit(unit) -> bool:
-    return bool(_pure_states(unit))
+    """True for a unit that :func:`initialize_unit` has to initialise."""
+    return bool(_own_states(unit))
+
+
+def vapor_fraction(sb) -> float:
+    """Molar vapour fraction of any state block of a converted model."""
+    if hasattr(sb, "vapor_frac"):       # Helmholtz package: one mixed phase
+        return pyo.value(sb.vapor_frac)
+    return pyo.value(sb.phase_frac["Vap"]) if "Vap" in sb.phase_list else 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -364,9 +374,14 @@ def _port_state(unit, name: str):
 # ---------------------------------------------------------------------------
 def _seed(sb):
     """Write the regime's own consistent state into the free variables of a state block."""
+    from . import steam
+    if steam.is_steam_state(sb):
+        steam.seed(sb)
+        return
     g = sb.dwsim_guess
     if g is None:
         return
+
     def put(var, value):
         if not var.fixed and value is not None and math.isfinite(value):
             var.set_value(value, skip_validation=True)
@@ -388,7 +403,7 @@ def _seed_heat_exchanger(unit, t):
     for name in ("hot_side", "cold_side"):
         side = getattr(unit, name)
         ins, out = side.properties_in[t], side.properties_out[t]
-        if is_pure_state(ins) and not side.heat[t].fixed:
+        if hasattr(ins, "dwsim_guess") and not side.heat[t].fixed:
             q = pyo.value(sum(out.get_enthalpy_flow_terms(p) for p in out.phase_list)
                           - sum(ins.get_enthalpy_flow_terms(p) for p in ins.phase_list))
             side.heat[t].set_value(q)
@@ -420,10 +435,12 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
     """
     from . import runtime as rt
     t = unit.flowsheet().time.first()
-    states = _pure_states(unit)
+    states = _own_states(unit)
     held = []
     for sb in states:
         _seed(sb)
+        if not is_pure_state(sb):
+            continue
         quality = sb.phase_frac["Vap"]
         if sb.config.defined_state and not quality.fixed and _splitter_of(sb) is None:
             quality.fix()              # comes from the unit upstream in the full model
@@ -436,6 +453,9 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
         if hasattr(unit, "hot_side"):
             _seed_heat_exchanger(unit, t)
         if len(states) == len(_all_states(unit)):
+            rt._seed_isentropic_state(unit, t)
+            for sb in states:           # that copied the outlet into the isentropic state
+                _seed(sb)
             rt._seed_energy_terms(unit, t)
             return _solve_square(unit)
         return rt._direct_unit_init(unit, outlvl)
@@ -446,19 +466,15 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
             v.unfix()
 
 
-def _all_states(unit) -> List:
-    return [sb for b in unit.component_objects(pyo.Block, descend_into=True)
-            if isinstance(b, StateBlock) for sb in b.values()]
-
-
 def _solve_square(unit) -> bool:
     from . import runtime as rt
     freed = ComponentSet()
     for port in unit.component_objects(Port, descend_into=False):
         if "inlet" in port.local_name:
             for v in port.iter_vars(fixed=False):
-                v.fix()
-                freed.add(v)
+                if v.is_variable_type():
+                    v.fix()
+                    freed.add(v)
     try:
         return rt.dof(unit) == 0 and rt._quiet_solve(unit)
     finally:
@@ -477,7 +493,9 @@ def check_regimes(m) -> List[dict]:
     exist there: give the state its new regime in ``PURE_STATES`` and solve again.
     """
     out = []
-    for sb in _pure_states(m):
+    for sb in _own_states(m):
+        if not is_pure_state(sb):
+            continue
         F, T, P = (pyo.value(v) for v in (sb.flow_mol, sb.temperature, sb.pressure))
         vf = pyo.value(sb.phase_frac["Vap"])
         d = sb.params.get_component(_compound(sb)).config.parameter_data["dwsim"]
@@ -507,12 +525,15 @@ class PurePlan:
 
     def __init__(self):
         self.packages: Dict[str, Tuple[str, str]] = {}       # attribute -> (package key, compound key)
+        self.used: set = set()                               # attributes of the packages in use
         self.states: Dict[str, PureState] = {}               # state block path -> state
         self.ports: Dict[str, List[str]] = {}                # IDAES unit -> its ports on such a package
         self.classes: Dict[str, str] = {}                    # IDAES unit -> class name
         self.units: List[str] = []                           # DWSIM tags
         self.links: List[str] = []                           # arcs that hand over a phase split
         self.qualities: Dict[str, float] = {}                # state path -> vapour fraction to fix
+        from .steam import SteamPlan
+        self.steam = SteamPlan()                             # units on DWSIM's steam tables
 
     def __bool__(self):
         return bool(self.states)
@@ -521,12 +542,12 @@ class PurePlan:
         unit, _, port = path.rpartition(".")
         return port in self.ports.get(unit, ())
 
-    def state_path(self, port_path: str) -> Optional[str]:
+    def state_of_port(self, port_path: str) -> Optional[str]:
         """The state block behind a port (paths below ``m.fs``), if it is a pure-fluid one."""
         if not self.has_port(port_path):
             return None
         unit, _, port = port_path.rpartition(".")
-        return _state_path(self.classes[unit], unit, port)
+        return state_path(self.classes[unit], unit, port)
 
 
 def _flowing(ctx, streams) -> List:
@@ -562,6 +583,9 @@ def package_for(ctx, streams, pkg_key: str, package_kind: str, saturated: bool) 
     ``saturated``: the unit specifies or computes a phase split, so even streams that
     DWSIM found in a single phase need a state with a defined split.
     """
+    if package_kind == "SteamTables":
+        from . import steam
+        return steam.package_for(ctx, streams)
     name = single_compound(ctx, streams)
     if name is None or not (saturated or changes_phase(ctx, streams, package_kind)):
         return None
@@ -576,7 +600,18 @@ _SIDE = re.compile(r'(hot|cold)_side=\{"property_package": (m\.fs\.\w+)')
 _PACKAGE = re.compile(r"property_package=(m\.fs\.\w+)")
 
 
-def _state_path(cls: str, unit: str, port: str) -> Optional[str]:
+def unit_blocks(plan) -> Dict[str, Tuple[str, Dict[str, str]]]:
+    """IDAES units a plan builds -> (class, {heat exchanger side or "": property package})."""
+    blocks = {}
+    for line in plan.build:
+        m = _BUILD.match(line)
+        if m:
+            sides = dict(_SIDE.findall(line))
+            blocks[m[1]] = (m[2], sides or {"": "".join(_PACKAGE.findall(line)[:1])})
+    return blocks
+
+
+def state_path(cls: str, unit: str, port: str) -> Optional[str]:
     """State block behind a port of an IDAES unit (None for the phase outlets of a Flash)."""
     if port in ("vap_outlet", "liq_outlet"):
         return None
@@ -593,32 +628,30 @@ def _state_path(cls: str, unit: str, port: str) -> Optional[str]:
 def adapt_unit(ctx, u, plan, thermo_packages: Dict[str, dict]) -> None:
     """Work out the regimes of a converted unit, and exchange specifications that do
     not define a boiling pure fluid (a temperature) for the DWSIM vapour fraction."""
+    from . import steam
+    steam.adapt_unit(ctx, u, plan)
     pure = ctx.pure
     if not any(attr in line for attr in pure.packages for line in plan.build):
         return
     fluids = {attr: PureFluid(thermo_packages[key or "default"], comp)
               for attr, (key, comp) in pure.packages.items()}
-    blocks = {}                         # IDAES unit -> (class, {side or "": package})
-    for line in plan.build:
-        m = _BUILD.match(line)
-        if m:
-            sides = dict(_SIDE.findall(line))
-            blocks[m[1]] = (m[2], sides or {"": "".join(_PACKAGE.findall(line)[:1])})
-            pure.classes[m[1]] = m[2]
+    blocks = unit_blocks(plan)
 
     def fluid_at(name, port="") -> Optional[PureFluid]:
         cls, packages = blocks[name]
         return fluids.get(packages.get(port.split("_")[0] if cls == "HeatExchanger" else "", ""))
 
+    # collected here and handed to ``pure`` at the end: a unit that fails is cut out
     states: Dict[str, PureState] = {}
+    own_ports: Dict[str, List[str]] = {}
     for ports, ids in ((plan.in_ports, u.inlets), (plan.out_ports, u.outlets)):
         for idx, port_path in ports.items():
             name, port = port_path.split(".")
             fluid = fluid_at(name, port)
             if fluid is None:
                 continue
-            pure.ports.setdefault(name, []).append(port)
-            path = _state_path(blocks[name][0], name, port)
+            own_ports.setdefault(name, []).append(port)
+            path = state_path(blocks[name][0], name, port)
             if path is not None and idx in ids:
                 states[path] = _stream_state(ctx, u, ctx.stream(ids[idx]), fluid)
 
@@ -641,10 +674,13 @@ def adapt_unit(ctx, u, plan, thermo_packages: Dict[str, dict]) -> None:
     for _, a, b in plan.internal_arcs:
         for path in (a, b):
             name, port = path.split(".")
-            if fluid_at(name, port) is not None and port not in pure.ports.setdefault(name, []):
-                pure.ports[name].append(port)
+            if fluid_at(name, port) is not None and port not in own_ports.setdefault(name, []):
+                own_ports[name].append(port)
     plan.specs = [_adapt_spec(ctx, u, line, plan.key, states) for line in plan.specs]
+    pure.classes.update({name: cls for name, (cls, _) in blocks.items()})
     pure.units.append(u.tag)
+    pure.used |= {attr for attr in pure.packages for line in plan.build if re.search(attr + r"\b", line)}
+    pure.ports.update(own_ports)
     pure.states.update(states)
 
 
@@ -662,7 +698,7 @@ def _stream_state(ctx, u, s, fluid: PureFluid) -> PureState:
         return PureState(TWO_PHASE, ts, s.pressure, s.flow_mol, s.vapor_fraction)
     if not label:                       # nothing flows: any regime does, take the stable one
         label = "V" if ts is None or s.temperature > ts else "L"
-    return PureState(_REGIME[label], s.temperature, s.pressure, s.flow_mol, 1.0 if label == "V" else 0.0)
+    return PureState(REGIME_OF[label], s.temperature, s.pressure, s.flow_mol, 1.0 if label == "V" else 0.0)
 
 
 def _flash_state(ctx, u, fluid: PureFluid) -> PureState:
@@ -701,24 +737,24 @@ def _mixture_state(states: List[PureState], fluid: PureFluid, specs: str) -> Pur
 
 
 # specifications of an outlet temperature, with the outlet they belong to
-_TEMPERATURE_SPECS = [
+TEMPERATURE_SPECS = [
     (re.compile(r"u\.(hot|cold)_side_outlet\.temperature\.fix\("), "{0}_side"),
     (re.compile(r"u\.outlet\.temperature\.fix\("), "control_volume"),
     (re.compile(r"u\.control_volume\.properties_out\[0\]\.temperature\.fix\("), "control_volume"),
     (re.compile(r"rt\.fix_temperature_change\(u,"), "control_volume"),
     (re.compile(r"rt\.fix_flash_at_inlet_temperature\(u,"), "control_volume"),
 ]
-_QUALITY_SPEC = re.compile(r"rt\.fix_outlet_vapor_fraction\(u, ([^)]+)\)")
+QUALITY_SPEC = re.compile(r"rt\.fix_outlet_vapor_fraction\(u, ([^)]+)\)")
 
 
 def _adapt_spec(ctx, u, line: str, key: str, states: Dict[str, PureState]) -> str:
-    m = _QUALITY_SPEC.match(line)
+    m = QUALITY_SPEC.match(line)
     if m:
         # a saturated outlet: T = Tsat(P) and the specified vapour fraction, 0 and 1 included
         path, vf = f"{key}.control_volume.properties_out", float(m[1])
         states[path] = states[path]._replace(phase=TWO_PHASE, vapor_fraction=vf)
         return f"pf.fix_vapor_fraction(u.control_volume.properties_out, {vf!r})"
-    for pattern, where in _TEMPERATURE_SPECS:
+    for pattern, where in TEMPERATURE_SPECS:
         m = pattern.match(line)
         if not m:
             continue
@@ -728,48 +764,57 @@ def _adapt_spec(ctx, u, line: str, key: str, states: Dict[str, PureState]) -> st
             break
         ctx.note(f"'{u.tag}' specifies the temperature of a boiling pure fluid, which does not define its "
                  f"phase split; the vapour fraction of the DWSIM result ({s.vapor_fraction:.6g}) is fixed instead")
-        return f"pf.fix_vapor_fraction(u.{where}.properties_out, {_num(s.vapor_fraction)})  # DWSIM result"
+        return f"pf.fix_vapor_fraction(u.{where}.properties_out, {num(s.vapor_fraction)})  # DWSIM result"
     return line
 
 
-def _num(x: float) -> str:
+def num(x: float) -> str:
     return repr(float(f"{float(x):.12g}"))
 
 
 def connect(ctx, plans, arcs, feeds) -> None:
     """Find the connections that hand over a phase split, and write the note on validity."""
+    from . import steam
+    steam.connect(ctx, arcs)
     pure = ctx.pure
     if not pure:
         return
-    supplied = {pure.state_path(port) for port, _ in feeds}
+    supplied = {pure.state_of_port(port) for port, _ in feeds}
     for name, src, dst in [a[:3] for a in arcs] + [a for p in plans for a in p.internal_arcs]:
-        a, b = pure.states.get(pure.state_path(src)), pure.states.get(pure.state_path(dst))
-        if a is None or a.phase != TWO_PHASE:
-            continue
+        a, b = pure.states.get(pure.state_of_port(src)), pure.states.get(pure.state_of_port(dst))
+        if a is None or a.phase != TWO_PHASE or a.vapor_fraction in (0.0, 1.0):
+            continue                    # T and P define a stream in one phase, saturated or not
         if b is not None and b.phase == TWO_PHASE:
-            supplied.add(pure.state_path(dst))
+            supplied.add(pure.state_of_port(dst))
             pure.links.append(name)
         elif not pure.has_port(dst):
             pure.links.append(name)     # a unit that holds other compounds as well
     for _, _, dst in [a[:3] for a in arcs]:
-        path = pure.state_path(dst)
+        path = pure.state_of_port(dst)
         s = pure.states.get(path)
         if s is not None and s.phase == TWO_PHASE and path not in supplied:
             pure.qualities[path] = s.vapor_fraction
             ctx.note(f"the vapour fraction of the pure stream entering {path.split('.')[0]} is fixed at the DWSIM "
                      f"value ({s.vapor_fraction:.6g}); the unit upstream does not provide it")
     names = {c.key: n for n, c in ctx.fs.compounds.items()}
-    fluids = ", ".join(sorted({names[comp] for _, comp in pure.packages.values()}))
+    fluids = ", ".join(sorted({names[pure.packages[a][1]] for a in pure.used}))
     ctx.note(f"pure {fluids} boils, condenses or is saturated in {len(pure.units)} unit(s) "
              f"({', '.join(pure.units)}). The phase of each state there (liquid, two-phase or vapour, see "
              "PURE_STATES) is the one DWSIM found, not a result: the model is valid only while no state "
              "changes its phase. A warning after the solution names states that did")
 
 
+def emit_imports(ctx) -> List[str]:
+    return ([] if not ctx.pure else ["from dwsim2idaes import purefluid as pf"]) + (
+        [] if not ctx.pure.steam else ["from dwsim2idaes import steam as st"])
+
+
 def emit_packages(ctx, multi_pkg: bool) -> List[str]:
     """Property packages of the pure fluids, inside build_model()."""
-    out = []
-    for attr, (pkg_key, comp) in sorted(ctx.pure.packages.items()):
+    from . import steam
+    out = steam.emit_packages(ctx)
+    for attr in sorted(ctx.pure.used):
+        pkg_key, comp = ctx.pure.packages[attr]
         spec = f"THERMO_PACKAGES[{pkg_key!r}]" if multi_pkg else "THERMO"
         out += ["    # one compound, two phases, no equilibrium condition: PURE_STATES closes the states",
                 f"    {attr} = GenericParameterBlock(**pf.property_config({spec}, {comp!r}))"]
@@ -778,23 +823,26 @@ def emit_packages(ctx, multi_pkg: bool) -> List[str]:
 
 def emit_states(ctx) -> List[str]:
     """The table of regimes, at module level."""
+    from . import steam
+    head = steam.emit_states(ctx)
     if not ctx.pure:
-        return []
-    out = ["# Pure fluids that boil or condense: the phase DWSIM found in every state of the units concerned",
+        return head
+    out = head + ["# Pure fluids that boil or condense: the phase DWSIM found in every state of the units concerned",
            "# ('liquid', 'two-phase' or 'vapour'), then T (K), P (Pa), flow (mol/s) and vapour fraction as",
            "# initial guess. The phase is an input: change it here if a state is meant to change its phase.",
            "PURE_STATES = {"]
     for path, s in ctx.pure.states.items():
-        out.append(f"    {path!r}: ({s.phase!r}, {', '.join(_num(v) for v in s[1:])}),")
+        out.append(f"    {path!r}: ({s.phase!r}, {', '.join(num(v) for v in s[1:])}),")
     return out + ["}", ""]
 
 
 def emit_regimes(ctx, components: List[str]) -> List[str]:
     """Regimes and ports, after the units were built and before they are connected."""
+    from . import steam
+    out = steam.emit_ports(ctx, components)
     if not ctx.pure:
-        return []
-    out = ["    # pure fluids: phase of every state"]
-    out.append("    pf.set_regimes(m, PURE_STATES)")
+        return out
+    out += ["    # pure fluids: phase of every state", "    pf.set_regimes(m, PURE_STATES)"]
     if len(components) > 1:
         out.append(f"    components = {components!r}")
         for unit, ports in ctx.pure.ports.items():
@@ -805,4 +853,27 @@ def emit_regimes(ctx, components: List[str]) -> List[str]:
 def emit_links(ctx) -> List[str]:
     """Extra equations of two-phase connections, after the Arcs were expanded."""
     return ([f"    pf.link_phase_split(m.fs.{name})  # two-phase pure fluid" for name in ctx.pure.links]
-            + [f"    pf.fix_vapor_fraction(m.fs.{path}, {_num(vf)})" for path, vf in ctx.pure.qualities.items()])
+            + [f"    pf.fix_vapor_fraction(m.fs.{path}, {num(vf)})" for path, vf in ctx.pure.qualities.items()])
+
+
+def emit_feed(ctx, port: str, s, key_of: Dict[str, str]) -> List[str]:
+    """Specification of a feed that enters a pure-fluid or steam port, else nothing."""
+    state = "phase={!r}, vapor_fraction={})".format
+    x = {key_of[n]: float(f"{v:.12g}") for n, v in s.z.items() if n in key_of}
+    head = (f"                flow_mol={num(s.flow_mol)}, temperature={num(s.temperature)}, "
+            f"pressure={num(s.pressure)},")
+    if ctx.pure.steam.has_port(port):
+        phase = REGIME_OF[ctx.label(s) or ("V" if s.vapor_fraction > 0.5 else "L")]
+        return [f"    st.fix_feed(m.fs.{port},  # {s.tag!r}", head,
+                "                " + state(phase, num(s.vapor_fraction))]
+    if not ctx.pure.has_port(port):
+        return []
+    out = [f"    pf.fix_feed(m.fs.{port},  # {s.tag!r}", head]
+    if ctx.pure.states[ctx.pure.state_of_port(port)].phase != TWO_PHASE:
+        return out + [f"                mole_frac={x!r})"]
+    return out + [f"                mole_frac={x!r},", f"                vapor_fraction={num(s.vapor_fraction)})"]
+
+
+def emit_close_loop(ctx, port: str) -> str:
+    """The function that cuts a closed loop at the connection into ``port``."""
+    return "st.close_loop" if ctx.pure.steam.has_port(port) else "rt.close_loop"

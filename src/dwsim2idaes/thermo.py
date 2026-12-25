@@ -39,6 +39,7 @@ SUPPORTED_PACKAGES = {
     "NRTL": "NRTL",
     "UNIQUAC": "UNIQUAC",
     "Wilson": "Wilson",
+    "SteamTables": "IAPWS95",       # see steam.py
 }
 
 CUBIC_MODELS = {"PR", "PR78", "SRK"}
@@ -629,6 +630,9 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
             f"(supported: {', '.join(sorted(SUPPORTED_PACKAGES))})")
     model = SUPPORTED_PACKAGES[pkg.kind]
     names = list(compounds) if compounds is not None else list(fs.compounds)
+    if model == "IAPWS95":
+        from .steam import steam_spec
+        return steam_spec(fs, names)
     ts = [s.temperature for s in fs.streams.values() if math.isfinite(s.temperature)]
     ps = [s.pressure for s in fs.streams.values() if math.isfinite(s.pressure) and s.pressure > 0]
     fl = [s.flow_mol for s in fs.streams.values() if math.isfinite(s.flow_mol)]

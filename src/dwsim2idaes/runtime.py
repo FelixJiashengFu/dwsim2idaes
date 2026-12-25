@@ -843,7 +843,7 @@ def stream_results(m, streams: Dict[str, dict]) -> Dict[str, dict]:
         elif path.endswith("liq_outlet"):
             row["vapor_fraction"] = 0.0
         elif sb is not None:
-            row["vapor_fraction"] = _val(sb.phase_frac["Vap"]) if "Vap" in sb.phase_list else 0.0
+            row["vapor_fraction"] = purefluid.vapor_fraction(sb)
         else:
             row["vapor_fraction"] = float("nan")
         out[tag] = row

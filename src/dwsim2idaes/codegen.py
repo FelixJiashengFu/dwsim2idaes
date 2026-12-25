@@ -1419,8 +1419,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("from dwsim2idaes.thermo import build_property_config, build_reaction_config")
     else:
         a("from dwsim2idaes.thermo import build_property_config")
-    if ctx.pure:
-        a("from dwsim2idaes import purefluid as pf")
+    L.extend(purefluid.emit_imports(ctx))
     a("")
     if multi_pkg:
         a("# Property packages read from the DWSIM file (multi-package flowsheet).")
@@ -1450,7 +1449,7 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a('    """Build the flowsheet: property package(s), unit models and connections."""')
     a(f"    m = pyo.ConcreteModel(name={fs.name!r})")
     a("    m.fs = FlowsheetBlock(dynamic=False)")
-    sets = ctx.phase_sets or (set() if ctx.pure else {(ctx.default_pkg_key, "VLE")})
+    sets = ctx.phase_sets or (set() if ctx.pure or ctx.pure.steam else {(ctx.default_pkg_key, "VLE")})
     order_mode = {"VLE": 0, "Vap": 1, "Liq": 2}
     for pkg_key, mode in sorted(sets, key=lambda x: (x[0], order_mode[x[1]])):
         attr = ctx._props_attr(pkg_key, mode)
@@ -1486,7 +1485,11 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     a('    """Fix the same degrees of freedom that are specified in DWSIM."""')
     a("    # feed streams")
     for dst, s in feeds:
-        a(f"    {'pf' if ctx.pure.has_port(dst) else 'rt'}.fix_feed(m.fs.{dst},  # {s.tag!r}")
+        special = purefluid.emit_feed(ctx, dst, s, key_of)
+        if special:
+            L.extend(special)
+            continue
+        a(f"    rt.fix_feed(m.fs.{dst},  # {s.tag!r}")
         a(f"                flow_mol={_num(s.flow_mol)}, temperature={_num(s.temperature)}, "
           f"pressure={_num(s.pressure)},")
         x = {key_of[n]: float(f"{v:.12g}") for n, v in s.z.items() if n in key_of}
@@ -1504,7 +1507,8 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("    # steady-state balances, so it is set to the DWSIM value at one stream")
     for arc, s in closures:
         x = {key_of[n]: float(f"{v:.12g}") for n, v in s.z.items() if n in key_of}
-        a(f"    rt.close_loop(m.fs.{arc}, flow_mol={_num(s.flow_mol)}, mole_frac={x!r})  # {s.tag!r}")
+        close = purefluid.emit_close_loop(ctx, next(d for n, _, d, _ in arcs if n == arc))
+        a(f"    {close}(m.fs.{arc}, flow_mol={_num(s.flow_mol)}, mole_frac={x!r})  # {s.tag!r}")
     for p in plans:
         if not p.specs:
             continue
