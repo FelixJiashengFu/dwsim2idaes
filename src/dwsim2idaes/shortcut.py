@@ -265,7 +265,7 @@ class ShortcutColumnData(UnitModelBlockData):
     pressures of the ``distillate`` and ``bottoms`` ports. Results besides the products:
     ``condenser_duty`` and ``reboiler_duty`` (W into the fluid, so the condenser's is
     negative), ``minimum_stages``, ``minimum_reflux_ratio``, ``number_of_stages`` and
-    ``feed_stage`` (from the top).
+    ``feed_stage``, counted from the bottom.
 
     Loose key fractions can be met by two distillate flows; :meth:`initialize` picks the
     one closest to the start value of ``distillate.flow_mol``.
@@ -571,11 +571,12 @@ class ShortcutColumnData(UnitModelBlockData):
             # without the switch a negative x gives a complex number
             return pyo.Expr_if(x >= 0.0, (b.minimum_stages[t] + y) / (1.0 - y), math.inf)
 
-        @self.Expression(time, doc="Feed stage from the top (Fenske, scaled to the actual stages)")
+        @self.Expression(time, doc="Feed stage from the bottom: the stages that take the keys from the bottoms to the "
+                                   "feed composition (Fenske), scaled to the actual stages; DWSIM's optimal feed stage")
         def feed_stage(b, t):
             z, xb = b.feed_state[t].mole_frac_comp, b.bottoms_state[t].mole_frac_comp
-            n_top = pyo.log(z[lk] / z[hk] * xb[hk] / xb[lk]) / b.log_relative_volatility[t, lk]
-            return n_top * b.number_of_stages[t] / b.minimum_stages[t]
+            below = pyo.log(z[lk] / z[hk] * xb[hk] / xb[lk]) / b.log_relative_volatility[t, lk]
+            return below * b.number_of_stages[t] / b.minimum_stages[t]
 
     # -- initialisation ------------------------------------------------------
     def _k_values(self, parent, inc, phase: str, tol: float = 1e-11) -> Tuple[Dict[str, float], float]:
@@ -760,7 +761,8 @@ class ShortcutColumnData(UnitModelBlockData):
         exprs = {}
         if self.config.minimum_reflux:
             exprs = {"Minimum reflux ratio": self.minimum_reflux_ratio[t],
-                     "Theoretical stages": self.number_of_stages[t], "Feed stage": self.feed_stage[t]}
+                     "Theoretical stages": self.number_of_stages[t],
+                     "Feed stage from the bottom": self.feed_stage[t]}
         return {"vars": rows, "exprs": exprs}
 
     def _get_stream_table_contents(self, time_point=0):

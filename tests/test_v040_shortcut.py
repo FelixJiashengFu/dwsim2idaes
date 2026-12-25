@@ -293,6 +293,14 @@ def test_column_answers_to_reflux_and_feed(tmp_path, capsys):
     assert rmin == pytest.approx(s0["rmin"], rel=1e-6)
     assert sc.gilliland_stages(own["nmin"], rmin, 1.5) == pytest.approx(s0["n"], rel=1e-6)
 
+    # at total reflux every stage multiplies the ratio of the keys by their volatility; from the
+    # bottoms upwards, the feed composition is reached at the feed stage
+    xb = {j: pyo.value(b.bottoms_state[0].mole_frac_comp[j]) for j in comps}
+    below = pyo.value(b.feed_stage[0]) * s0["nmin"] / s0["n"]
+    assert xb["Propane"] / xb["N_pentane"] * math.exp(ln_a["Propane"]) ** below == \
+        pytest.approx(z["Propane"] / z["N_pentane"], rel=1e-6)
+    assert "Feed stage from the bottom" in text
+
     # more reflux: same products, condenser duty proportional to R + 1, fewer stages
     b.reflux_ratio.fix(3.0)
     assert rt._ok(rt.solve(m))
