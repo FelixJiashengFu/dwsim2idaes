@@ -52,6 +52,8 @@ CUBIC_CRITICAL_Z = 0.307
 MIN_REFLUX_K = 20.0
 # Components with less than this in the feed do not enter Underwood's equations.
 UNDERWOOD_MIN_Z = 1e-6
+# ln of the relative volatility of a component that leaves completely with one product.
+BEYOND = 50.0
 
 _OTHER = {"Liq": "Vap", "Vap": "Liq"}
 
@@ -77,12 +79,14 @@ def _bisect(f, lo: float, hi: float, flo: float) -> float:
 
 
 def fenske_split(z: Dict[str, float], ln_alpha: Dict[str, float], light: str, heavy: str,
-                 x_light_bottoms: float, x_heavy_distillate: float) -> dict:
+                 x_light_bottoms: float, x_heavy_distillate: float, near: Optional[float] = None) -> dict:
     """Product split of the Fenske line through the two key specifications.
 
     ``z``: feed mole fractions, ``ln_alpha``: ln(K_i / K_heavy). Returns the distillate
     fraction ``D`` (mol per mol of feed), the line parameters ``a`` = ln(d_HK/b_HK) and
-    ``nmin``, and the product compositions ``xd`` and ``xb``.
+    ``nmin``, and the product compositions ``xd`` and ``xb``. With components beside the
+    keys and loose specifications, two distillate rates can meet both of them; the one
+    closest to ``near`` is returned, without ``near`` the one of the sharper separation.
     """
     if not ln_alpha[light] > 0.0:
         raise ValueError(f"the light key {light} is not more volatile than the heavy key {heavy} "
@@ -111,18 +115,21 @@ def fenske_split(z: Dict[str, float], ln_alpha: Dict[str, float], light: str, he
     grid = [lo + (hi - lo) * 10.0 ** -k for k in range(9, 2, -1)] + grid \
         + [hi - (hi - lo) * 10.0 ** -k for k in range(3, 10)]
     points = [(d, residual(d)) for d in grid if line(d) is not None]
+    roots = []
     for (d0, r0), (d1, r1) in zip(points, points[1:]):
         if r0 == 0.0 or (r0 > 0.0) != (r1 > 0.0):
             d = d0 if r0 == 0.0 else _bisect(residual, d0, d1, r0)
             a, nmin = line(d)
-            if not nmin > 0.0:                     # the light key would leave at the bottom
-                continue
-            u = {j: a + nmin * ln_alpha[j] for j in z}
-            return {"D": d, "a": a, "nmin": nmin,
-                    "xd": {j: z[j] * _sigmoid(u[j]) / d for j in z},
-                    "xb": {j: z[j] * _sigmoid(-u[j]) / (1.0 - d) for j in z}}
-    raise ValueError("the key specifications leave no distillate rate that closes the mass balance "
-                     "with a positive number of stages")
+            if nmin > 0.0:                         # else the light key would leave at the bottom
+                roots.append((d, a, nmin))
+    if not roots:
+        raise ValueError("the key specifications leave no distillate rate that closes the mass balance "
+                         "with a positive number of stages")
+    d, a, nmin = max(roots, key=lambda r: r[2]) if near is None else min(roots, key=lambda r: abs(r[0] - near))
+    u = {j: a + nmin * ln_alpha[j] for j in z}
+    return {"D": d, "a": a, "nmin": nmin,
+            "xd": {j: z[j] * _sigmoid(u[j]) / d for j in z},
+            "xb": {j: z[j] * _sigmoid(-u[j]) / (1.0 - d) for j in z}}
 
 
 def _solve_linear(a: List[List[float]], b: List[float]) -> List[float]:
@@ -259,6 +266,9 @@ class ShortcutColumnData(UnitModelBlockData):
     ``condenser_duty`` and ``reboiler_duty`` (W into the fluid, so the condenser's is
     negative), ``minimum_stages``, ``minimum_reflux_ratio``, ``number_of_stages`` and
     ``feed_stage`` (from the top).
+
+    Loose key fractions can be met by two distillate flows; :meth:`initialize` picks the
+    one closest to the start value of ``distillate.flow_mol``.
     """
 
     CONFIG = ConfigBlock()
@@ -552,11 +562,14 @@ class ShortcutColumnData(UnitModelBlockData):
                     top(b, t, k) - 1.0 - b.minimum_reflux_ratio[t]
                     + sum(b.distributed_at_minimum_reflux[t, j] * term(b, t, k, j) for j in dist)) == 0.0
 
-        @self.Expression(time, doc="Theoretical stages, Gilliland's correlation (Eduljee)")
+        @self.Expression(time, doc="Theoretical stages, Gilliland's correlation (Eduljee); "
+                                   "infinite below the minimum reflux ratio")
         def number_of_stages(b, t):
             r = b.reflux_ratio[t]
-            y = 0.75 * (1.0 - ((r - b.minimum_reflux_ratio[t]) / (r + 1.0)) ** 0.5668)
-            return (b.minimum_stages[t] + y) / (1.0 - y)
+            x = (r - b.minimum_reflux_ratio[t]) / (r + 1.0)
+            y = 0.75 * (1.0 - x ** 0.5668)
+            # without the switch a negative x gives a complex number
+            return pyo.Expr_if(x >= 0.0, (b.minimum_stages[t] + y) / (1.0 - y), math.inf)
 
         @self.Expression(time, doc="Feed stage from the top (Fenske, scaled to the actual stages)")
         def feed_stage(b, t):
@@ -701,13 +714,14 @@ class ShortcutColumnData(UnitModelBlockData):
         ln_a = {j: log_k[j] - log_k[hk] for j in comps}
 
         try:
+            # the start value of the distillate flow (DWSIM's result) picks the branch
+            f = feed.flow_mol.value
             sp = fenske_split(z, ln_a, lk, hk, self.light_key_in_bottoms[t].value,
-                              self.heavy_key_in_distillate[t].value)
+                              self.heavy_key_in_distillate[t].value, near=dist.flow_mol.value / f)
         except ValueError as err:
             raise InitializationError(f"{self.name}: {err}") from err
         self.heavy_key_log_split[t].set_value(sp["a"])
         self.minimum_stages[t].set_value(sp["nmin"])
-        f = feed.flow_mol.value
         d, b = f * sp["D"], f * (1.0 - sp["D"])
 
         def with_trace(x, flow):                   # as in split_fraction
@@ -897,14 +911,22 @@ def _reference_notes(ctx, u, feed, dist, bott, light: str, heavy: str, reflux: f
                  "the converted model uses the exact bubble or dew point, so the temperature of the product and the "
                  "reboiler duty differ, most for a product with dissolved gas")
     nmin, rmin = ctx.f(u, "m_Nmin"), ctx.f(u, "m_Rmin")
-    if between is None or not (nmin > 0.0 and math.isfinite(rmin)):
+    if between is None or not nmin > 0.0:
         return
     ln_a = {n: (v - split[heavy]) / nmin for n, v in split.items()}
+    for n, z in feed.z.items():
+        if z > UNDERWOOD_MIN_Z and n not in split:   # saved with exactly nothing in one product
+            ln_a[n] = -BEYOND if bott.z.get(n, 0.0) > 0.0 else BEYOND
     try:
-        own = underwood({n: feed.z[n] for n in split}, ln_a, dist.z, light, heavy, q, between)["rmin"]
+        own = underwood({n: feed.z[n] for n in ln_a}, ln_a, {n: dist.z.get(n, 0.0) for n in ln_a},
+                        light, heavy, q, between)["rmin"]
     except ValueError:
         return
-    if abs(own - rmin) > 0.02 * max(1.0, abs(own)):
+    if reflux < own:
+        ctx.note(f"shortcut column '{u.tag}': its reflux ratio of {reflux:.4g} is below the minimum reflux ratio "
+                 f"({own:.4g}), so no number of stages reaches the specified separation; products and duties are "
+                 "calculated all the same, as in DWSIM")
+    if math.isfinite(rmin) and abs(own - rmin) > 0.02 * max(1.0, abs(own)):
         ctx.note(f"shortcut column '{u.tag}': DWSIM saved a minimum reflux ratio of {rmin:.4g}, which does not solve "
                  f"Underwood's equations for its own volatilities ({own:.4g}, {gilliland_stages(nmin, own, reflux):.3g} "
                  f"stages instead of {ctx.f(u, 'm_N'):.3g}); products and duties do not depend on it")
