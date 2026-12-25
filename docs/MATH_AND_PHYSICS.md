@@ -308,7 +308,20 @@ which satisfy the tight uniform error bound $`0 \le \min(a, b) - \mathrm{smin}_\
 
 When a stream is strictly single-phase (e.g., superheated gas across a compressor or subcooled liquid across a pump), putting it in a two-phase VLE block forces the vanished phase's mole fractions onto a weakly conditioned complementarity manifold. With `phases="auto"`, `dwsim2idaes` inspects the DWSIM results on every stream touching unit $`u`$ and instantiates `m.fs.props_vap` (vapor-only) or `m.fs.props_liq` (liquid-only) whenever all attached streams share one phase. Because all three blocks expose identical `FTPx` state variables $`(F, T, P, \mathbf{z})`$, units on different phase sets (and even different property packages in multi-package flowsheets!) connect directly via standard Pyomo `Arc`s.
 
-**Pure-fluid phase-change obstruction (Gibbs Phase Rule)**: For $`N_c = 1`$ component in $`\Pi = 2`$ coexisting phases, the Gibbs phase rule yields $`F_{\mathrm{Gibbs}} = N_c - \Pi + 2 = 1`$ intensive degree of freedom—so pressure uniquely fixes temperature along $`P = P^{\mathrm{sat}}(T)`$, leaving the vapor fraction $`\beta \in [0, 1]`$ **undetermined** by $`(T, P)`$. Units where a single pure compound changes phase are therefore detected by `_blocker()` and explicitly rejected (or cut with `--cut-unsupported`) rather than silently generating a singular Jacobian.
+**Pure fluids that boil or condense (Gibbs phase rule)**: For $`N_c = 1`$ component in $`\Pi = 2`$ coexisting phases, the Gibbs phase rule leaves $`F_{\mathrm{Gibbs}} = N_c - \Pi + 2 = 1`$ intensive degree of freedom: pressure fixes temperature along $`P = P^{\mathrm{sat}}(T)`$, and the vapor fraction $`\beta \in [0, 1]`$ is **not determined** by $`(T, P)`$. Such units (and single sides of heat exchangers) therefore get a one-compound property package with both phases and *no* equilibrium condition ([`purefluid.py`](../src/dwsim2idaes/purefluid.py)). The phase regime DWSIM found closes each state:
+
+| regime | closing equation | determined by the energy balance |
+|---|---|---|
+| liquid | $`\beta = 0`$ | $`T`$ |
+| two-phase | $`\ln P^{\mathrm{sat}}(T) = \ln P`$ | $`\beta`$, from $`h = (1-\beta)\,h_L(T,P) + \beta\,h_V(T,P)`$ |
+| vapour | $`\beta = 1`$ | $`T`$ |
+
+* Two-phase streams hand over $`\beta`$ in addition to $`(F, T, P, \mathbf{z})`$; a splitter gives its outlets the $`\beta`$ of its inlet. Into a unit that also holds other compounds, the molar enthalpy is equated instead of the temperature.
+* A specified outlet temperature of a two-phase state is replaced by the vapor fraction of the DWSIM result (with a conversion note).
+* $`P^{\mathrm{sat}}(T)`$ is the vapour-pressure correlation of the compound, also with a cubic equation of state. That is DWSIM's own choice for a single compound: it reproduces the stored temperature of 16 of the 19 boiling pure streams in the DWSIM samples within 0.001 K (the other three leave a component separator or a distillation column), while equal fugacities of the two PR or SRK roots miss the same streams by 0.05 to 0.9 K.
+* The regimes are inputs, not results. `purefluid.check_regimes(m)` compares every state with $`T^{\mathrm{sat}}(P)`$, and `rt.solve()` logs a warning if one has left its regime.
+
+**Steam tables**: DWSIM's `SteamTables` package (IAPWS-IF97) is mapped to the IAPWS-95 Helmholtz package of IDAES with $`(F, P, h)`$ as state variables ([`steam.py`](../src/dwsim2idaes/steam.py)). Pressure and enthalpy define water in every phase, so no regime is assumed there. A temperature specification becomes the constraint $`T(h, P) = T_{\mathrm{spec}}`$, a vapor fraction $`h = (1-\beta)\,h_L^{\mathrm{sat}}(P) + \beta\,h_V^{\mathrm{sat}}(P)`$. Where a single-phase stream passes to a unit on another property package, temperature and pressure are carried over, as in DWSIM.
 
 ---
 

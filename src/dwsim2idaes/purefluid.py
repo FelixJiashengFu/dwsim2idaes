@@ -21,9 +21,10 @@ The regimes are data (``PURE_STATES`` in the generated script), not a result: a 
 valid only as long as no state leaves its regime. :func:`check_regimes` tells.
 
 Tsat(P) is the temperature at which the vapour-pressure correlation gives P, also for
-cubic equations of state. That is what DWSIM does for a single compound: it reproduces
-every boiling pure stream of its samples within 0.001 K, whereas the saturation
-temperature of the equation of state itself lies up to 1 K away.
+cubic equations of state. That is what DWSIM does for a single compound: it reproduces 16
+of the 19 boiling pure streams of its samples within 0.001 K (the other three leave a
+component separator or a distillation column), whereas the saturation temperature of the
+equation of state itself lies up to 0.9 K away.
 """
 from __future__ import annotations
 
