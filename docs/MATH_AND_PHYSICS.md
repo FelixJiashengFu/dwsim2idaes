@@ -244,15 +244,15 @@ The equations above are the textbook form. DWSIM multiplies the liquid fugacity 
 \end{cases}
 ```
 
-with $`\rho_w/M_w = 996/18\ \mathrm{kmol/m^3}`$, a linear blend of the two fugacities in between (a switch at $`T_c`$ before DWSIM 5.8), and $`\varepsilon = 100\ \mathrm{Pa}`$ to round the corner for IPOPT. $`H^{cp}`$ and $`C`$ come from Sander's compilation (Atmos. Chem. Phys. 23, 10901, 2023); compounds outside DWSIM's list get nitrogen's values, or an extrapolated vapour pressure in newer versions. The choice is checked against the two-phase streams stored in the file and reported in the conversion notes. Below the coldest stream $`H_i`$ is bent down, so that the bubble point that the smooth VLE formulation solves for stays inside the temperature bounds.
+with $`\rho_w/M_w = 996/18\ \mathrm{kmol/m^3}`$, a linear blend of the two fugacities in between (Raoult's law has no such interval and switches at $`T_c`$), and $`\varepsilon = 100\ \mathrm{Pa}`$ to round the corner for IPOPT. $`H^{cp}`$ and $`C`$ come from Sander's compilation (Atmos. Chem. Phys. 23, 10901, 2023); DWSIM 8.4.5 and later have constants for 168 compounds and extrapolate the vapour pressure of the others; earlier versions had 18 and used nitrogen's values for the rest. The choice is checked against the two-phase streams stored in the file and reported in the conversion notes. Well below the coldest stream (the note names the temperature) $`H_i`$ is bent down, so that the bubble point that the smooth VLE formulation solves for stays inside the temperature bounds.
 
 The file also names the enthalpy method:
 
 | Setting | Liquid enthalpy of the model |
 |---|---|
-| Ideal | $`h^{ig} - \Delta h^{vap} + P V^L`$ |
-| Excess | the same $`+\,h^E`$, with DWSIM's $`h^E = -RT^2\sum_i x_i\,\partial\gamma_i/\partial T`$ (each term of the Gibbs–Helmholtz sum weighted with $`\gamma_i`$) |
-| Lee–Kesler (default since 5.8) | $`h^{ig}`$ + departure of the Lee–Kesler (1975) equation of state, for the vapour as well |
+| Ideal | $`h^{ig} - \Delta h^{vap} + P V^L`$; without $`P V^L`$ in files of older builds (activity packages before 5.2.6800, Raoult's law before 5.6) |
+| Excess (default from 6.7 to 8.6.1) | the same $`+\,h^E`$, or $`-\,h^E`$ in files of DWSIM before 8.6.5, which subtracts it, with DWSIM's $`h^E = -RT^2\sum_i x_i\,\partial\gamma_i/\partial T`$ (each term of the Gibbs–Helmholtz sum weighted with $`\gamma_i`$) |
+| Lee–Kesler (default from 5.8 to 6.6 and since 8.7) | $`h^{ig}`$ + departure of the Lee–Kesler (1975) equation of state, for the vapour as well |
 
 The Lee–Kesler departure needs the reduced densities $`y`$ of the simple fluid and of n-octane at $`T_r`$, $`P_r`$: $`P_r/T_r = y\,Z(T_r, y)`$. They are variables of the state block, with that equation as constraint. $`T_r`$ and $`P_r/T_r`$ are limited to the branch of the phase (saturated or metastable), because an absent phase has no root of its own.
 
