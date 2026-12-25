@@ -884,7 +884,8 @@ def shortcut_column(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
 
     if ctx.phase_mode == "vle":
         ctx.note(f"shortcut column '{u.tag}' pairs single-phase states whatever the phase option says: a saturated "
-                 "product is not blurred by the smoothed phase split of a vapour-liquid state")
+                 "product is not blurred by the smoothed phase split of a vapour-liquid state, and the feed keeps the "
+                 "phases DWSIM found")
     _reference_notes(ctx, u, feed, dist, bott, light, heavy, reflux, q_stored if q_line else q,
                      split, between if minimum_reflux else None)
     return p
@@ -898,9 +899,9 @@ def _reference_notes(ctx, u, feed, dist, bott, light: str, heavy: str, reflux: f
     stale = [s.tag for s in (dist, bott) if s.spec_type != "Temperature_and_Pressure"]
     if stale:
         ctx.note(f"shortcut column '{u.tag}': DWSIM recalculated its product stream(s) {', '.join(stale)} from a stored "
-                 "enthalpy after the column had set the saturation temperature, so the saved temperature is not the "
-                 "one of a saturated product; the converted model uses the saturated state, and the reboiler duty "
-                 "differs accordingly")
+                 "enthalpy after the column had set the saturation temperature, so the saved temperature need not be "
+                 "the one of a saturated product; the converted model uses the saturated state, and its reboiler duty "
+                 "differs as far as the saved state does")
     top_vf = 1.0 if ctx.s(u, "condtype", "TotalCond") == "PartialCond" else 0.0
     off = [f"{s.tag} ({s.vapor_fraction:.3g} instead of {vf:g})" for s, vf in ((dist, top_vf), (bott, 0.0))
            if s.tag not in stale and abs(s.vapor_fraction - vf) > PHASE_TOL]

@@ -213,10 +213,21 @@ def test_missing_formation_data_and_dependent_reactions_are_refused(tmp_path):
     with pytest.raises(ConversionError, match="not independent"):
         convert_file(write(tmp_path / "d.dwxml", [{"Propane": 10.0}], {"Propane": 7.0, "Propylene": 3.0, "Hydrogen": 3.0},
                            850.0, 1.2e5, reactions=double))
-    for tag in ("IG_Enthalpy_of_Formation_25C", "IG_Gibbs_Energy_of_Formation_25C"):
+    # one database has the enthalpy, but not the Gibbs energy of some compounds (saved as 0)
+    for tag in ("IG_Gibbs_Energy_of_Formation_25C", "IG_Enthalpy_of_Formation_25C"):
         fixture.COMPOUNDS["Propylene"][tag] = "0"
-    with pytest.raises(ConversionError, match="formation for Propylene$"):         # hydrogen's zeros are right
-        convert_file(dehydrogenation(tmp_path / "r.dwxml"))
+        with pytest.raises(ConversionError, match="formation for Propylene$"):     # hydrogen's zeros are right
+            convert_file(dehydrogenation(tmp_path / "r.dwxml"))
+
+
+def test_shorthand_formula_is_not_an_element_balance(tmp_path):
+    """User compounds carry names such as OOO (triolein) in the formula field, which reads as ozone."""
+    fixture.COMPOUNDS["Propane"]["Formula"] = "OOO"
+    p = write(tmp_path / "g.dwxml", [{"Propane": 1.0, "Water": 1.0, "Hydrogen": 1.0}],
+              {"Propane": 1.0, "Water": 1.0, "Hydrogen": 1.0}, 850.0, 1.2e5, kind="Reactor_Gibbs",
+              ComponentIDs=["Propane", "Water", "Hydrogen"])
+    with pytest.raises(ConversionError, match="OOO of Propane.* contradict the molar masses"):
+        convert_file(p)
 
 
 def test_refused_reactor_leaves_no_trace(tmp_path):

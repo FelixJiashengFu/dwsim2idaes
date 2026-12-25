@@ -230,6 +230,12 @@ def _derived_reactions(ctx: "_Ctx", u: "Unit", made: Dict[str, float], fail) -> 
     rxns = independent_reactions(elements, sorted(names, key=lambda n: -made[n]))
     if not rxns:
         fail("the selected compounds cannot react with each other")
+    for nu in rxns:
+        # shorthand such as OOO for triolein reads as a formula too, but not with its molar mass
+        mass = [v * ctx.fs.compounds[n].mw for n, v in nu.items()]
+        if abs(sum(mass)) > 0.01 * max(map(abs, mass)):
+            fail("the element balance is not known (the formulas "
+                 + ", ".join(f"{ctx.fs.compounds[n].formula} of {n}" for n in nu) + " contradict the molar masses)")
     return rxns
 
 
@@ -285,10 +291,12 @@ def equilibrium_reactor(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
 
     # ---- formation data ----------------------------------------------------
     used = list(dict.fromkeys(n for _, nu, _, _ in rows for n in nu))
-    unknown = [n for n in used if compounds[n].ig_hf == compounds[n].ig_gf == 0.0
-               and not _is_element(compounds[n].formula)]
+    # DWSIM saves 0 for a missing value; only elements have true zeros
+    no_hf, no_gf = ({n for n in used if getattr(compounds[n], a) == 0.0 and not _is_element(compounds[n].formula)}
+                    for a in ("ig_hf", "ig_gf"))
+    unknown = [n for n in used if n in no_hf | no_gf]
     if unknown and any(eq["k"] == "gibbs" for _, _, eq, _ in rows):
-        fail(f"the file has no enthalpy and Gibbs energy of formation for {', '.join(unknown)}")
+        fail(f"the file has no enthalpy or no Gibbs energy of formation for {', '.join(unknown)}")
     formation = {n: (compounds[n].ig_hf, compounds[n].ig_gf) for n in used}
     cp = {n: corr.cp_ig_spec(compounds[n].db, compounds[n].cp_ig.eq, compounds[n].cp_ig.coeffs, mw=compounds[n].mw)
           for n in used}
@@ -309,7 +317,7 @@ def equilibrium_reactor(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
             rkey += "_2"
         dh = sum(v * compounds[n].ig_hf for n, v in nu.items())
         if heat is not None:
-            if not unknown and abs(heat - dh) > max(100.0, 0.01 * abs(dh)):
+            if not no_hf and abs(heat - dh) > max(100.0, 0.01 * abs(dh)):
                 ctx.note(f"{what} '{u.tag}': the heat of reaction '{name}' in the file ({heat:.6g} J/mol) differs from "
                          f"the one of its compounds' formation data ({dh:.6g} J/mol); the duty uses the former, as DWSIM")
             dh = heat
