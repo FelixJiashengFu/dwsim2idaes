@@ -232,6 +232,30 @@ h^E = -R T^2 \left(\frac{\partial (g^E / RT)}{\partial T}\right)_{P, \mathbf{x}}
 s^E = \frac{h^E - g^E}{T}.
 ```
 
+### 4.0 DWSIM 实际采用的参考逸度与焓（v0.4.0）
+
+上式是教科书形式。DWSIM 在活度系数物性包中还给液相逸度乘上 Poynting 因子（取压差的*绝对值*，文件可以关闭），并在临界温度以上用亨利常数 $`H_i`$ 代替饱和蒸气压（Raoult 物性包只做后一项）：
+
+```math
+\ln\frac{\hat{f}_i^{L}}{x_i} =
+\begin{cases}
+\ln\gamma_i + \ln P_i^{\mathrm{sat}}(T) + \dfrac{V_i^{L}(T)\,\sqrt{(P - P_i^{\mathrm{sat}})^2 + \varepsilon^2}}{RT}, & T < 0.98\,T_{c,i}, \\[2ex]
+\ln H_i(T), \quad H_i = \dfrac{\rho_w/M_w}{H_i^{cp}\exp\!\left[C_i\left(\frac{1}{T} - \frac{1}{298.15\,\mathrm{K}}\right)\right]}, & T > 1.02\,T_{c,i},
+\end{cases}
+```
+
+其中 $`\rho_w/M_w = 996/18\ \mathrm{kmol/m^3}`$；两个温度之间对逸度作线性插值（DWSIM 5.8 之前在 $`T_c`$ 处直接切换）；$`\varepsilon = 100\ \mathrm{Pa}`$ 用来磨圆绝对值的尖角，便于 IPOPT 求解。$`H^{cp}`$ 与 $`C`$ 取自 Sander 的汇编（Atmos. Chem. Phys. 23, 10901, 2023）；不在 DWSIM 列表中的组分使用氮气的数值，较新的版本则外推蒸气压方程。转换器会用文件中保存的两相物流核对所选数值，并写入转换说明。在最冷物流的温度以下，$`H_i`$ 被向下弯折，使光滑 VLE 公式求解的泡点留在温度上下界之内。
+
+焓的算法也由文件指定：
+
+| 设置 | 模型中的液相焓 |
+|---|---|
+| Ideal | $`h^{ig} - \Delta h^{vap} + P V^L`$ |
+| Excess | 同上 $`+\,h^E`$，其中 DWSIM 的 $`h^E = -RT^2\sum_i x_i\,\partial\gamma_i/\partial T`$（Gibbs–Helmholtz 求和的每一项乘以 $`\gamma_i`$） |
+| Lee–Kesler（5.8 起的默认值） | $`h^{ig}`$ + Lee–Kesler (1975) 状态方程的偏离焓，汽相同样处理 |
+
+Lee–Kesler 偏离焓需要简单流体和正辛烷在 $`T_r`$、$`P_r`$ 下的对比密度 $`y`$：$`P_r/T_r = y\,Z(T_r, y)`$。它们是状态块中的变量，该方程是相应的约束。$`T_r`$ 与 $`P_r/T_r`$ 被限制在该相所在的分支内（饱和或亚稳态），因为不存在的那一相没有自己的根。
+
 ### 4.1 NRTL 模型（Renon & Prausnitz, 1968）
 
 记 $`\tau_{ij}(T) = \frac{A_{ij} + B_{ij}T + C_{ij}T^2}{R_{\mathrm{cal}} T}`$、$`\tau_{ij}' = \frac{-A_{ij}/T^2 + C_{ij}}{R_{\mathrm{cal}}}`$、$`G_{ij} = \exp(-\alpha_{ij}\tau_{ij})`$，以及辅助和 $`S_i = \sum_j x_j G_{ji}`$、$`C_i = \sum_j x_j G_{ji}\tau_{ji}`$：
@@ -388,6 +412,7 @@ E_{ij} = \frac{u_j}{y_i} S_{ij}.
 | PR、PR-78 $`\kappa(\omega)`$ 与 SRK 立方方程及偏离函数 | [`thermo.py`](../src/dwsim2idaes/thermo.py) | `verify_math.py` 第 8–10 项；`test_v02_features.py` |
 | 上游 IDAES/ASL SRK `b = -1.0` 崩溃根因修复 | [`thermo.py`](../src/dwsim2idaes/thermo.py) | `verify_math.py` 第 11 项；`test_srk_and_pr78_*` |
 | NRTL / UNIQUAC / Wilson Gibbs–Duhem 与 Gibbs–Helmholtz | [`thermo.py`](../src/dwsim2idaes/thermo.py) | `verify_math.py` 第 12–15 项；`test_activity_*` |
+| Poynting 因子、亨利定律、焓的算法、Lee–Kesler | [`correlations.py`](../src/dwsim2idaes/correlations.py)、[`thermo.py`](../src/dwsim2idaes/thermo.py)、[`lee_kesler.py`](../src/dwsim2idaes/lee_kesler.py) | `test_v040_thermo.py` |
 | 光滑最值误差上界与 Underwood LMTD 精确性 | [`correlations.py`](../src/dwsim2idaes/correlations.py), [`runtime.py`](../src/dwsim2idaes/runtime.py) | `verify_math.py` 第 16–17 项 |
 | 等熵压缩、焦耳–汤姆逊节流、反应衡算与 EO 灵敏度 | [`codegen.py`](../src/dwsim2idaes/codegen.py), [`analysis.py`](../src/dwsim2idaes/analysis.py) | `verify_math.py` 第 18–21 项；`test_v02_features.py` |
 | 175 组 `validation.jsonl` 与 README 指标一致性 | [`docs/validation.jsonl`](validation.jsonl) | `verify_math.py` 第 22 项 |
