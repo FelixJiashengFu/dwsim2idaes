@@ -18,12 +18,14 @@ and the reactor stays cut.
 from __future__ import annotations
 
 import ast
+import logging
 import math
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pyomo.environ as pyo
 from pyomo.common.config import Bool, ConfigValue, In
+from pyomo.common.errors import IterationLimitError
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core import declare_process_block_class
@@ -34,6 +36,8 @@ from idaes.models.unit_models.cstr import CSTRData
 from idaes.models.unit_models.plug_flow_reactor import PFRData
 
 from . import correlations as corr
+
+_log = logging.getLogger("dwsim2idaes")
 
 R_GAS = corr.R_GAS          # J/mol/K, for the properties
 R_RATE = 8.314              # J/mol/K, the rounded value DWSIM has in its Arrhenius terms
@@ -504,7 +508,7 @@ _RADAU_A = np.array([
 
 
 def _element(f: _PlugFlow, w: float, h: float, y: np.ndarray, reference) -> np.ndarray:
-    """State at the end of one collocation element that starts at ``w`` with ``y``."""
+    """States at the points of one collocation element that starts at ``w`` with ``y``."""
     from scipy.optimize import root
     points = w + h * RADAU_POINTS
 
@@ -515,7 +519,7 @@ def _element(f: _PlugFlow, w: float, h: float, y: np.ndarray, reference) -> np.n
         s = root(residual, np.array([reference(p) for p in points]).ravel(), method="hybr", options={"xtol": 1e-12})
     if not np.abs(s.fun).max() < 1e-9:
         raise KineticsError("collocation did not converge in an element")
-    return s.x.reshape(3, -1)[-1]
+    return s.x.reshape(3, -1)
 
 
 def collocate(case: ReactorCase, mesh: Sequence[float], linear_pressure: bool = False, _solved=None) -> np.ndarray:
@@ -524,7 +528,7 @@ def collocate(case: ReactorCase, mesh: Sequence[float], linear_pressure: bool = 
     reference = _solved[1] if _solved else f.solve()
     y = f.start
     for a, b in zip(mesh[:-1], mesh[1:]):
-        y = _element(f, a, b - a, y, reference)
+        y = _element(f, a, b - a, y, reference)[-1]
     return f.flows(y)
 
 
@@ -533,6 +537,9 @@ def collocate(case: ReactorCase, mesh: Sequence[float], linear_pressure: bool = 
 # profile between inlet and outlet.
 MESH_TOL = 1e-5
 PROFILE_TOL = 1e-3
+# If a compound reacts away completely within an element, collocation gives slightly negative flows at
+# the inner points. The mole fractions of the model are bounded by zero (IPOPT relaxes that by 1e-8).
+NEGATIVE_TOL = 1e-9
 MAX_ELEMENTS = 40
 MAX_ELEMENT_SIZE = 0.2
 
@@ -546,14 +553,17 @@ def refine_mesh(mesh: Sequence[float], parts: int = 2) -> List[float]:
 
 
 def _graded_mesh(f: _PlugFlow, reference, scale: float, share: float) -> List[float]:
-    """Elements that each add less than ``share`` to the error of the flows."""
+    """Elements that each add less than ``share`` to the error of the flows and keep them positive."""
     mesh, y, h, w, before = [0.0], f.start, 0.1, 0.0, 0.0
     while w < 1.0:
         left = 1.0 - w
         h = left if left <= 1.01 * h else min(h, 0.5 * left)
         try:
-            new = _element(f, w, h, y, reference)
+            points = _element(f, w, h, y, reference)
+            new = points[-1]
             error = np.abs(f.flows(new) - f.flows(reference(w + h))).max() / scale
+            if min((f.n0 / f.total + p[:-1] @ f.case.nu).min() for p in points) < -NEGATIVE_TOL:
+                error = math.inf
         except KineticsError:
             error = math.inf
         if error - before > share:
@@ -619,13 +629,13 @@ def replay_pfr(case: ReactorCase, step: float, extra_step: bool = False, linear_
     friction, before = 1.0, None                        # of the first step, relative to the mean
     for _ in range(1 if linear_pressure or case.p0 == case.p1 else 8):
         n, T, P, q0 = np.maximum(case.n0, 1e-10), case.t0, case.p0, None
+        h = case.enthalpy_flow(n, T, P) if case.mode == "Adiabatic" else 0.0
         for _ in range(steps):
             for rank in ranks:
                 active = [i for i, r in enumerate(case.ranks) if r == rank]
                 total = n.sum()
                 flow = total * case.fluid.volume(T, P, n / total)
                 q0 = q0 or flow
-                h = case.enthalpy_flow(n, T, P) if case.mode == "Adiabatic" else 0.0
 
                 def rhs(_, y, T=T, P=P, total=total, flow=flow, active=active):
                     return case.rates(np.maximum(y, 1e-14 * total), T, P, active, total=total, flow=flow) @ case.nu
@@ -740,8 +750,14 @@ def _solve_square(unit, t, what: str):
 
 
 def _calculate(var, con):
+    """Start value of ``var`` from a constraint that is linear in it."""
     if not var.fixed:
-        calculate_variable_from_constraint(var, con)
+        try:
+            calculate_variable_from_constraint(var, con)
+        except (ValueError, IterationLimitError) as err:
+            # the value is the solution up to rounding: the absolute tolerance is out of reach for
+            # terms of 1e9 W/m
+            _log.debug("start value of %s: %s", var.name, err)
 
 
 @declare_process_block_class("KineticPFR")
@@ -936,6 +952,9 @@ REACTORS = ("Reactor_CSTR", "Reactor_PFR")
 CHECK_TOL = 0.01
 # ... and the error of the temperature change of an adiabatic one
 CHECK_TOL_DT = 0.02
+# DWSIM versions before 6.5 save a duty that misses part of the reaction heat; a saved duty further than
+# this from the enthalpies of the saved streams is not a reference.
+DUTY_TOL = 0.01
 # The check fixes the rate to about deviation / response, where response is the relative change of the
 # outlet per relative change of the rate. Below MIN_RESPONSE (complete conversion, equilibrium) it says
 # nothing about the rate; an accuracy worse than RATE_ACCURACY is mentioned.
@@ -1046,6 +1065,12 @@ def _case(fs, u, key_of: Optional[Dict[str, str]] = None) -> Tuple[ReactorCase, 
     return case, [r for r, _ in active], linear
 
 
+def _duty_of_streams(case: ReactorCase, inlet, outlet) -> Optional[float]:
+    """W, from the enthalpies DWSIM saved with the two streams and the change in composition."""
+    h = outlet.flow_mass * outlet.enth_mass - inlet.flow_mass * inlet.enth_mass
+    return float(h + (case.n1 - case.n0) @ case.hf) if math.isfinite(h) else None
+
+
 def _out_of_range(case: ReactorCase, temperatures: Sequence[float]) -> Optional[str]:
     lo, hi = min(temperatures), max(temperatures)
     for rate in case.laws:
@@ -1067,6 +1092,9 @@ def check(fs, u) -> dict:
     reason = _out_of_range(case, (case.t0, case.t1))
     if reason:
         raise KineticsError(reason)
+    if case.mode == "Isothermic" and abs(case.t1 - case.t0) > 0.1:
+        raise KineticsError(f"it is isothermal, but its saved outlet ({case.t1:.2f} K) is not at the inlet "
+                            f"temperature ({case.t0:.2f} K)")
     if not np.abs(case.n1 - case.n0).max() > 1e-9 * case.n0.sum():
         raise KineticsError("nothing reacts in the saved result, so its rate law cannot be checked")
     if u.kind == "Reactor_PFR":
@@ -1185,6 +1213,12 @@ def kinetic_reactor(ctx, u):
     dq = ctx.f(u, "DeltaQ")
     if math.isfinite(dq) and case.mode != "Adiabatic":
         p.duty = {"unit": u.key, "var": "total_heat_duty" if pfr else "heat_duty", "dwsim": dq * 1000.0}
+        implied = _duty_of_streams(case, inlet, outlet)
+        if implied is not None and abs(dq * 1000.0 - implied) > DUTY_TOL * max(abs(implied), abs(dq * 1000.0)):
+            p.duty["dwsim"] = implied
+            ctx.note(f"reactor '{tag}': DWSIM saved a duty of {dq:.5g} kW, but the enthalpies of its own saved streams "
+                     f"and the enthalpies of formation give {implied / 1000.0:.5g} kW; the converted model is compared "
+                     "with the latter")
 
     exact = case.deviation(solution["outlet"])
     if pfr:
