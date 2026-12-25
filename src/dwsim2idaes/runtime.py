@@ -18,8 +18,7 @@ from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core.base.property_base import StateBlock
 from idaes.core.solvers import get_solver
-from idaes.core.util.exceptions import InitializationError
-from idaes.core.util.initialization import fix_state_vars, propagate_state, solve_indexed_blocks
+from idaes.core.util.initialization import propagate_state, solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
@@ -629,28 +628,6 @@ def _init_state_block(sb, outlvl) -> None:
         sb.initialize(outlvl=outlvl, optarg=dict(WARM_START))
 
 
-def hold_state(states):
-    """Solve a feed state block at its present state and keep that state fixed.
-
-    Uses the routine of IDAES and, where that fails, a flash as the starting point.
-    Returns the flags for ``states.release_state``.
-    """
-    snapshot = _snapshot(states)
-    try:
-        return states.initialize(outlvl=logging.CRITICAL, hold_state=True)
-    except Exception as err:
-        _restore(snapshot)
-        _log.debug("%s not initialised by IDAES: %s", states.name, str(err)[:120])
-    flags = fix_state_vars(states, {})
-    for sb in states.values():
-        if seed_from_flash(sb):
-            drop_excluded_root_conditions(sb)
-    if not _quiet_solve(states):
-        _restore(snapshot)
-        raise InitializationError(f"{states.name}: neither the routine of IDAES nor a flash solves this state")
-    return flags
-
-
 def _square_unit_solve(unit) -> bool:
     """Solve one unit on its own with its inlets fixed at their present values."""
     freed = []
@@ -901,19 +878,26 @@ def _start_unit(unit, outlvl) -> bool:
         _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
         return False
     if hasattr(unit, "hold_products"):
-        snapshot = _snapshot(unit)
+        snapshot, ok = _snapshot(unit), True
         try:
             unit.initialize(outlvl=outlvl)
-            return True
         except Exception as err:
             _restore(snapshot)
             # a column that does not solve on its own would only spoil the full solve
             unit.hold_products()
             for sb in vle_states(unit):
                 seed_from_flash(sb)
+            ok = False
             _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
                          name, str(err)[:200])
-            return False
+        for arc in unit.flowsheet().component_objects(Arc, descend_into=False):
+            behind = arc.destination.parent_block()
+            if arc.source.parent_block() is unit and not hasattr(behind, "hold_products"):
+                # A saturated product leaves slightly inside its phase (column.PHASE_MARGIN_K);
+                # with IDAES' smoothing of 0.01 K the next unit would still split it.
+                propagate_state(arc)
+                set_vle_smoothing(behind)
+        return ok
     if _initialize_unit(unit, outlvl):
         return True
     _log.warning("could not initialise %s; continuing from a flash at the DWSIM values", name)
@@ -983,7 +967,8 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
     with fast_statistics():
         _seed_two_phase_feeds(m)
     with fast_statistics(), _feed_vf_relaxed(m), _flash_temperatures_fixed(m):
-        for name in units:
+        # columns first: the units behind them start from the products they really deliver
+        for name in sorted(units, key=lambda n: not hasattr(get(m, n), "hold_products")):
             unit = get(m, name)
             for arc in internal.get(id(unit), ()):
                 propagate_state(arc)        # the part before it is already initialised

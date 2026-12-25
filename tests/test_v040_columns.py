@@ -236,19 +236,25 @@ def test_redundant_product_flows_are_replaced_by_the_stored_reflux_ratio(tmp_pat
     assert any("both product flows are specified" in n for n in c.notes)
 
 
-def test_stale_specification_is_reported(tmp_path):
+def test_specification_changed_after_the_last_run(tmp_path):
+    """The streams of the flowsheet belong to the stored profile, so the model does as well."""
     c = convert_file(cf.native(tmp_path / "s.dwxmz", specs={"C": ("Stream_Ratio", 3.0, "", "")}))
-    assert any("reflux" not in n and "not the specified 3" in n for n in c.notes)
+    (note,) = [n for n in c.notes if "changed after the last run" in n]
+    assert "specified as 3," in note and "fix reflux_ratio at 3 " in note
+    (col,) = c.columns.values()
+    assert col["specs"][0]["value"] == pytest.approx(cf.REFLUX, rel=1e-6)
 
 
 def test_duty_specification_is_compared_with_the_enthalpy_balance_of_the_profile(tmp_path):
     q = -cf.profile("native")["condenser_duty"] / 1e3                      # kW removed, as DWSIM specifies it
     c = convert_file(cf.native(tmp_path / "q.dwxmz", specs={"C": ("Heat_Duty", -q, "kW", "")}))
-    assert not any("condenser duty of" in n for n in c.notes)
+    assert not any("changed after" in n for n in c.notes)
     (spec, _) = next(iter(c.columns.values()))["specs"]
     assert (spec["type"], spec["value"]) == ("duty", pytest.approx(-1e3 * q))
     c = convert_file(cf.native(tmp_path / "r.dwxmz", specs={"C": ("Heat_Duty", -0.7 * q, "kW", "")}))
-    assert any("condenser duty of" in n and "the specification is used" in n for n in c.notes)
+    assert any("condenser duty is specified" in n and "changed after the last run" in n for n in c.notes)
+    (spec, _) = next(iter(c.columns.values()))["specs"]
+    assert spec["value"] == pytest.approx(-1e3 * q, rel=1e-3)
 
 
 def test_negligible_compound_is_left_out_of_the_stages(tmp_path):
@@ -268,25 +274,33 @@ def test_negligible_compound_is_left_out_of_the_stages(tmp_path):
     (data,) = c.columns.values()
     assert data["components"] == list(cf.NAMES) and "Methane" in c.thermo["components"]
     assert any("Methane" in n and "left out of the stage equations" in n for n in c.notes)
-    # in more than traces it stays, and its K-values are calibrated without touching the others
+    # above that it stays, and its K-values are calibrated without touching the others
     for s in fs.streams.values():
         s.z[odd] = 1e-6
     for row in col["yf"]:
         row[2] = 1e-6
     for row in col["xf"]:
         row[2] = 1e-9
+    col["xf"][0][2] = 1e-6 * cf.FLOW / (cf.FLOW - cf.BOTTOMS)
     c = convert(fs)
     (data,) = c.columns.values()
     assert data["components"] == [*cf.NAMES, odd]
     assert data["k_correction"][odd] != [0.0, 0.0] and data["k_correction"]["Water"] == [0.0, 0.0]
     assert any("trace compound(s) Methane" in n for n in c.notes)
+    # DWSIM lost it on the way to the distillate: it passes the stages by
+    col["xf"][0][2] = 1e-8
+    c = convert(fs)
+    (data,) = c.columns.values()
+    assert data["components"] == list(cf.NAMES) and data["left_out"] == {odd: "distillate"}
+    assert any("does not balance" in n for n in c.notes)
 
 
 def test_gas_volume_flow_at_standard_conditions(tmp_path):
     # 3000 m3/d at DWSIM's standard conditions are saved as 1.46569110266873 mol/s
-    c = convert_file(cf.native(tmp_path / "v.dwxmz", specs={"R": ("Product_Molar_Flow_Rate", 3000.0, "m3/d @ SC", "")}))
-    (col,) = c.columns.values()
-    assert col["specs"][1]["value"] == pytest.approx(1.46569110266873, rel=1e-9)
+    from dwsim2idaes.column_convert import _native_spec
+    spec = _native_spec({"type": "Product_Molar_Flow_Rate", "value": 3000.0, "unit": "m3/d @ SC", "component": ""},
+                        "reboiler", list(cf.NAMES), None)
+    assert spec["value"] == pytest.approx(1.46569110266873, rel=1e-9)
 
 
 @pytest.mark.parametrize("makeup, is_open", [(0.0, False), (0.4, True)])
@@ -478,7 +492,8 @@ def test_solved_model_counts_as_solved(need_ipopt):
 
 @pytest.mark.solve
 def test_column_that_does_not_solve_is_held_at_the_stored_products(tmp_path, need_ipopt):
-    c = convert_file(cf.native(tmp_path / "p.dwxmz", specs={"R": ("Product_Molar_Flow_Rate", 11.0, "mol/s", "")}))
+    c = convert_file(cf.native(tmp_path / "p.dwxmz"))
+    c.code = c.code.replace("u.bottoms_flow.fix(6.5", "u.bottoms_flow.fix(11.0")
     v = validate(c, keep_model=True)                       # more bottoms than feed: no solution
     assert v.optimal and v.degrees_of_freedom == 0
     (row,) = v.columns
@@ -496,3 +511,36 @@ def test_mesh_column_without_dwsim(need_ipopt):
         new, stored = cf.solve_profile(kind), cf.profile(kind)
         assert new["temperature"] == pytest.approx(stored["temperature"], abs=1e-4)
         assert new["reboiler_duty"] == pytest.approx(stored["reboiler_duty"], rel=1e-5)
+
+
+@pytest.mark.solve
+def test_held_two_phase_product_keeps_its_split(tmp_path, need_ipopt):
+    """A product that DWSIM flashed into two phases is held by its vapour fraction, not by T."""
+    path = cf.chemsep(tmp_path / "h.dwxmz", distillate_vapor=0.4)
+    c = convert_file(path)
+    (col,) = c.columns.values()
+    assert col["reference"]["distillate"]["vapor_fraction"] == 0.4
+    mod = load_module(c.code)
+    m = mod.build_model()
+    mod.set_specifications(m)
+    mod.initialize(m)
+    from dwsim2idaes.column import hold_columns
+    assert hold_columns(m, mod.COLUMNS) == ["COLUMN"]
+    assert rt.dof(m) == 0 and rt._ok(rt.solve(m))
+    state = m.fs.u_COLUMN.distillate_state[0]
+    assert pyo.value(state.phase_frac["Vap"]) == pytest.approx(0.4, abs=1e-6)
+    for d in rt.unit_duties(m, mod.DUTIES):
+        assert math.isnan(d["idaes_W"]) == d["unit"].startswith("COLUMN")
+
+
+@pytest.mark.solve
+def test_product_leaves_inside_its_phase(tmp_path, need_ipopt):
+    """The cooler behind the column flashes at T and P: it has to see liquid, not a boundary."""
+    from dwsim2idaes.column import PHASE_MARGIN_K
+    v = validate(convert_file(cf.native(tmp_path / "b.dwxmz"), phases="vle"), keep_model=True)
+    assert v.optimal
+    inlet = v.model.fs.u_COOLER.control_volume.properties_in[0]
+    assert set(inlet.phase_list) == {"Liq", "Vap"} and pyo.value(inlet.phase_frac["Vap"]) < 1e-3
+    col = v.model.fs.u_COLUMN
+    assert pyo.value(col.distillate.temperature[0]) == pytest.approx(
+        pyo.value(col.temperature[1]) - PHASE_MARGIN_K, abs=1e-9)
