@@ -73,6 +73,8 @@ class Conversion:
     thermo_packages: Dict[str, dict] = field(default_factory=dict)
     reactions: Dict[str, dict] = field(default_factory=dict)
     columns: Dict[str, dict] = field(default_factory=dict)      # unit key -> column data
+    # Recycle blocks that were not closed (see column_convert.unsteady_recycles): tag -> reason
+    open_recycles: Dict[str, str] = field(default_factory=dict)
     # converted units whose saved DWSIM streams do not close the mass balance:
     # unit tag -> (mass out - mass in) / max(mass in, mass out)
     reference_imbalance: Dict[str, float] = field(default_factory=dict)
@@ -1160,8 +1162,10 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     if problems:
         raise ConversionError(problems)
 
+    open_recycles: Dict[str, str] = {}          # Recycle blocks to leave open: unit id -> reason
+
     def resolve_source(s: Stream, depth: int = 0) -> Optional[Tuple[Unit, int]]:
-        if s.source is None or depth > 50:
+        if s.source is None or depth > 50 or s.source in open_recycles:
             return None
         src = fs.units[s.source]
         if src.kind in PASSTHROUGH:
@@ -1281,6 +1285,12 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     if not converted:
         raise ConversionError(["no unit operation is left to convert"])
 
+    if any(u.kind in COLUMN_KINDS for u in converted.values()):
+        from .column_convert import unsteady_recycles
+        open_recycles.update(unsteady_recycles(fs, converted, resolve_source))
+        for uid, why in open_recycles.items():
+            ctx.note(f"recycle '{fs.units[uid].tag}' is left open, its outlet is a feed fixed at the DWSIM values: {why}")
+
     # ---- connectivity -----------------------------------------------------
     arcs: List[Tuple[str, str, str, str]] = []          # (name, src port, dst port, tag)
     feeds: List[Tuple[str, Stream]] = []                # (dst port, stream)
@@ -1392,6 +1402,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         units=list(plans.values()), notes=ctx.notes,
         cut_units=[u.tag for u in unsupported], ignored_units=[u.tag for u in ignored],
         thermo_packages=thermo_packages, reactions=ctx.reactions, columns=ctx.columns,
+        open_recycles={fs.units[uid].tag: why for uid, why in open_recycles.items()},
         reference_imbalance=imbalance,
     )
 

@@ -36,6 +36,7 @@ HEAT_CLOSE = 1e-3         # part of the internal heat flow that a stage balance 
 MAX_HEAT_OFFSET = 0.05    # above it the missing heat is an error of the stored result and is not reproduced
 MAX_HEAT_GAP = 0.25       # and above this the stored profile is no solution at all
 MAX_IMBALANCE = 0.01      # part of the feed that a stage of the stored profile may lose or gain
+MAX_LOOP_GAP = 0.02       # part of a compound that may vanish between the feeds and the products of a recycle loop
 NEGLIGIBLE = 1e-8         # mole fraction below which a compound is left out of the stages
 _SIGNIFICANT = 1e-3       # mole fraction from which a component counts in that measure
 PHASE_TOL = 1e-4          # as in codegen: a feed with less of the other phase is single-phase
@@ -741,6 +742,81 @@ def _check_specs(c: _Column, fs: Flowsheet, duties: Dict[str, float]) -> None:
     seen = {s["type"] for s in c.specs if s["type"] != "vapor_flow"}
     if len(seen) == 1 and seen <= set(flowish) and len([s for s in c.specs if s["type"] != "vapor_flow"]) == 2:
         raise ColumnError("its two specifications are not independent")
+
+
+# ---------------------------------------------------------------------------
+# recycles through columns
+# ---------------------------------------------------------------------------
+def unsteady_recycles(fs: Flowsheet, converted: Dict[str, Unit], resolve_source) -> Dict[str, str]:
+    """Recycle blocks around columns that the stored results do not close: unit id -> reason.
+
+    The typical case is a solvent loop. DWSIM stops when the recycled stream changes little, and does
+    not see that 0.002 mol/s of make-up enter while 0.0001 mol/s leave with the products. A closed
+    model has to find the steady state of that make-up, which can be far from the stored one. So the
+    balance over all units between feeds and products is made for every compound; where it is open,
+    the recycle stays a specified stream, as the solvent rate is in a design.
+    """
+    names = list(fs.compounds)
+
+    def flows(s: Stream) -> np.ndarray:
+        return _component_flows(s, names) if math.isfinite(s.flow_mol) else np.zeros(len(names))
+
+    after: Dict[str, set] = {uid: set() for uid in converted}
+    gap, fed, used = np.zeros(len(names)), np.zeros(len(names)), set()
+    for uid, u in converted.items():
+        reacting = u.kind.startswith("Reactor")
+        for sid in u.inlets.values():
+            s = fs.streams[sid]
+            src = resolve_source(s)
+            gap += 0.0 if reacting else flows(s)
+            if src is None:
+                fed += flows(s)
+                continue
+            after[src[0].id].add(uid)
+            while s.source not in converted:
+                block = fs.units[s.source]
+                before = fs.streams[block.inlets[0]]
+                gap += flows(before) - flows(s)
+                s = before
+            used.add(s.id)
+        for sid in u.outlets.values():
+            gap -= 0.0 if reacting else flows(fs.streams[sid])
+    made = sum((flows(fs.streams[sid]) for u in converted.values() for sid in u.outlets.values() if sid not in used),
+               np.zeros(len(names)))
+    through = np.maximum(fed, made)
+    largest = max([float(flows(s).max(initial=0.0)) for s in fs.streams.values()] + [1e-30])
+    off = [i for i in range(len(names)) if abs(gap[i]) > MAX_LOOP_GAP * through[i] and abs(gap[i]) > 1e-8 * largest]
+    if not off:
+        return {}
+
+    def reachable(start: str) -> set:
+        seen, todo = set(), [start]
+        while todo:
+            for nxt in after[todo.pop()] - seen:
+                seen.add(nxt)
+                todo.append(nxt)
+        return seen
+
+    reach = {uid: reachable(uid) for uid in converted}
+    out = {}
+    for uid, block in fs.units.items():
+        if block.kind != "Recycle" or not block.inlets or not block.outlets:
+            continue
+        s, back = fs.streams[block.inlets[min(block.inlets)]], fs.streams[block.outlets[min(block.outlets)]]
+        src, sink = resolve_source(s), back.sink
+        while sink is not None and sink not in converted and fs.units[sink].kind == "Recycle" and fs.units[sink].outlets:
+            sink = fs.streams[fs.units[sink].outlets[min(fs.units[sink].outlets)]].sink
+        if src is None or sink not in converted:
+            continue
+        a, inside = src[0].id, reach[sink] | {sink}
+        if a not in inside or not any(converted[c].kind in COLUMN_KINDS and a in reach[c] | {c} for c in inside):
+            continue
+        carried = [k for k in off if flows(back)[k] > 0]
+        if carried:
+            i = max(carried, key=lambda k: abs(gap[k]) / max(through[k], 1e-30))
+            out[uid] = (f"the stored results are not steady, {fed[i]:.4g} mol/s of {names[i]} enter and {made[i]:.4g} leave "
+                        f"with {abs(gap[i]):.3g} mol/s {'lost' if gap[i] > 0 else 'gained'} on the way")
+    return out
 
 
 # ---------------------------------------------------------------------------
