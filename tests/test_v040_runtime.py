@@ -603,3 +603,24 @@ def test_audit_of_a_boiling_pure_fluid(tmp_path, vf):
     a = audit_file(_pure_propane(tmp_path / "q.dwxml", 268.0, vf))
     assert a.exit_code == 1 and ("model", "OUT", "phase") in _found(a)
     assert vf == 1.0 or ("model", "OUT", "k_value") in _found(a)
+
+
+def test_split_of_a_nearly_pure_fluid_is_not_confirmed(package):
+    """Any vapour fraction fits within the 0.1 K of the check, so none is confirmed."""
+    sb = package.sb
+    z = {"Methane": 1e-7, "Propane": 1.0 - 1e-7}
+    _put(sb, 0.3, z, z, 300.0)
+    sb.pressure.set_value(4.73e5)
+    model = fugacity_model(sb)
+    T, _ = saturation(model, 273.0, np.array([z[j] for j in model.comps]), "bubble")
+    for off, checked in ((0.0, 0), (5.0, 1)):
+        for v in (sb.temperature, *sb._teq.values()):
+            v.set_value(T + off)
+        for n, v in z.items():
+            sb.mole_frac_comp[n].set_value(v)
+        for phase, share in (("Vap", 1.0), ("Liq", 0.0)):
+            sb.phase_frac[phase].set_value(share)
+        check = check_equilibrium(package._m)
+        assert check["checked"] == checked and not check["false_equilibrium"]
+        assert len(check["unknown"]) == 1 - checked
+    _put(sb, *_split(package), T2)
