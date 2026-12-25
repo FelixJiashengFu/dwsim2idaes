@@ -357,7 +357,7 @@ h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_
 
 它在全域满足严格一致误差上界 $`0 \le \min(a, b) - \mathrm{smin}_\varepsilon(a, b) \le \frac{1}{2}\sqrt{\varepsilon}`$（在 $`a = b`$ 处取等）。
 
-2. **立方互补 VLE（`PR`、`PR78`、`SRK`）**：以光滑 Fischer–Burmeister 互补约束替代泡露点方程（天然兼容含 $`\mathrm{CH}_4`$/$`\mathrm{H}_2`$ 等超临界轻组分的体系），并通过 `set_vle_smoothing(m, rel=1e-4)` 将每股物流的平滑参数按流量缩放为 $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$，避免 IDAES 默认的 `eps = 1 mol/s` 模糊小流量流股的相边界。
+2. **立方互补 VLE（`PR`、`PR78`、`SRK`）**：以光滑 Fischer–Burmeister 互补约束替代泡露点方程（天然兼容含 $`\mathrm{CH}_4`$/$`\mathrm{H}_2`$ 等超临界轻组分的体系），并通过 `set_vle_smoothing(m, rel=1e-4)` 将每股物流的平滑参数按流量缩放为 $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$，避免 IDAES 固定的默认值 `1e-4 mol/s` 模糊小流量流股的相边界。
 
 ### 5.2 按单元相态裁剪与吉布斯相律奇异性
 

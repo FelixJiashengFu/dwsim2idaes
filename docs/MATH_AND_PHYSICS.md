@@ -357,7 +357,7 @@ In an EO solver, phase appearance and disappearance cannot be written as non-dif
 
 which satisfy the tight uniform error bound $`0 \le \min(a, b) - \mathrm{smin}_\varepsilon(a, b) \le \frac{1}{2}\sqrt{\varepsilon}`$ everywhere (achieved at $`a = b`$).
 
-2. **Cubic Complementarity VLE (`PR`, `PR78`, `SRK`)**: Replaces bubble/dew equations (which fail when light supercritical gases like $`\mathrm{CH}_4`$ or $`\mathrm{H}_2`$ are present) with smooth Fischer–Burmeister complementarity between each phase flow $`F_p \ge 0`$ and temperature/root slacks, scaled per stream by `set_vle_smoothing(m, rel=1e-4)` so $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$. This prevents IDAES's default `eps = 1 mol/s` from smearing small streams across the phase boundary.
+2. **Cubic Complementarity VLE (`PR`, `PR78`, `SRK`)**: Replaces bubble/dew equations (which fail when light supercritical gases like $`\mathrm{CH}_4`$ or $`\mathrm{H}_2`$ are present) with smooth Fischer–Burmeister complementarity between each phase flow $`F_p \ge 0`$ and temperature/root slacks, scaled per stream by `set_vle_smoothing(m, rel=1e-4)` so $`\varepsilon_k = \max(10^{-4} F_k, 10^{-8})`$. This prevents IDAES's fixed default of `1e-4 mol/s` from smearing small streams across the phase boundary.
 
 ### 5.2 Per-Unit Phase Pruning and the Gibbs Phase-Rule Singularity
 
