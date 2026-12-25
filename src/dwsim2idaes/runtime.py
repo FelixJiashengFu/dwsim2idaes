@@ -913,52 +913,6 @@ def _start_unit(unit, outlvl) -> bool:
     return False
 
 
-# Two ends of a connection further apart than this are brought together by _reconcile()
-RECONCILE_DT_K, RECONCILE_DF = 0.5, 1e-3
-RECONCILE_PASSES = 8
-
-
-def _reconcile(m) -> bool:
-    """Pass calculated outlet states on to the units after them, as a sequential simulator does.
-
-    Every unit starts at its own DWSIM inlet, so the values at both ends of a connection
-    agree as far as the results in the file agree with the model. They do not where DWSIM left
-    a recycle open (a stream saved at 389 K behind a column that delivers 319 K), or where
-    a unit is modelled differently. Newton's method may not bridge such a gap in all units
-    at once. Returns False if there is no such gap.
-    """
-    t = _t0(m)
-    arcs = list(m.fs.component_objects(Arc, descend_into=False))
-    moved = False
-    with fast_statistics(), _feed_vf_relaxed(m), _flash_temperatures_fixed(m):
-        for _ in range(RECONCILE_PASSES):
-            units = {}
-            for arc in arcs:
-                try:
-                    (T1, F1), (T2, F2) = ((pyo.value(p.temperature[t]), pyo.value(p.flow_mol[t]))
-                                          for p in (arc.source, arc.destination))
-                except (AttributeError, KeyError, ValueError):
-                    continue                # not a connection between two material states
-                if abs(T1 - T2) > RECONCILE_DT_K or abs(F1 - F2) > RECONCILE_DF * max(abs(F1), abs(F2)):
-                    propagate_state(arc)
-                    unit = arc.destination.parent_block()
-                    units[id(unit)] = unit
-            if not units:
-                break
-            moved = True
-            for unit in units.values():
-                before = _snapshot(unit)
-                if hasattr(unit, "hold_products"):
-                    try:                    # never give up a column here
-                        unit.initialize(outlvl=logging.CRITICAL)
-                    except Exception:
-                        _restore(before)
-                elif not (purefluid.initialize_unit(unit, logging.CRITICAL) if purefluid.is_pure_unit(unit)
-                          else _initialize_unit(unit, logging.CRITICAL)):
-                    _restore(before)
-    return moved
-
-
 def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WARNING) -> List[str]:
     """Initialise the flowsheet without sequential decomposition.
 
@@ -1085,12 +1039,8 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
     The VLE smoothing parameters are first scaled to ``smoothing`` times each
     stream's flow (see :func:`set_vle_smoothing`) and IPOPT is warm-started
     (:data:`WARM_START`). If that does not converge, the starting point is restored and
-
-    1. IDAES' default smoothing is tried. Where it is wider than the scaled one, the model
-       is solved again with the scaled one from that solution;
-    2. outlet states are passed on to the units after them where the two ends of a
-       connection disagree (:func:`_reconcile`);
-    3. IPOPT's cold-start defaults are used.
+    IDAES' default smoothing is tried. Where it is wider than the scaled one, the model is
+    solved again with the scaled one from that solution. IPOPT's cold-start defaults come last.
 
     ``results.dwsim2idaes_smoothing`` is ``None`` for a solution with the default
     smoothing, otherwise ``smoothing``. Pass ``options`` to give IPOPT options yourself.
@@ -1169,7 +1119,7 @@ def _solve_with_feed_fallback(m, tee, solver, options, smoothing):
 def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
     """Try the solver settings described in :func:`solve` one after another.
 
-    ``quick`` leaves out the last ones, for a caller that has something better to try.
+    ``quick`` leaves out the last one, for a caller that has something better to try.
     """
     def attempt(opts, eps, last=False):
         """Solve from the present values; None if the solver stopped without an answer."""
@@ -1218,11 +1168,7 @@ def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
             results = attempt(REFINE_START, smoothing) if _default_is_wider(m, smoothing) else default
     if not (_ok(results) or _ok(default) or quick):
         _restore(start)
-        if _reconcile(m):
-            results = attempt(WARM_START, smoothing)
-        if not _ok(results):
-            _restore(start)
-            results = attempt({}, smoothing, last=True)
+        results = attempt({}, smoothing, last=True)
     if not _ok(results) and _ok(default):
         _restore(default_point)
         results = default
