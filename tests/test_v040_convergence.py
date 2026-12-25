@@ -216,6 +216,24 @@ def test_mixture_without_a_bubble_point_is_seeded_with_equal_phases(package):
             assert abs(pyo.value(c.body) - pyo.value(c.upper)) < 1e-6, c.name
 
 
+@pytest.mark.solve
+@need_ipopt
+def test_feed_state_is_solved_without_the_idaes_routine(tmp_path):
+    mod, m = _model(fixture.cooler_flash(tmp_path / "cf.dwxmz"))
+    rt.set_initial_guess(m, mod.STREAMS)
+    states = m.fs.u_FLASH.control_volume.properties_in
+
+    def fail(**kwargs):
+        raise RuntimeError("no")
+
+    states.initialize = fail
+    flags = rt.hold_state(states)
+    assert states[0].temperature.fixed
+    assert pyo.value(states[0].phase_frac["Vap"]) == pytest.approx(0.544359, abs=1e-4)
+    states.release_state(flags)
+    assert not states[0].temperature.fixed
+
+
 # ---------------------------------------------------------------------------
 # reactions limited by a reactant that runs out
 # ---------------------------------------------------------------------------

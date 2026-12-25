@@ -18,7 +18,8 @@ from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core.base.property_base import StateBlock
 from idaes.core.solvers import get_solver
-from idaes.core.util.initialization import propagate_state, solve_indexed_blocks
+from idaes.core.util.exceptions import InitializationError
+from idaes.core.util.initialization import fix_state_vars, propagate_state, solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
@@ -626,6 +627,28 @@ def _init_state_block(sb, outlvl) -> None:
     except Exception:
         _restore(snapshot)
         sb.initialize(outlvl=outlvl, optarg=dict(WARM_START))
+
+
+def hold_state(states):
+    """Solve a feed state block at its present state and keep that state fixed.
+
+    Uses the routine of IDAES and, where that fails, a flash as the starting point.
+    Returns the flags for ``states.release_state``.
+    """
+    snapshot = _snapshot(states)
+    try:
+        return states.initialize(outlvl=logging.CRITICAL, hold_state=True)
+    except Exception as err:
+        _restore(snapshot)
+        _log.debug("%s not initialised by IDAES: %s", states.name, str(err)[:120])
+    flags = fix_state_vars(states, {})
+    for sb in states.values():
+        if seed_from_flash(sb):
+            drop_excluded_root_conditions(sb)
+    if not _quiet_solve(states):
+        _restore(snapshot)
+        raise InitializationError(f"{states.name}: neither the routine of IDAES nor a flash solves this state")
+    return flags
 
 
 def _square_unit_solve(unit) -> bool:
