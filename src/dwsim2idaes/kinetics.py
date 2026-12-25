@@ -36,6 +36,7 @@ from idaes.models.unit_models.cstr import CSTRData
 from idaes.models.unit_models.plug_flow_reactor import PFRData
 
 from . import correlations as corr
+from .thermo import ACTIVITY_MODELS, CUBIC_MODELS, SUPPORTED_PACKAGES, ThermoError, _dw, thermo_spec
 
 _log = logging.getLogger("dwsim2idaes")
 
@@ -303,7 +304,6 @@ class Fluid:
     volume_ratio = 1.0
 
     def __init__(self, spec: dict, phase: str):
-        from .thermo import ACTIVITY_MODELS, CUBIC_MODELS
         self.keys = list(spec["components"])
         self.comps = [spec["components"][k] for k in self.keys]
         self.phase, self.model = phase, spec["model"]
@@ -692,7 +692,6 @@ class DwsimRate:
 
     @staticmethod
     def return_expression(b, rblock, r_idx, T):
-        from .thermo import _dw
         law = b.params.config.rate_reactions[r_idx].parameter_data["dwsim_rate"]
         state, phase, u = b.state_ref, law["phase"], pyo.units
         x = state.mole_frac_comp                       # the reactor holds a single phase
@@ -848,7 +847,7 @@ class KineticPFRData(PFRData):
         xs, prof = list(cv.length_domain), self.config.profile
         at = prof["position"]
         sb0 = cv.properties[t, xs[0]]
-        comps, phase = list(sb0.mole_frac_comp), list(sb0.phase_list)
+        comps, phase = list(sb0.mole_frac_comp), sb0.phase_list.first()
         n0 = {j: pyo.value(sb0.flow_mol * sb0.mole_frac_comp[j]) for j in comps}
         t0, p0 = pyo.value(sb0.temperature), pyo.value(sb0.pressure)
         total = sum(n0.values())
@@ -863,11 +862,8 @@ class KineticPFRData(PFRData):
                     getattr(sb, name).set_value(v)
             for j in comps:
                 sb.mole_frac_comp[j].set_value(flow[j] / f)
-                for p in phase:
-                    if (p, j) in sb.mole_frac_phase_comp:
-                        sb.mole_frac_phase_comp[p, j].set_value(flow[j] / f)
-            for p in phase:
-                sb.flow_mol_phase[p].set_value(f / len(phase))
+                sb.mole_frac_phase_comp[phase, j].set_value(flow[j] / f)
+            sb.flow_mol_phase[phase].set_value(f)
         if not self.config.linear_pressure:
             self.friction[t].set_value(pyo.value(self.pressure_drop[t]))
         _calculate(self.area, self.geometry)
@@ -913,7 +909,7 @@ class KineticCSTRData(CSTRData):
         rxns = self.config.reaction_package
         # extents from the change of the flows between the two states
         comps, keys = list(outlet.mole_frac_comp), list(rxns.rate_reaction_idx)
-        nu = np.array([[sum(rxns.rate_reaction_stoichiometry[r, p, j] for p in outlet.phase_list) for r in keys]
+        nu = np.array([[rxns.rate_reaction_stoichiometry[r, outlet.phase_list.first(), j] for r in keys]
                        for j in comps], float)
         change = np.array([pyo.value(outlet.flow_mol * outlet.mole_frac_comp[j]
                                      - inlet.flow_mol * inlet.mole_frac_comp[j]) for j in comps])
@@ -921,11 +917,10 @@ class KineticCSTRData(CSTRData):
             cv.rate_reaction_extent[t, r].set_value(float(xi))
         for idx, con in cv.rate_reaction_stoichiometry_constraint.items():
             _calculate(cv.rate_reaction_generation[idx], con)
-        for p in outlet.phase_list:
-            outlet.flow_mol_phase[p].set_value(pyo.value(outlet.flow_mol) / len(outlet.phase_list))
-            for j in comps:
-                if (p, j) in outlet.mole_frac_phase_comp:
-                    outlet.mole_frac_phase_comp[p, j].set_value(pyo.value(outlet.mole_frac_comp[j]))
+        phase = outlet.phase_list.first()
+        outlet.flow_mol_phase[phase].set_value(pyo.value(outlet.flow_mol))
+        for j in comps:
+            outlet.mole_frac_phase_comp[phase, j].set_value(pyo.value(outlet.mole_frac_comp[j]))
         _calculate(cv.deltaP[t], cv.pressure_balance[t])
         _calculate(cv.heat[t], cv.enthalpy_balances[t])
         _solve_square(self, t, "stirred-tank")
@@ -933,7 +928,6 @@ class KineticCSTRData(CSTRData):
 
 def _flow_vol(state, phase: str):
     """Volumetric flow of a single-phase state, m3/s, as a plain expression."""
-    from .thermo import _dw
     u = pyo.units
     if phase == "Vap":
         return state.flow_mol / state.dens_mol_phase[phase]
@@ -982,7 +976,6 @@ def _case(fs, u, key_of: Optional[Dict[str, str]] = None) -> Tuple[ReactorCase, 
     """The reactor as numbers, its reactions in the order of its laws, and whether the pressure drop
     is a user-defined, linear one. Raises :class:`KineticsError` if it is outside the scope."""
     from .codegen import _Ctx
-    from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
     ctx, pfr = _Ctx(fs), u.kind == "Reactor_PFR"
     if len(u.inlets) != 1 or 0 not in u.outlets:
         raise KineticsError(f"it has {len(u.inlets)} connected inlet(s) and {len(u.outlets)} outlet(s), expected 1 and 1")
@@ -1169,7 +1162,12 @@ def kinetic_reactor(ctx, u):
         laws[key] = rate.law
     spec: dict = {"reactions": laws}
     inlet, outlet = ctx.in_stream(u, next(iter(u.inlets))), ctx.out_stream(u)
-    props = ctx.props([inlet, outlet], package_id=u.package_id)
+    # A reactor that passed the check holds one phase, so it always gets the single-phase variant of
+    # its package, with phases="vle" too: a flash at every collocation point would only add trouble.
+    package = u.package_id if u.package_id in ctx.pkg_key_of else inlet.package_id
+    phase_set = (ctx.pkg_key_for(package), case.fluid.phase)
+    ctx.phase_sets.add(phase_set)
+    props = ctx._props_attr(*phase_set)
     cls = "KineticPFR" if pfr else "KineticCSTR"
     ctx.imports.update({cls, "GenericReactionParameterBlock", "build_rate_config"})
     ctx.kinetics[u.key] = spec

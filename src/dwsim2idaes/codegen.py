@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import __version__
-from . import kinetics
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
+from .kinetics import REACTORS as KINETIC_REACTORS, blocker as kinetic_blocker, kinetic_reactor
 
 # units that only pass a material stream through (tear/recycle blocks)
 PASSTHROUGH = {"Recycle"}
@@ -101,6 +101,7 @@ class _Ctx:
                  key_of: Optional[Dict[str, str]] = None):
         self.fs = fs
         self.notes: List[str] = []
+        self.kinetics: Dict[str, dict] = {}     # kinetic reactors: unit key -> rate laws, mesh, start profile
         self.imports: set = set()
         self.phase_mode = phase_mode
         self.pkg_key_of = pkg_key_of or {}
@@ -109,7 +110,6 @@ class _Ctx:
         # set of (pkg_key, phase_mode) tuples needed in build_model()
         self.phase_sets: set = set()
         self.reactions: Dict[str, dict] = {}
-        self.kinetics: Dict[str, dict] = {}             # unit key -> rate laws, mesh and start profile
         flows = [s.flow_mol for s in fs.streams.values() if math.isfinite(s.flow_mol)]
         self.fmax = max(flows + [1e-30])
 
@@ -854,9 +854,10 @@ HANDLERS: Dict[str, Callable[[_Ctx, Unit], UnitPlan]] = {
     "Tank": _tank,
     "Pipe": _pipe,
     "Vessel": _vessel,
+    "Reactor_CSTR": kinetic_reactor,
+    "Reactor_PFR": kinetic_reactor,
     "HeatExchanger": _heat_exchanger,
     "Reactor_Conversion": _conversion_reactor,
-    **dict.fromkeys(kinetics.REACTORS, kinetics.kinetic_reactor),
 }
 
 SUPPORTED_UNITS = sorted(HANDLERS)
@@ -966,8 +967,8 @@ def _blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
     """Why this particular unit cannot be converted although its kind is supported."""
     if str(u.params.get("OverrideCalculationRoutine", "")).lower() == "true":
         return "a custom script replaces its calculation routine in DWSIM"
-    if u.kind in kinetics.REACTORS:
-        return kinetics.blocker(fs, u)
+    if u.kind in KINETIC_REACTORS:
+        return kinetic_blocker(fs, u)
     ctx = _Ctx(fs)
     ins = [fs.streams[i] for i in u.inlets.values() if i in fs.streams]
     outs = [fs.streams[i] for i in u.outlets.values() if i in fs.streams]
@@ -1380,6 +1381,9 @@ _IMPORT_LINES = {
     "SplittingType": "from idaes.models.unit_models.separator import SplittingType",
     "EnergySplittingType": "from idaes.models.unit_models.separator import EnergySplittingType",
     "Flash": "from idaes.models.unit_models import Flash",
+    "KineticPFR": "from dwsim2idaes.kinetics import KineticPFR",
+    "KineticCSTR": "from dwsim2idaes.kinetics import KineticCSTR",
+    "build_rate_config": "from dwsim2idaes.kinetics import build_rate_config",
     "Pump": "from idaes.models.unit_models import Pump",
     "PressureChanger": "from idaes.models.unit_models import PressureChanger",
     "ThermodynamicAssumption": "from idaes.models.unit_models.pressure_changer import ThermodynamicAssumption",
@@ -1388,9 +1392,6 @@ _IMPORT_LINES = {
     "delta_temperature_underwood_callback":
         "from idaes.models.unit_models.heat_exchanger import delta_temperature_underwood_callback",
     "StoichiometricReactor": "from idaes.models.unit_models import StoichiometricReactor",
-    "KineticPFR": "from dwsim2idaes.kinetics import KineticPFR",
-    "KineticCSTR": "from dwsim2idaes.kinetics import KineticCSTR",
-    "build_rate_config": "from dwsim2idaes.kinetics import build_rate_config",
     "GenericReactionParameterBlock":
         "from idaes.models.properties.modular_properties import GenericReactionParameterBlock",
 }
@@ -1445,14 +1446,14 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
         a("# Property data read from the DWSIM file (compound constants, correlations, BIPs).")
         a(_literal("THERMO", thermo))
     a("")
-    if ctx.reactions:
-        a("# Stoichiometric reaction sets read from the DWSIM file.")
-        a(_literal("REACTIONS", ctx.reactions))
-        a("")
     if ctx.kinetics:
         a("# Kinetic reactors: the saved rate laws in SI units and, for a plug-flow reactor, the")
         a("# collocation mesh (relative volume) and the profile the solution starts from.")
         a(_literal("KINETICS", ctx.kinetics))
+        a("")
+    if ctx.reactions:
+        a("# Stoichiometric reaction sets read from the DWSIM file.")
+        a(_literal("REACTIONS", ctx.reactions))
         a("")
     a("# Converged DWSIM stream results: used as the initial guess and as the reference")
     a("# for validation. 'ports' is where the stream lives in the IDAES flowsheet")

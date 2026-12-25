@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import fixture as F
-from dwsim2idaes import analysis, codegen, kinetics as K, runtime as rt
+from dwsim2idaes import codegen, kinetics as K, runtime as rt
 from dwsim2idaes.api import load_module, validate
 from dwsim2idaes.codegen import ConversionError, convert
 from dwsim2idaes.reader import read_flowsheet
@@ -373,7 +373,9 @@ def out_flow(v, comp):
 @pytest.mark.solve
 def test_isothermal_pfr_gives_the_exact_conversion_and_duty(tmp_path):
     path, x = first_order(tmp_path / "a.dwxml")
-    v = validate(convert(read_flowsheet(path)), keep_model=True)
+    c = convert(read_flowsheet(path), phases="vle")           # the reactor holds a gas all the same
+    assert "KineticPFR(property_package=m.fs.props_vap" in c.code
+    v = validate(c, keep_model=True)
     assert v.optimal and v.degrees_of_freedom == 0 and not v.init_failed
     assert 1.0 - out_flow(v, "Ethanol") / 4.0 == pytest.approx(x, abs=2e-6)
     # both isomers have the same heat capacity, so the duty is the heat of reaction
@@ -477,4 +479,3 @@ def test_converted_pfr_answers_to_changed_conditions(tmp_path):
     v.model.fs.u_RX_1.volume.fix(4.0)
     assert rt._ok(rt.solve(v.model))
     assert 1.0 - out_flow(v, "Ethanol") / 4.0 == pytest.approx(1.0 - (1.0 - x) ** 2, abs=2e-5)
-    assert analysis is not None
