@@ -462,17 +462,14 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
     for c in feeds:                    # all inlet temperatures are held while the unit is solved
         c.deactivate()
     try:
+        _init_other_states(unit, states, outlvl)
         if hasattr(unit, "hot_side"):
             _seed_heat_exchanger(unit, t)
-        if any(is_pure_state(sb) or "Vap" not in sb.phase_list for sb in states):
-            if len(states) < len(_all_states(unit)):
-                return rt._direct_unit_init(unit, outlvl)     # other side of a heat exchanger
+        else:
             rt._seed_isentropic_state(unit, t)
             for sb in states:           # that copied the outlet into the isentropic state
                 _seed(sb)
             rt._seed_energy_terms(unit, t)
-        else:
-            _init_other_states(unit, states, outlvl)
         return _solve_square(unit)
     finally:
         for c in feeds:
@@ -482,9 +479,10 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
 
 
 def _init_other_states(unit, own, outlvl) -> None:
-    """Initialise the states of a mixture that a boiling pure stream enters, but not its inlet.
+    """Initialise the states of mixtures in the unit: the other side of a heat exchanger, or
+    the outlet and other inlets of a mixer that a boiling pure stream enters.
 
-    The routine of IDAES activates every constraint of the blocks it gets.
+    Not the states in ``own``: the routine of IDAES flashes a state at its T and P.
     """
     from . import runtime as rt
     own = ComponentSet(sb.parent_component() for sb in own)
