@@ -49,9 +49,9 @@ FEED_VF_MAX_SHIFT_K = 2.0
 # starting point is the converged DWSIM solution, where phase flows sit exactly
 # on their bounds (a vanished phase). These settings keep IPOPT near that point.
 WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}
-# A later attempt for a whole flowsheet: a little further inside the bounds. A variable that
-# starts on its bound can stop the first steps of all others, where units still disagree.
-WARM_START_INSIDE = dict(WARM_START, bound_push=1e-6, bound_frac=1e-6)
+# From a solution with another smoothing: a little further inside the bounds, because the
+# phases that are nearly gone in it still have to move.
+REFINE_START = dict(WARM_START, bound_push=1e-6, bound_frac=1e-6)
 
 
 # ---------------------------------------------------------------------------
@@ -832,20 +832,6 @@ def _seed_two_phase_feeds(m) -> None:
             temp.fix(pyo.value(tref))
 
 
-def _internal_connections(m, streams: Dict[str, dict]) -> Dict[int, List]:
-    """Connections that are not DWSIM streams, by the id of the unit they lead to.
-
-    A converted unit can consist of several IDAES units (mixer -> drum, reactor ->
-    drum). DWSIM saves no state between them, so nothing has set a starting value there.
-    """
-    known = {id(get(m, path)) for ref in streams.values() for path in ref.get("ports") or []}
-    out: Dict[int, List] = {}
-    for arc in m.fs.component_objects(Arc, descend_into=False):
-        if id(arc.destination) not in known:
-            out.setdefault(id(arc.destination.parent_block()), []).append(arc)
-    return out
-
-
 def _initialize_unit(unit, outlvl) -> bool:
     """Try the initialisation routines in turn until one ends in a phase equilibrium."""
     start = _snapshot(unit)
@@ -961,7 +947,6 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
     failed (the full solve may still succeed from the DWSIM guess).
     """
     relax_saturation_bounds(m)
-    internal = _internal_connections(m, streams)
     set_initial_guess(m, streams)
     failed = []
     with fast_statistics():
@@ -970,17 +955,16 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
         # columns first: the units behind them start from the products they really deliver
         for name in sorted(units, key=lambda n: not hasattr(get(m, n), "hold_products")):
             unit = get(m, name)
-            for arc in internal.get(id(unit), ()):
-                propagate_state(arc)        # the part before it is already initialised
             if not _start_unit(unit, outlvl):
                 failed.append(name)
     return failed
 
 
 # Bubble, dew and equilibrium temperatures are results of the VLE formulation, not states.
-# IDAES gives them the bounds of the stream temperature, but the bubble point of a stream
-# with a permanent gas (H2, N2, CH4 ...) lies far below any temperature in the flowsheet:
-# within those bounds its equation has no solution, and the whole model is infeasible.
+# IDAES gives them the bounds of the stream temperature, but the saturation points of a
+# mixture can lie far outside: the dew point of a glucose solution at 1 bar is 747 K, the
+# bubble point of a gas with hydrogen 78 K (samples DWSIMGlucose and Turton).
+# Within those bounds its equation has no solution, and the whole model is infeasible.
 # 1 K only keeps the solver away from a division by zero.
 SATURATION_T_MIN_K = 1.0
 _SATURATION_T = ("temperature_bubble", "temperature_dew", "_teq")
@@ -1081,10 +1065,9 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
 
     1. IDAES' default smoothing is tried. Where it is wider than the scaled one, the model
        is solved again with the scaled one from that solution;
-    2. IPOPT starts further inside the bounds (:data:`WARM_START_INSIDE`);
-    3. outlet states are passed on to the units after them where the two ends of a
+    2. outlet states are passed on to the units after them where the two ends of a
        connection disagree (:func:`_reconcile`);
-    4. IPOPT's cold-start defaults are used.
+    3. IPOPT's cold-start defaults are used.
 
     ``results.dwsim2idaes_smoothing`` is ``None`` for a solution with the default
     smoothing, otherwise ``smoothing``. Pass ``options`` to give IPOPT options yourself.
@@ -1200,7 +1183,7 @@ def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
     if _ok(results):
         purefluid.warn_left_regimes(m)
         return results
-    default, wider = None, False
+    default = None
     if smoothing is not None:
         # The smoothing IDAES declares is the same for every stream: wider than ours for a
         # small one, narrower for a large one. Either can be the easier problem.
@@ -1208,12 +1191,8 @@ def _solve_ladder(m, tee, solver, options, smoothing, quick=False):
         default = attempt(WARM_START, None)
         if _ok(default):
             default_point = _snapshot(m)
-            wider = _default_is_wider(m, smoothing)
-            # its solution is close enough to start the narrower one from
-            results = attempt(WARM_START_INSIDE, smoothing) if wider else default
-    if not _ok(results):
-        _restore(start)
-        results = attempt(WARM_START_INSIDE, smoothing)
+            # where ours is narrower, this solution is close enough to start from
+            results = attempt(REFINE_START, smoothing) if _default_is_wider(m, smoothing) else default
     if not (_ok(results) or _ok(default) or quick):
         _restore(start)
         if _reconcile(m):
