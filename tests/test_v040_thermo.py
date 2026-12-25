@@ -323,6 +323,14 @@ def test_no_lee_kesler_note_where_dwsim_does_not_use_it(tmp_path, package):
     assert not any("Lee-Kesler" in n for n in spec["notes"])
 
 
+@pytest.mark.parametrize("mode, told", [("EOS", False), ("ExpData", True)])
+def test_liquid_heat_capacity_enthalpies_of_a_cubic_package_are_reported(tmp_path, mode, told):
+    path = str(_flash_file(tmp_path / "f.dwxml", {"Ethanol": 0.35, "Water": 0.65}))
+    _edit_package(path, {"LiquidEnthalpyEntropyCpCvCalculationMode_EOS": mode})
+    spec, _ = _spec(path)
+    assert any("liquid heat capacities" in n for n in spec["notes"]) is told
+
+
 _BINARY = {"a|b": dict(A12=300.0, A21=-120.0, B12=0.5, B21=-0.3, C12=1e-3, C21=0.0, alpha12=0.3),
            "c|b": dict(A12=900.0, A21=70.0, B12=0.0, B21=0.0, C12=0.0, C21=0.0, alpha12=0.47),
            "b|c": dict(A12=100.0, A21=650.0, B12=0.0, B21=0.0, C12=0.0, C21=0.0, alpha12=0.45)}

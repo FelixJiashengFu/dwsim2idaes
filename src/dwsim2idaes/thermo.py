@@ -1205,6 +1205,9 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
     excess = model in ACTIVITY_MODELS and mode in ("Excess", "LiqCp_Excess")
     if excess and () < _version(fs.dwsim_version, 3) < (8, 6, 5):
         excess = -1                             # these versions subtract the excess enthalpy
+    if model in CUBIC_MODELS and pkg.options.get("LiquidEnthalpyEntropyCpCvCalculationMode_EOS", "EOS") != "EOS":
+        notes.append("the DWSIM file asks for liquid enthalpies from liquid heat capacities; the model uses the "
+                     f"departure function of {model}, so liquid duties can differ")
     if model == "Ideal" and mode in ("Excess", "ExpData", "LiqCp_Excess"):
         notes.append(f"DWSIM enthalpy mode '{mode}' is mapped to the ideal form H_liq = H_ig - Hvap")
     if model in ACTIVITY_MODELS:
