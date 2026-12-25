@@ -491,6 +491,9 @@ def read_flowsheet(path: str) -> Flowsheet:
                 params=_unit_params(obj),
                 package_id=(obj.findtext("PropertyPackage") or "").strip(),
                 calculated=_b(obj.findtext("Calculated")))
+            if cls in ("DistillationColumn", "AbsorptionColumn"):
+                from .column_convert import read_native_column
+                fs.units[oid].params["Column"] = read_native_column(obj)     # stages, specs, profile
 
     # --- connectivity -----------------------------------------------------------
     for uid, unit in fs.units.items():

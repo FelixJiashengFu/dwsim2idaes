@@ -877,6 +877,18 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
             unit = get(m, name)
             for arc in internal.get(id(unit), ()):
                 propagate_state(arc)        # the part before it is already initialised
+            if hasattr(unit, "hold_products"):
+                snapshot = _snapshot(unit)
+                try:
+                    unit.initialize(outlvl=outlvl)
+                except Exception as err:
+                    _restore(snapshot)
+                    # a column that does not solve on its own would only spoil the full solve
+                    unit.hold_products()
+                    failed.append(name)
+                    _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
+                                 name, str(err)[:200])
+                continue
             if not _initialize_unit(unit, outlvl):
                 failed.append(name)
                 _log.warning("could not initialise %s; continuing from a flash at the DWSIM values", name)
