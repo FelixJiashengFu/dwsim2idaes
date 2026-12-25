@@ -624,3 +624,14 @@ def test_split_of_a_nearly_pure_fluid_is_not_confirmed(package):
         assert check["checked"] == checked and not check["false_equilibrium"]
         assert len(check["unknown"]) == 1 - checked
     _put(sb, *_split(package), T2)
+
+
+def test_log_messages_stay_out_of_the_json(capfd, monkeypatch):
+    """IDAES sends its log to stdout. One Pyomo error there made `validate --json` unreadable."""
+    from dwsim2idaes.cli import _quiet
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])    # Pyomo is silent if pytest has one there
+    _quiet()
+    for name in ("pyomo.core", "idaes.init"):
+        logging.getLogger(name).error("no value for a variable")
+    out, err = capfd.readouterr()
+    assert out == "" and err.count("no value for a variable") == 2

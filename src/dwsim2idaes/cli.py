@@ -20,7 +20,12 @@ from .thermo import SUPPORTED_PACKAGES
 
 def _quiet():
     for name in ("idaes", "pyomo"):
-        logging.getLogger(name).setLevel(logging.ERROR)
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.ERROR)
+        for handler in logger.handlers:
+            # IDAES logs to the stdout it found when it was imported, which breaks --json
+            if type(handler) is logging.StreamHandler:
+                handler.setStream(sys.__stderr__ or sys.stderr)
 
 
 def _conversion_args(p):
