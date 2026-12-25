@@ -21,7 +21,8 @@ from dwsim2idaes.audit import audit_file, audit_flowsheet
 from dwsim2idaes.cli import main
 from dwsim2idaes.dashboard import render
 from dwsim2idaes.equilibrium import (
-    check_equilibrium, flash, format_equilibrium, fugacity_model, seed_from_flash, stored_k_values)
+    NotConverged, _split as _split_from_k, check_equilibrium, flash, format_equilibrium,
+    fugacity_model, saturation, seed_from_flash, stored_k_values)
 from dwsim2idaes.graph import to_dot, to_mermaid
 from dwsim2idaes.ir import PhaseState, Stream
 from dwsim2idaes.reader import read_flowsheet
@@ -144,6 +145,64 @@ def test_flash_reproduces_the_solved_drum(package):
     assert vf == pytest.approx(0.544359, abs=2e-5)
     assert y["Methane"] == pytest.approx(0.934189, abs=2e-5)
     assert x["Methane"] == pytest.approx(0.200741, abs=2e-5)
+
+
+def test_flash_on_the_bubble_point(package):
+    """A hair above the bubble point the second phase is there or not, but never unknown."""
+    package.sb.pressure.set_value(P2)
+    model = fugacity_model(package.sb)
+    z = np.array([fixture.Z[j] for j in model.comps])
+    T, _ = saturation(model, 200.0, z, "bubble")
+    for dt in (-1e-3, -1e-9, 0.0, 1e-9, 1e-7, 1e-5, 1e-3):
+        found = flash(model, T + dt, z)
+        # "fluid": the equation of state has a single root, which needs no name
+        assert found.phase in ("Liq", "two") and found.vapor_fraction < 1e-4 or found.phase == "fluid"
+    assert flash(model, T + 1.0, z).vapor_fraction > 1e-3
+
+
+def test_flash_that_settles_slowly():
+    """K-values that approach their limit by 5 % per step: no failure, but no guess either."""
+    limit = np.log([2.0, 0.5])
+
+    class Slow:
+        comps, max_iter = ["a", "b"], 100
+        ln_k, rate = limit + 1e-3, 0.95
+
+        def ln_phi(self, T, phase, x):
+            if phase == "Vap":
+                return np.zeros(2)
+            self.ln_k = limit + self.rate * (self.ln_k - limit)
+            return self.ln_k
+
+    z = np.array([0.5, 0.5])
+    found = flash(Slow(), 300.0, z, limit + 1e-3)
+    assert found.phase == "two" and found.vapor_fraction == pytest.approx(0.5, abs=1e-3)
+    slower = Slow()
+    slower.ln_k, slower.rate = limit + 1.0, 0.99            # still far away after 100 steps
+    with pytest.raises(NotConverged):
+        _split_from_k(slower, 300.0, z, limit + 1.0)
+
+
+def test_flash_that_is_thrown_back_and_forth():
+    """The K-values of a methanol/water stream (UNIQUAC, contradictory pair records) at its
+    bubble point: one step empties the vapour, the next one brings it back, for ever."""
+    z = np.array([0.9871272, 0.0128728])
+
+    class Alternating:
+        comps, max_iter = ["methanol", "water"], 300
+
+        def ln_phi(self, T, phase, x):
+            if phase == "Vap":
+                return np.zeros(2)
+            return np.array([0.00686852, -0.75162999]) - np.array([0.74, 1.34]) * (x[1] - z[1])
+
+        def ln_k_guess(self, T, z):
+            return self.ln_phi(T, "Liq", z)
+
+    model = Alternating()
+    found = flash(model, 385.73, z)
+    assert found.phase == "two" and 0.0 < found.vapor_fraction < 1e-3
+    assert np.log(found.y / found.x) == pytest.approx(model.ln_phi(385.73, "Liq", found.x), abs=1e-7)
 
 
 def _put(sb, vf, y, x, t_eq):

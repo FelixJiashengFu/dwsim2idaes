@@ -37,6 +37,8 @@ TRIVIAL_LNK = 1e-3
 # K-values of compounds below this mole fraction in either phase are not compared:
 # they carry no material and are the least converged numbers of a flash
 TRACE = 1e-5
+# error in ln K accepted from a flash that has not settled after its last step
+SLOW_TOL = 1e-3
 _TINY = 1e-60
 _SLACK = 1e-6
 
@@ -51,7 +53,7 @@ class _BlockFugacity:
     values into its variables. :func:`_untouched` puts the solution back.
     """
 
-    max_iter = 100
+    max_iter = 300
 
     def __init__(self, sb):
         self.sb = sb
@@ -199,6 +201,14 @@ class NotConverged(ArithmeticError):
     pass
 
 
+class _Vanished(NotConverged):
+    """The K-values settled, with nothing left of one phase."""
+
+    def __init__(self, vapor_fraction: float):
+        super().__init__("one phase vanished")
+        self.vapor_fraction = vapor_fraction
+
+
 def _rachford_rice(z: np.ndarray, K: np.ndarray) -> float:
     """Vapour fraction for given K-values, limited to [0, 1]."""
     if z @ (K - 1.0) <= 0.0:
@@ -218,20 +228,36 @@ def _rachford_rice(z: np.ndarray, K: np.ndarray) -> float:
 
 
 def _split(model, T: float, z: np.ndarray, ln_k: np.ndarray) -> Flash:
-    """Successive substitution from given K-values."""
+    """Successive substitution from given K-values.
+
+    Liquids with positive deviations from Raoult's law can throw it back and forth
+    between two points, for a narrow boiling range for ever. A step that turns back is
+    therefore shortened to where a straight line through the last two steps is zero.
+    """
     ln_k = np.clip(ln_k, -300.0, 300.0)
-    for _ in range(model.max_iter):
+    change, last = math.inf, np.zeros(len(z))
+    for step in range(model.max_iter):
         K = np.exp(ln_k)
         vf = _rachford_rice(z, K)
         x = z / (1.0 + vf * (K - 1.0))
         y = K * x
         x, y = x / x.sum(), y / y.sum()
         new = np.clip(model.ln_phi(T, "Liq", x) - model.ln_phi(T, "Vap", y), -300.0, 300.0)
-        change = np.abs(new - ln_k).max()
-        ln_k = new
-        if change < 1e-9:
-            if np.abs(ln_k).max() < TRIVIAL_LNK or not 0.0 < vf < 1.0:
+        step_k = new - ln_k
+        before, change = change, np.abs(step_k).max()
+        turn = min(step_k @ last / max(last @ last, _TINY), 0.0)
+        last = step_k / (1.0 - turn)
+        ln_k = ln_k + last
+        # Strongly non-ideal liquids shrink the change by a few per cent per step only.
+        # The steps still missing add up to a geometric series, which is enough to know
+        # at the end of the patience.
+        slow = (step == model.max_iter - 1 and change < 1e-4 and change < before
+                and change * change / (before - change) < SLOW_TOL)
+        if change < 1e-9 or slow:
+            if np.abs(ln_k).max() < TRIVIAL_LNK:
                 break
+            if not 0.0 < vf < 1.0:
+                raise _Vanished(vf)
             return Flash("two", vf, x, y)
     raise NotConverged("no phase split found")
 
@@ -281,7 +307,11 @@ def flash(model, T: float, z: np.ndarray, ln_k: Optional[np.ndarray] = None) -> 
             continue                # a second liquid is outside this model
         ln_w = _second_phase(model, T, d, phase, np.log(z) + sign * guess, z)
         if ln_w is not None:
-            return _split(model, T, z, sign * (ln_w - np.log(z)))
+            try:
+                return _split(model, T, z, sign * (ln_w - np.log(z)))
+            except _Vanished as end:
+                # unstable by a rounding error only: the feed sits on its bubble or dew point
+                return Flash("Vap" if end.vapor_fraction else "Liq", end.vapor_fraction)
     phase = "fluid" if one_root else "Liq" if liquid else "Vap"
     return Flash(phase, {"Liq": 0.0, "Vap": 1.0}.get(phase, float("nan")))
 
