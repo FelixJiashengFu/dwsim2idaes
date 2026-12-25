@@ -1861,8 +1861,8 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                  "around these units measure the reference, not the conversion")
 
     duties = {label[uid]: p.duty for uid, p in plans.items() if p.duty}
-    for p in plans.values():
-        duties.update(p.duties)
+    for uid, p in plans.items():
+        duties.update({label[uid] + name[len(p.tag):]: d for name, d in p.duties.items()})
     code = _emit(
         ctx, fs, thermo, thermo_packages, list(plans.values()), arcs, feeds, streams,
         duties, key_of, closures, controller_lines,

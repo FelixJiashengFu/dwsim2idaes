@@ -861,6 +861,7 @@ class MeshColumnData(UnitModelBlockData):
                 for i, v in zip(comps, start.get(key) or []):
                     put(sb.mole_frac_comp[i], max(v, FLOOR))
                     put(sb.mole_frac_phase_comp[phase, i], max(v, FLOOR))
+        refresh_lee_kesler(self)               # its densities are variables that follow the state
 
     def _copy_inlet_states(self):
         for sb, T, P, z in getattr(self, "_links", []):
@@ -876,7 +877,7 @@ class MeshColumnData(UnitModelBlockData):
     def _set_shifts(self):
         """Shifts that make the current (stored) profile satisfy the equilibrium and enthalpy equations."""
         self.homotopy.set_value(0.0)
-        refresh_lee_kesler(self)               # its densities are variables; nothing is solved here
+        refresh_lee_kesler(self)
         eq, value = self.equilibrium, _Evaluator()
         for j in self.stages:
             for i in self.column_components:
@@ -1152,15 +1153,17 @@ def evaluate_profile(liquid_config: dict, vapor_config: dict, components: List[s
 # ---------------------------------------------------------------------------
 def _columns(m, columns):
     for name, col in columns.items():
-        unit = rt.get(m, name)
-        yield unit, col
+        yield rt.get(m, name), col
 
 
 def hold_columns(m, columns: Dict[str, dict], only: Optional[List[str]] = None) -> List[str]:
-    """Replace columns by their stored products (see :meth:`MeshColumnData.hold_products`)."""
+    """Replace columns by their stored products (see :meth:`MeshColumnData.hold_products`).
+
+    ``only`` limits this to some keys of ``columns``. Returns the DWSIM tags.
+    """
     done = []
     for unit, col in _columns(m, columns):
-        if not unit.held and (only is None or col["tag"] in only):
+        if not unit.held and (only is None or unit.local_name in only):
             unit.hold_products()
             done.append(col["tag"])
     return done
@@ -1170,7 +1173,7 @@ def profile_deviations(m, columns: Dict[str, dict]) -> List[dict]:
     """Every column's solved stage profile against the one stored in the DWSIM file."""
     rows = []
     for unit, col in _columns(m, columns):
-        row = {"unit": col["tag"], "stages": len(col["pressure"]), "held": bool(unit.held),
+        row = {"unit": col["tag"], "key": unit.local_name, "stages": len(col["pressure"]), "held": bool(unit.held),
                "k_calibrated": bool(col.get("k_correction")),
                "anchored": bool(pyo.value(unit.anchor)) and any(unit._offsets)}
         if not unit.held:
@@ -1235,6 +1238,9 @@ def _solved(m, results) -> bool:
     worst = _largest_residual(m)
     if worst > RESIDUAL_TOL:
         return False
+    results.dwsim2idaes_equilibrium = check = rt.check_equilibrium(m)
+    if check["false_equilibrium"]:
+        return False
     said = str(results.solver.termination_condition)
     results.solver.termination_condition = pyo.TerminationCondition.optimal
     results.solver.status = pyo.SolverStatus.ok
@@ -1284,7 +1290,7 @@ def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs)
     done = attempt(warm) or attempt(warm, _free_compositions(m, columns)) or any(map(attempt, others))
     if not done:
         rows = [r for r in profile_deviations(m, columns) if not r["held"]]
-        off = [r["unit"] for r in rows if not r["max_abs_dx"] <= 0.05]
+        off = [r["key"] for r in rows if not r["max_abs_dx"] <= 0.05]
         if off and len(off) < len(rows):
             held += hold_columns(m, columns, off)
             start = rt._snapshot(m)
