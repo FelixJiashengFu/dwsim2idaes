@@ -29,6 +29,11 @@ def case_record(path, conversion, validation, limits):
         "summary": v.summary,
         "streams": v.streams,
         "duties": v.duties,
+        "equilibrium_checked": v.equilibrium.get("checked", 0),
+        "false_equilibrium": v.false_equilibrium,
+        "equilibrium_unknown": v.equilibrium.get("unknown", []),
+        "root_condition_dropped": v.equilibrium.get("root_condition_dropped", []),
+        "reference_vle": v.reference_vle,
         "assessment": v.assess(**limits),
         "models": {k: spec["model"] for k, spec in c.thermo_packages.items()},
         "compounds": len(c.thermo["components"]),
@@ -109,6 +114,8 @@ def write_csv(rows, path):
         "max_rel_dF",
         "max_abs_dvf",
         "max_abs_dx",
+        "max_abs_dvf_feeds",
+        "false_equilibria",
         "checks",
     ]
     with open(path, "w", encoding="utf-8-sig", newline="") as fh:
@@ -121,6 +128,7 @@ def write_csv(rows, path):
                 models=" / ".join(row.get("models", {}).values()),
                 units=len(row.get("units", [])),
                 cuts=len(row.get("cut_units", [])),
+                false_equilibria=len(row.get("false_equilibrium", [])),
                 checks=" | ".join(describe_checks(row.get("assessment", {"checks": {}}))),
                 **row.get("summary", {}),
             )
