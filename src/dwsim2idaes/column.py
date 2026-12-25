@@ -1324,12 +1324,13 @@ def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs)
     Tried in turn until the equations are solved (see :func:`_solved`):
 
     1. IPOPT warm-started from the DWSIM solution;
-    2. the same without the lower bounds of the mole fractions inside the columns. Down a column a
+    2. IDAES' wider smoothing of the phase boundaries, and from that solution the sharp one again;
+    3. a start without the lower bounds of the mole fractions inside the columns. Down a column a
        volatile compound falls by many powers of ten, so thousands of variables sit next to their
        bound, and IPOPT can stall there with all equations solved;
-    3. everything else ``rt.solve`` knows;
-    4. the columns whose own solution is off their stored profile are held at the DWSIM products;
-    5. all columns are held.
+    4. a start after the outlets were passed on where the two ends of a connection disagree;
+    5. the columns whose own solution is off their stored profile are held at the DWSIM products;
+    6. all columns are held, and ``rt.solve`` goes through everything it knows.
 
     ``results.dwsim2idaes_held_columns`` names the columns that were held; a warning does too. Use
     ``rt.solve`` for changed specifications: a column that is held no longer answers to them.
@@ -1338,8 +1339,9 @@ def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs)
     if kwargs.get("options") is None:
         # from the stored solution this takes some 20 iterations, so 100 without success are enough
         warm = dict(kwargs, options=dict(rt.WARM_START, max_iter=100))
+        wide, sharp = dict(warm, smoothing=None), dict(kwargs, options=dict(rt.WARM_START, max_iter=50))
     else:
-        warm = kwargs
+        warm = wide = sharp = kwargs
     last = {}
 
     def attempt(options, bounds=()) -> bool:
@@ -1355,8 +1357,15 @@ def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs)
         return False
 
     held: List[str] = []
-    done = attempt(warm) or attempt(warm, _free_compositions(m, columns)) or (warm is not kwargs and attempt(kwargs))
+    done = attempt(warm)
+    if not done and attempt(wide):
+        done, start, found = True, rt._snapshot(m), last["results"]
+        if not attempt(sharp):                 # goes back to the solution with the wide smoothing
+            last["results"] = found
+    done = (done or attempt(warm, _free_compositions(m, columns))
+            or rt._reconcile(m) and attempt(warm))
     if not done:
+        rt._restore(start)
         rows = [r for r in profile_deviations(m, columns) if not r["held"]]
         off = [r["key"] for r in rows if not r["max_abs_dx"] <= 0.05]
         if off and len(off) < len(rows):
