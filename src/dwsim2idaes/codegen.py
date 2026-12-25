@@ -1019,28 +1019,6 @@ def _stream_mass_flow(fs: Flowsheet, s: Stream) -> float:
     return s.flow_mol * mw / 1000.0
 
 
-def reference_mass_imbalance(fs: Flowsheet, u: Unit) -> Optional[float]:
-    """(mass out - mass in) / max(in, out) of the saved DWSIM streams around ``u``."""
-    def gap(in_ids, out_ids):
-        ins = [fs.streams[i] for i in in_ids if i in fs.streams]
-        outs = [fs.streams[i] for i in out_ids if i in fs.streams]
-        if not ins or not outs:
-            return None
-        m_in = sum(_stream_mass_flow(fs, s) for s in ins)
-        m_out = sum(_stream_mass_flow(fs, s) for s in outs)
-        scale = max(abs(m_in), abs(m_out))
-        if not (math.isfinite(m_in) and math.isfinite(m_out)) or scale <= 0.0:
-            return None
-        return (m_out - m_in) / scale
-
-    if u.kind == "HeatExchanger" and set(u.inlets) == set(u.outlets) == {0, 1}:
-        # the two sides are separate balances (DWSIM connector i in -> connector i out);
-        # a gap on the small side would vanish in the sum over both
-        gaps = [g for g in (gap([u.inlets[i]], [u.outlets[i]]) for i in (0, 1)) if g is not None]
-        return max(gaps, key=abs) if gaps else None
-    return gap(list(u.inlets.values()), list(u.outlets.values()))
-
-
 # The outlet of a Recycle block is the last guess of the solver for its inlet. 160 of the
 # 168 blocks in the DWSIM samples agree within 0.09 K and 1 % of the flow; the others were
 # saved before the loop had converged (0.6 to 335 K, or 1.4 to 94 % of the flow).
@@ -1066,6 +1044,28 @@ def open_recycle(fs: Flowsheet, u: Unit) -> Optional[str]:
     dh = b.enth_mass * _stream_mass_flow(fs, b) - a.enth_mass * _stream_mass_flow(fs, a)
     return (f"{dt:+.2f} K, {df:+.2%} of the flow"
             + (f" and {dh / 1000.0:+.4g} kW" if math.isfinite(dh) else ""))
+
+
+def reference_mass_imbalance(fs: Flowsheet, u: Unit) -> Optional[float]:
+    """(mass out - mass in) / max(in, out) of the saved DWSIM streams around ``u``."""
+    def gap(in_ids, out_ids):
+        ins = [fs.streams[i] for i in in_ids if i in fs.streams]
+        outs = [fs.streams[i] for i in out_ids if i in fs.streams]
+        if not ins or not outs:
+            return None
+        m_in = sum(_stream_mass_flow(fs, s) for s in ins)
+        m_out = sum(_stream_mass_flow(fs, s) for s in outs)
+        scale = max(abs(m_in), abs(m_out))
+        if not (math.isfinite(m_in) and math.isfinite(m_out)) or scale <= 0.0:
+            return None
+        return (m_out - m_in) / scale
+
+    if u.kind == "HeatExchanger" and set(u.inlets) == set(u.outlets) == {0, 1}:
+        # the two sides are separate balances (DWSIM connector i in -> connector i out);
+        # a gap on the small side would vanish in the sum over both
+        gaps = [g for g in (gap([u.inlets[i]], [u.outlets[i]]) for i in (0, 1)) if g is not None]
+        return max(gaps, key=abs) if gaps else None
+    return gap(list(u.inlets.values()), list(u.outlets.values()))
 
 
 def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
