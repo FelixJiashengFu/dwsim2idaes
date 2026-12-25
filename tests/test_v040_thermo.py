@@ -759,3 +759,52 @@ def test_lee_kesler_flash_solves(tmp_path):
             h = lee_kesler.departures(phase, T, 101325.0, x, crit)[0] + sum(
                 x[j] * pyo.value(corr.enth_ig_value(c["cp_ig"], T, 298.15)) for j, c in spec["components"].items())
             assert pyo.value(b.enth_mol_phase[phase]) == pytest.approx(h, abs=0.05)
+
+
+# Modules that write a state into a block and read its enthalpy without solving have to call
+# refresh_lee_kesler() in between.  They are developed on other branches, so each check is
+# skipped until its module is there.
+_LK_STATES = [(355.0, 101325.0), (300.0, 2e5), (330.0, 101325.0)]
+
+
+def _lk_enthalpy(spec, phase, T, P, x):
+    crit = {k: (c["tc"], c["pc"], c["omega"]) for k, c in spec["components"].items()}
+    return lee_kesler.departures(phase, T, P, x, crit)[0] + sum(
+        x[j] * pyo.value(corr.enth_ig_value(c["cp_ig"], T, 298.15)) for j, c in spec["components"].items())
+
+
+def test_audit_refreshes_the_densities(tmp_path):
+    audit = pytest.importorskip("dwsim2idaes.audit")
+    x = {"Ethanol": 0.35, "Water": 0.65}
+    mw = sum(x[j] * float(fixture.COMPOUNDS[j]["Molar_Weight"]) for j in x)
+    probe, _ = _spec(_lk_file(tmp_path, [fixture.stream("MAT-0", "S0", 355.0, 101325.0, 1.0, x, 0.0)]))
+    path = _lk_file(tmp_path, [
+        fixture.stream(f"MAT-{i}", f"S{i}", T, P, 1.0, x, 0.0, h=_lk_enthalpy(probe, "Liq", T, P, x) / mw)
+        for i, (T, P) in enumerate(_LK_STATES)])
+    rows = [s["checks"]["enthalpy"]["deviation"] for s in audit.audit_file(path).streams]
+    assert len(rows) == 3 and max(map(abs, rows)) < 1.0
+
+
+def test_column_profile_refreshes_the_densities(tmp_path):
+    column = pytest.importorskip("dwsim2idaes.column")
+    x = {"Ethanol": 0.35, "Water": 0.65}
+    spec, _ = _spec(_lk_file(tmp_path, [fixture.stream("MAT-0", "S0", 355.0, 101325.0, 1.0, x, 0.0)]))
+    T, P = zip(*_LK_STATES)
+    out = column.evaluate_profile(*(build_property_config(spec, phases=p) for p in ("Liq", "Vap")),
+                                  list(x), T, P, [list(x.values())] * 3, [list(x.values())] * 3)
+    for j in range(3):
+        assert out["h_liquid"][j] == pytest.approx(_lk_enthalpy(spec, "Liq", T[j], P[j], x), abs=0.5)
+        assert out["h_vapor"][j] == pytest.approx(_lk_enthalpy(spec, "Vap", T[j], P[j], x), abs=0.5)
+
+
+def test_shortcut_column_refreshes_the_densities(tmp_path):
+    shortcut = pytest.importorskip("dwsim2idaes.shortcut")
+    x = {"Ethanol": 0.35, "Water": 0.65}
+    spec, _ = _spec(_lk_file(tmp_path, [fixture.stream("MAT-0", "S0", 355.0, 101325.0, 1.0, x, 0.0)]))
+    m = pyo.ConcreteModel()
+    m.fs = FlowsheetBlock(dynamic=False)
+    m.fs.p = GenericParameterBlock(**build_property_config(spec, phases="Liq"))
+    m.fs.s = m.fs.p.build_state_block([0], defined_state=True)
+    for T, P in _LK_STATES:
+        shortcut._load_state(m.fs.s[0], "Liq", 1.0, T, P, x)
+        assert pyo.value(m.fs.s[0].enth_mol) == pytest.approx(_lk_enthalpy(spec, "Liq", T, P, x), abs=0.5)
