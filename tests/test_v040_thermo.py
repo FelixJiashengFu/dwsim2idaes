@@ -213,7 +213,7 @@ def test_raoult_package_has_no_poynting_factor(tmp_path):
 def test_spec_of_an_older_script_keeps_its_model(tmp_path):
     """Scripts generated before v0.4.0 carry a spec without the new keys."""
     spec, _ = _spec(fixture.ethanol_water_flash(tmp_path / "f.dwxmz"))
-    old = {k: v for k, v in spec.items() if k not in ("poynting", "excess_enthalpy")}
+    old = {k: v for k, v in spec.items() if k not in ("poynting", "excess_enthalpy", "liquid_pv")}
     T, x = 350.0, {"Ethanol": 0.3, "Water": 0.7}
     _, b = _state(old, T, 20e5, x)
     _set_phases(b, x, x)
@@ -221,8 +221,12 @@ def test_spec_of_an_older_script_keeps_its_model(tmp_path):
     psat = pyo.value(corr.psat_value(c["psat"], T, c["tc"], c["pc"], c["omega"]))
     gamma = pyo.value(b.act_coeff_phase_comp["Liq", "Water"])
     assert pyo.value(b.fug_phase_comp["Liq", "Water"]) == pytest.approx(0.7 * gamma * psat, rel=1e-10)
-    # v0.3.1 always added the excess enthalpy
-    assert _liquid_enthalpy(old, T, x) == _liquid_enthalpy(dict(spec, excess_enthalpy=True), T, x)
+    # v0.3.1 always added the excess enthalpy, in the Gibbs-Helmholtz form, and (P - 1 atm)*V
+    want = sum(x[j] * pyo.value(corr.enth_ig_value(c["cp_ig"], T, 298.15) - corr.hvap_value(c["hvap"], T, c["tc"])
+                                + (20e5 - 101325.0) / corr.dens_liq_value(c["dens_liq"], T, c["tc"], c["pc"]))
+               for j, c in spec["components"].items())
+    want += pyo.value(th.nrtl_excess_gh(list(x), spec["nrtl"], x, T)[1])
+    assert _liquid_enthalpy(old, T, x, 20e5) == pytest.approx(want, abs=1e-6)
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +262,24 @@ def test_excess_enthalpy_follows_the_file(tmp_path, options, mode, excess):
         assert _liquid_enthalpy(spec, 340.0, x) == (with_ if excess else without)
 
 
+@pytest.mark.parametrize("version, sign", [
+    ("7.5.6.0", -1.0), ("8.6.1.0", -1.0), ("8.6.5.0", 1.0), ("8.8.0.0", 1.0), ("", 1.0)])
+def test_older_versions_subtract_the_excess_enthalpy(tmp_path, version, sign):
+    """"Excess" was the default of the activity packages from 6.7 to 8.6.1; DWSIM 8.6.5 corrected the sign."""
+    def edit(fs, pkg):
+        fs.dwsim_version = version
+        pkg.options["EnthalpyEntropyCpCvCalculationMode"] = "Excess"
+
+    spec, _ = _spec(fixture.ethanol_water_flash(tmp_path / "f.dwxmz"), edit)
+    T, d, x = 340.0, 1e-3, {"Ethanol": 0.3, "Water": 0.7}
+    gamma = lambda T, j: math.exp(th.nrtl_ln_gamma(list(x), spec["nrtl"], x, T)[j])
+    hE = -R * T**2 * sum(x[j] * (gamma(T + d, j) - gamma(T - d, j)) / (2 * d) for j in x)
+    assert abs(hE) > 50.0
+    dh = _liquid_enthalpy(spec, T, x) - _liquid_enthalpy(dict(spec, excess_enthalpy=False), T, x)
+    assert dh == pytest.approx(sign * hE, rel=1e-6)
+    assert any("subtracts it" in n for n in spec["notes"]) is (sign < 0)
+
+
 @pytest.mark.parametrize("version, mode", [
     ("5.8.7344.26098", "Ideal"), ("5.8.7356.18801", "LeeKesler"), ("8.6.8.0", "LeeKesler"), ("", "LeeKesler")])
 def test_file_with_both_enthalpy_settings(version, mode):
@@ -267,12 +289,16 @@ def test_file_with_both_enthalpy_settings(version, mode):
     assert enthalpy_mode(pkg, version) == mode
 
 
-@pytest.mark.parametrize("package, version, p0", [
-    ("Raoult", "5.5.6886.1", 101325.0), ("Raoult", "5.6.6975.1", 0.0), ("NRTL", "5.0.6442.1", 0.0),
-    ("NRTL", "5.2.6731.1", 101325.0), ("NRTL", "5.2.6820.1", 0.0), ("NRTL", "8.8.0.0", 0.0)])
-def test_pressure_volume_term_of_the_liquid_enthalpy(tmp_path, package, version, p0):
-    """H_liq = H_ig - Hvap + (P - p0)*V; the stored enthalpies date the change of p0 to zero."""
-    T, P, x = 330.0, 3e5, {"Ethanol": 0.35, "Water": 0.65}
+@pytest.mark.parametrize("package, version, pv", [
+    ("Raoult", "5.1.6624.1", 0.0), ("Raoult", "5.5.6886.1", 0.0), ("Raoult", "5.6.6975.1", 1.0),
+    ("NRTL", "5.0.6442.1", 0.0), ("NRTL", "5.2.6731.1", 0.0), ("NRTL", "5.2.6820.1", 1.0), ("NRTL", "8.8.0.0", 1.0)])
+def test_pressure_volume_term_of_the_liquid_enthalpy(tmp_path, package, version, pv):
+    """H_liq = H_ig - Hvap, plus P*V in newer versions.
+
+    At 1 atm the old form cannot be told from (P - 1 atm)*V; the samples hold 45 liquid streams
+    of these builds between 2.6 and 60 bar, all with H_ig - Hvap to 0.1 J/mol.
+    """
+    T, P, x = 330.0, 60e5, {"Ethanol": 0.35, "Water": 0.65}
     path = str(tmp_path / "f.dwxml")
     tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", T, P, 10.0, x, 0.0)], [], compounds=tuple(x),
                              package=package,
@@ -284,7 +310,7 @@ def test_pressure_volume_term_of_the_liquid_enthalpy(tmp_path, package, version,
     for j, c in spec["components"].items():
         ig = corr.enth_ig_value(c["cp_ig"], T, 298.15)
         want += x[j] * pyo.value(ig - corr.hvap_value(c["hvap"], T, c["tc"])
-                                 + (P - p0) / corr.dens_liq_value(c["dens_liq"], T, c["tc"], c["pc"]))
+                                 + pv * P / corr.dens_liq_value(c["dens_liq"], T, c["tc"], c["pc"]))
     assert _liquid_enthalpy(spec, T, x, P) == pytest.approx(want, abs=1e-6)
 
 
@@ -295,6 +321,14 @@ def test_no_lee_kesler_note_where_dwsim_does_not_use_it(tmp_path, package):
     _edit_package(path, {"EnthalpyEntropyCpCvCalculationMode": "LeeKesler"})
     spec, _ = _spec(path)
     assert not any("Lee-Kesler" in n for n in spec["notes"])
+
+
+@pytest.mark.parametrize("mode, told", [("EOS", False), ("ExpData", True)])
+def test_liquid_heat_capacity_enthalpies_of_a_cubic_package_are_reported(tmp_path, mode, told):
+    path = str(_flash_file(tmp_path / "f.dwxml", {"Ethanol": 0.35, "Water": 0.65}))
+    _edit_package(path, {"LiquidEnthalpyEntropyCpCvCalculationMode_EOS": mode})
+    spec, _ = _spec(path)
+    assert any("liquid heat capacities" in n for n in spec["notes"]) is told
 
 
 _BINARY = {"a|b": dict(A12=300.0, A21=-120.0, B12=0.5, B21=-0.3, C12=1e-3, C21=0.0, alpha12=0.3),
@@ -458,11 +492,16 @@ def test_cubic_packages_do_not_use_henrys_law(tmp_path):
 
 @pytest.mark.parametrize("cas, version, stored, expected", [
     ("124-38-9", "8.8.0.0", None, (3.3e-4, 2400.0)),                 # tabulated
-    ("124-38-9", "6.0.7455.36137", None, (6.4e-6, 1600.0)),          # older versions: nitrogen's constants
+    ("124-38-9", "8.4.5.0", None, (3.3e-4, 2400.0)),                 # the first version with the long list
+    ("124-38-9", "", None, (3.3e-4, 2400.0)),
+    ("124-38-9", "8.3.5.0", None, (6.4e-6, 1600.0)),                 # older versions: nitrogen's constants
     ("124-38-9", "8.8.0.0", (6.4e-6, 1600.0), (6.4e-6, 1600.0)),     # the stored equilibrium decides
     ("7782-44-7", "5.2.6681.1", None, (1.2e-5, 1700.0)),
     ("7782-44-7", "8.6.0.0", None, (1.3e-5, 1500.0)),
-    ("1-23-4", "8.8.0.0", None, (6.4e-6, 1600.0)),                   # not in the list
+    ("74-84-0", "5.2.6681.1", None, (1.9e-5, 2400.0)),               # ethane was in the short list,
+    ("7783-06-4", "5.2.6681.1", None, (6.4e-6, 1600.0)),             # hydrogen sulfide was not
+    ("75-07-0", "8.8.0.0", None, (0.13, 5900.0)),                    # acetaldehyde
+    ("1-23-4", "8.3.5.0", None, (6.4e-6, 1600.0)),                   # in no list
 ])
 def test_choice_of_henry_constants(tmp_path, compounds, cas, version, stored, expected):
     T, P, y = 330.0, 1e6, 0.9
@@ -506,9 +545,19 @@ def test_file_whose_dwsim_extrapolated_the_vapour_pressure(tmp_path):
 
 
 @pytest.mark.parametrize("version, switch, psat", [
-    ("8.8.0.0", None, False), ("8.8.0.0", "true", False), ("8.8.0.0", "false", True), ("9.0.4.0", None, True)])
+    ("8.3.5.0", None, False), ("8.4.5.0", None, True), ("8.8.0.0", "true", True), ("9.0.4.0", None, True),
+    ("52.0.11.0", None, True)])
 def test_when_an_unlisted_compound_keeps_its_vapour_pressure(tmp_path, compounds, version, switch, psat):
-    compounds(Gas=_compound("1-23-4", 40.0, 304.21, 7383000.0, 0.22))
+    _check_vapour_pressure(tmp_path, compounds, "1-23-4", version, switch, psat)
+
+
+@pytest.mark.parametrize("switch, psat", [(None, False), ("true", False), ("false", True)])
+def test_henrys_constants_can_be_switched_off(tmp_path, compounds, switch, psat):
+    _check_vapour_pressure(tmp_path, compounds, "124-38-9", "8.8.0.0", switch, psat)
+
+
+def _check_vapour_pressure(tmp_path, compounds, cas, version, switch, psat):
+    compounds(Gas=_compound(cas, 40.0, 304.21, 7383000.0, 0.22))
     path = _with_gas(tmp_path / "g.dwxml", "Gas", 330.0, 1e-12, 0.9, version=version)
     if switch:
         _edit_package(path, {"UseHenryConstants": switch})
@@ -525,8 +574,9 @@ def test_compound_that_crosses_its_critical_temperature(tmp_path, compounds):
     tc = 400.1
     compounds(DME=_compound("115-10-6", 46.07, tc, 5.37e6, 0.2, **psat))
     out = {}
-    for version, mode in (("5.1.0.0", "tc"), ("8.8.0.0", "blend")):
-        spec, _ = _spec(_with_gas(tmp_path / f"{mode}.dwxml", "DME", 430.0, 1e-5, 0.6, version=version, extra=(320.0,)))
+    for package, mode in (("Raoult", "tc"), ("NRTL", "blend")):
+        spec, _ = _spec(_with_gas(tmp_path / f"{mode}.dwxml", "DME", 430.0, 1e-5, 0.6, version="7.5.0.0",
+                                  package=package, extra=(320.0,)))
         c = spec["components"]["DME"]
         assert c["henry"]["switch"] == mode
         assert any("in part of the flowsheet" in n for n in spec["notes"])
@@ -537,16 +587,68 @@ def test_compound_that_crosses_its_critical_temperature(tmp_path, compounds):
             assert out[mode](T) == pytest.approx(ps(T), rel=1e-5)
         for T in (1.03 * tc, 500.0, 900.0):
             assert out[mode](T) == pytest.approx(_henry_pa(6.4e-6, 1600.0, T), rel=0.01)
-    # old versions change over at Tc
+    # Raoult's law changes over at Tc in every version of DWSIM
     assert out["tc"](0.99 * tc) == pytest.approx(ps(0.99 * tc), rel=1e-4)
     assert out["tc"](1.01 * tc) == pytest.approx(_henry_pa(6.4e-6, 1600.0, 1.01 * tc), rel=1e-3)
-    # newer ones interpolate linearly in between
+    # the activity packages interpolate linearly in between
     lo, hi = ps(0.98 * tc), _henry_pa(6.4e-6, 1600.0, 1.02 * tc)
     for tr in (0.985, 0.99, 1.0, 1.01):
         assert out["blend"](tr * tc) == pytest.approx(lo + (tr - 0.98) / 0.04 * (hi - lo), rel=0.02)
     for f in out.values():                                            # monotonic, no overflow
         v = [f(T) for T in range(60, 1500, 2)]
         assert all(a < b for a, b in zip(v, v[1:]))
+
+
+def test_carbon_dioxide_at_room_temperature_in_raoults_law(tmp_path, compounds):
+    """298.15 K is 0.98008 Tc of CO2.  Raoult's law has no transition there: DWSIM uses the vapour pressure."""
+    compounds(**{"Carbon dioxide": _compound(*_CRITICAL["Carbon dioxide"])})
+    path = _with_gas(tmp_path / "c.dwxml", "Carbon dioxide", 330.0, 1e-5, 0.9, extra=(298.15,))
+    spec, _ = _spec(path)
+    c = spec["components"]["Carbon_dioxide"]
+    assert c["henry"]["hcp"] == 3.3e-4
+    for T in (298.15, 302.0):
+        f = pyo.value(corr.ln_liquid_reference_value(c["psat"], c["henry"], T, c["tc"], c["pc"], c["omega"]))
+        assert f == pytest.approx(math.log(_extrapolated(spec, "Carbon_dioxide", T)), abs=5e-3)
+
+
+def test_one_rule_for_all_compounds_of_a_file(tmp_path, compounds):
+    """A compound without constants keeps its vapour pressure; that says nothing about hydrogen, which has some."""
+    T, P = 330.0, 1e6
+    compounds(Gas=_compound("1-23-4", 40.0, 304.21, 7383000.0, 0.22))
+    probe, _ = _spec(_with_gas(tmp_path / "p.dwxml", "Gas", T, 1e-12, 0.9))
+    y = {"Gas": 0.6, "Hydrogen": 0.37, "Water": 0.03}
+    x = {"Gas": 0.6 * P / _extrapolated(probe, "Gas", T), "Hydrogen": 1e-16}
+    x["Water"] = 1.0 - sum(x.values())
+    path = tmp_path / "e.dwxml"
+    fixture.build_xml([fixture.stream("MAT-in", "FEED", T, P, 10.0, {"Gas": 0.4, "Hydrogen": 0.1, "Water": 0.5}, 0.5,
+                                      x=x, y=y)], [], compounds=tuple(y), package="Raoult").write(path)
+    spec, _ = _spec(path)
+    assert _entry(spec, "Gas") == {"psat": True, "switch": None}
+    assert _entry(spec, "Hydrogen")["hcp"] == 7.8e-6
+
+
+@pytest.mark.parametrize("eq, A, B", [("2", 1e6, -4e3), ("12", 1.0, 5.0)])     # negative; infinite
+def test_vapour_pressure_equation_that_fails_above_tc_does_not_stop_the_conversion(tmp_path, eq, A, B):
+    def edit(fs, pkg):
+        c = fs.compounds["Hydrogen"].psat
+        c.eq, c.A, c.B, c.C, c.D, c.E = eq, A, B, 0.0, 0.0, 0.0
+    spec, _ = _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94), edit)
+    assert _entry(spec, "Hydrogen")["hcp"] == 7.8e-6
+
+
+@pytest.mark.parametrize("name", ["Hydrogen", "Water"])
+def test_compound_without_critical_temperature_is_named(tmp_path, name):
+    with pytest.raises(th.ThermoError, match=f"'{name}' has no critical properties"):
+        _spec(_with_gas(tmp_path / "h.dwxml", "Hydrogen", 341.3, 1e-4, 0.94),
+              lambda fs, pkg: setattr(fs.compounds[name], "tc", 0.0))
+
+
+def test_subcritical_henry_constants_of_dwsim_8_4_0_are_reported(tmp_path):
+    for version, told in (("8.4.0.0", True), ("8.4.3.0", True), ("8.4.5.0", False), ("8.3.5.0", False)):
+        spec, _ = _spec(_flash_file(tmp_path / "f.dwxmz", {"Ethanol": 0.5, "Water": 0.5}, package="Raoult"),
+                        lambda fs, pkg: (setattr(fs, "dwsim_version", version),
+                                         setattr(fs.compounds["Ethanol"], "cas", "74-98-6")))
+        assert any("below its critical temperature too" in n for n in spec["notes"]) is told
 
 
 def test_reference_slope_matches_the_value_for_bubble_point_estimates(tmp_path):
@@ -633,6 +735,27 @@ def test_flash_with_a_dissolved_gas_solves(tmp_path):
     k = pyo.value(b.mole_frac_phase_comp["Vap", "Hydrogen"] / b.mole_frac_phase_comp["Liq", "Hydrogen"])
     assert k == pytest.approx(H / P, rel=1e-4)
     assert t_bub_ok(b)
+
+
+@pytest.mark.solve
+@need_ipopt
+@pytest.mark.parametrize("package", ["Raoult", "NRTL"])
+def test_flash_far_from_the_critical_temperature_of_a_crossing_compound(tmp_path, compounds, package):
+    """The dew point lies at 1.33 Tc of CO2.  The AMPL library cannot differentiate tanh(x) beyond x = 710,
+    which the smooth switch reached there: "can't evaluate tanh'"."""
+    compounds(**{"Carbon dioxide": _compound(*_CRITICAL["Carbon dioxide"])})
+    path = _with_gas(tmp_path / "c.dwxml", "Carbon dioxide", 330.0, 1e-3, 0.98, package=package, extra=(290.0,))
+    spec, _ = _spec(path)
+    assert _entry(spec, "Carbon_dioxide")["switch"] == {"Raoult": "tc", "NRTL": "blend"}[package]
+    T, P = 330.0, 1e6
+    m, b = _state(spec, T, P, {"Carbon_dioxide": 0.4, "Water": 0.6})
+    m.fs.s.initialize()
+    rt.set_vle_smoothing(m)
+    b.temperature.fix(T)
+    assert pyo.check_optimal_termination(get_solver().solve(m))
+    k = pyo.value(b.mole_frac_phase_comp["Vap", "Carbon_dioxide"] / b.mole_frac_phase_comp["Liq", "Carbon_dioxide"])
+    assert k == pytest.approx(_henry_pa(3.3e-4, 2400.0, T) / P, rel=2e-3)
+    assert pyo.value(b.temperature_dew["Vap", "Liq"]) > 1.3 * 304.21
 
 
 def t_bub_ok(b):
