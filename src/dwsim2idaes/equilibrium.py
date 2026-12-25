@@ -323,7 +323,7 @@ def saturation(model, T: float, z: np.ndarray, kind: str):
     with a compound far above its critical temperature.
     """
     z = np.maximum(z / z.sum(), _TINY)
-    sign = 1.0 if kind == "bubble" else -1.0
+    sign, start = 1.0 if kind == "bubble" else -1.0, T
 
     def incipient(t, ln_w):
         """ln of the mole numbers of the new phase in equilibrium with the feed at ``t``."""
@@ -355,7 +355,39 @@ def saturation(model, T: float, z: np.ndarray, kind: str):
         if abs(step) < 1e-9 and moved < 1e-7:
             w = np.exp(np.clip(ln_w - total(ln_w), -300.0, 0.0))
             return T, w / w.sum()
-    raise NotConverged(f"no {kind} point found")
+    if isinstance(model, _CubicFugacity):   # the two phases have become the same fluid
+        raise NotConverged(f"no {kind} point found")
+
+    # Newton's method cannot cross a jump: DWSIM changes from vapour pressure to Henry's
+    # law at the critical temperature of a compound, which moves ln(K) by up to 10. The
+    # sign of f does not mind, so the root nearest to the first temperature is bracketed.
+    def settled(t, ln_w):
+        for _ in range(model.max_iter):
+            new = incipient(t, ln_w)
+            moved = np.abs(new - ln_w).max()
+            ln_w = new
+            if moved < 1e-9:
+                break
+        return sign * total(ln_w), ln_w
+
+    f, ln_w = settled(start, np.log(z) + sign * model.ln_k_guess(start, z))
+    direction = -1.0 if f > 0.0 else 1.0
+    here = start
+    while True:
+        there = here * math.exp(0.04 * direction)
+        if not 5.0 < there < 5000.0:
+            raise NotConverged(f"no {kind} point found")
+        g, ln_w = settled(there, ln_w)
+        if (g > 0.0) != (f > 0.0):
+            break
+        here = there
+    lo, hi = min(here, there), max(here, there)
+    while hi - lo > 1e-9 * hi:
+        mid = 0.5 * (lo + hi)
+        f, ln_w = settled(mid, ln_w)
+        lo, hi = (lo, mid) if f > 0.0 else (mid, hi)
+    w = np.exp(np.clip(ln_w - total(ln_w), -300.0, 0.0))
+    return 0.5 * (lo + hi), w / w.sum()
 
 
 # ---------------------------------------------------------------------------
