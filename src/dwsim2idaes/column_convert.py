@@ -468,6 +468,8 @@ def chemsep_thermo(fs: Flowsheet, cs: chemsep.ChemSepColumn, names: List[str], n
         return spec
     activity = "ideal" if cs.k_model == "raoult" else cs.activity
     par: dict = {"activity": activity, "enthalpy": "excess" if cs.enthalpy == "excess" else "ideal"}
+    if cs.k_model == "gamma_phi" and cs.vapor_model != "ideal gas":
+        notes.append(f"its {cs.vapor_model} equation of state for the vapour is replaced by an ideal gas in the K-values")
     if cs.enthalpy in ("PR", "PR78", "SRK"):
         notes.append(f"its {cs.enthalpy} enthalpies are replaced by ideal-gas enthalpy minus heat of vaporisation")
     to_cal = R_CAL / chemsep.R_GAS              # thermo's functions take cal/mol
@@ -759,6 +761,8 @@ def _check_specs(c: _Column, fs: Flowsheet, duties: Dict[str, float]) -> None:
         if s["type"] == "duty":
             # the file repeats the specified duty as the result, even if the profile belongs to another one
             stored = duties.get(s["section"], float("nan"))
+            if stored * s["value"] < 0:        # the sign DWSIM saves depends on its version, as in UnitPlan.duties
+                s["value"] = -s["value"]
         if math.isfinite(stored) and abs(stored - s["value"]) > 0.02 * max(abs(s["value"]), abs(stored)):
             c.notes.append(f"the {what} is specified as {s['value']:.5g}, but the stored profile and the streams around the "
                            f"column belong to {stored:.5g}: the file was changed after the last run. The model uses "

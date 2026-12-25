@@ -257,6 +257,34 @@ def test_duty_specification_is_compared_with_the_enthalpy_balance_of_the_profile
     assert spec["value"] == pytest.approx(-1e3 * q, rel=1e-3)
 
 
+@pytest.mark.parametrize("sid, key", [("C", "condenser_duty"), ("R", "reboiler_duty")])
+def test_duty_specification_with_the_other_sign_is_the_same_specification(tmp_path, sid, key):
+    """DWSIM counts heat removed as positive in some versions and as negative in others."""
+    q = cf.profile("native")[key]
+    ratio = {} if sid == "C" else {"C": ("Stream_Ratio", cf.REFLUX, "", "")}
+    for sign in (1.0, -1.0):
+        c = convert_file(cf.native(tmp_path / "s.dwxmz", specs={**ratio, sid: ("Heat_Duty", sign * q / 1e3, "kW", "")}))
+        assert not any("changed after" in n for n in c.notes)
+        assert f"u.{key}.fix({q!r}"[:24] in c.code
+
+
+def test_vapour_equation_of_state_that_is_left_out_is_noted(tmp_path):
+    text = cf.chemsep_text(cf.profile("chemsep"), k_model="3 K model Gamma-Phi")
+    for eos, noted in (("2 Equation of State Virial", True), ("1 Equation of State Ideal gas law", False)):
+        c = convert_file(cf.chemsep(tmp_path / "v.dwxmz", text=text.replace("*  Cubic EOS *", f"{eos}\n*  Cubic EOS *")))
+        assert c.columns and any("virial equation of state for the vapour" in n for n in c.notes) == noted
+
+
+def test_subcooled_condenser_is_cut(tmp_path):
+    """The stage equations put the condenser at the bubble point."""
+    text = cf.chemsep_text(cf.profile("chemsep"))
+    for value, cut in (("5.0", True), ("*", False)):
+        path = cf.chemsep(tmp_path / "s.dwxmz", text=text.replace(" Value Qcondenser\n", f" Value Qcondenser\n{value} Subcooling\n"))
+        assert bool(convert_file(path, cut_unsupported=True).cut_units) == cut
+        if cut:
+            assert "5 K away from saturation" in _cut_reason(path)
+
+
 def test_negligible_compound_is_left_out_of_the_stages(tmp_path):
     fs = read_flowsheet(cf.native(tmp_path / "n.dwxmz"))
     odd = "Methane"
@@ -502,6 +530,20 @@ def test_column_that_does_not_solve_is_held_at_the_stored_products(tmp_path, nee
     assert {r["stream"] for r in held} == {"DIST", "BOT"} and all(r["is_feed"] for r in held)
     p = cf.profile("native")
     assert pyo.value(v.model.fs.u_COOLER.inlet.flow_mol[0]) == pytest.approx(p["distillate"], rel=1e-6)
+    # no report may leave that out: the notes still say that the column is solved
+    from dwsim2idaes.analysis import parametric_sweep
+    from dwsim2idaes.batch import case_record, write_csv
+    from dwsim2idaes.column import solve_with_columns
+    assert "Columns not solved" in v.to_html(c)
+    write_csv([case_record("p.dwxmz", c, v, {})], tmp_path / "p.csv")
+    head, line = (tmp_path / "p.csv").read_text(encoding="utf-8-sig").splitlines()[:2]
+    assert dict(zip(head.split(","), line.split(",")))["columns_held"] == "1"
+    assert solve_with_columns(v.model, c.columns).dwsim2idaes_held_columns == ["COLUMN"]
+    # a sweep of its specification would give the same numbers at every point; one of its product is possible
+    outputs = {"T": "u_COOLER.outlet.temperature"}
+    with pytest.raises(ValueError, match="held at its DWSIM products"):
+        parametric_sweep(v.model, "u_COLUMN.reflux_ratio", [1.0, 2.0], outputs)
+    assert parametric_sweep(v.model, "u_COLUMN.distillate.flow_mol", [3.0, 4.0], outputs).n_optimal == 2
 
 
 @pytest.mark.solve

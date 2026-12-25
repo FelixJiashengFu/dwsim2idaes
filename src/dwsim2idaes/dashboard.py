@@ -56,6 +56,10 @@ def _details(row):
     for line in describe_checks(row["assessment"]):
         parts.append(f'<p class="check">{escape(line)}</p>')
     parts.extend(f'<p class="check">{escape(line)}</p>' for line in _equilibrium_lines(row))
+    held = [r["unit"] for r in row.get("columns", []) if r["held"]]
+    if held:
+        parts.append('<p class="check">Columns not solved, their products are held at the DWSIM values · '
+                     + escape(", ".join(held)) + "</p>")
     if row["init_failed"]:
         parts.append("<p>Initialization fallback · " + escape(", ".join(row["init_failed"])) + "</p>")
     if row["notes"]:
