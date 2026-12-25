@@ -573,7 +573,8 @@ def _seed_energy_terms(unit, t):
     refresh_lee_kesler(unit)
     for name in ("heat_duty", "work_mechanical"):
         var = getattr(unit, name, None)
-        if var is not None and not var[t].fixed:
+        # a reactor with a length has its duty per length and position: nothing to seed here
+        if var is not None and t in var and not var[t].fixed:
             try:
                 calculate_variable_from_constraint(var[t], bal[t])
             except Exception as err:
