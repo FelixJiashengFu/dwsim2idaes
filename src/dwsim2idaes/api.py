@@ -111,6 +111,10 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         # rt.solve() already retried from the same start with temperature specs;
         # this starts over, initialising every unit at the DWSIM feed temperatures
         m, dof, failed, status, optimal, check = attempt(False)
+    if optimal and dof != 0:
+        # the solution of a model that is not square is one of many (or over-specified):
+        # its deviations from DWSIM would mean nothing
+        status, optimal = f"not a square model ({dof} degrees of freedom)", False
     rows = rt.compare(m, mod.STREAMS) if optimal else []
     # a split with a second liquid or a solid is no vapour-liquid equilibrium
     other = {s.tag for s in conversion.flowsheet.streams.values()

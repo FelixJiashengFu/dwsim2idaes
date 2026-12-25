@@ -35,6 +35,8 @@ _PACKAGE_KINDS = {
     "NRTLPropertyPackage": "NRTL",
     "UNIQUACPropertyPackage": "UNIQUAC",
     "WilsonPropertyPackage": "Wilson",
+    "UNIFACPropertyPackage": "UNIFAC",
+    "MODFACPropertyPackage": "MODFAC",
 }
 
 _MAX_XML_BYTES = 400 * 1024 * 1024
@@ -119,6 +121,21 @@ def _corr(c: ET.Element, eq_tag: str, prefix: str, tmin: str = "", tmax: str = "
     )
 
 
+def _groups(c: ET.Element, tag: str) -> Optional[Dict[int, int]]:
+    """Group counts of a compound, ``{stored subgroup id: count}``; None if the file has no such list."""
+    e = c.find(tag)
+    if e is None:
+        return None
+    out: Dict[int, int] = {}
+    for item in e.findall("Item"):
+        gid, n = _f(item.get("GroupID")), _f(item.get("Value"))
+        # an unreadable entry must not vanish: id -1 is unknown to every table and stops the conversion
+        gid, n = (int(gid), int(n)) if math.isfinite(gid) and math.isfinite(n) else (-1, 1)
+        if n != 0:
+            out[gid] = out.get(gid, 0) + n
+    return out
+
+
 def _read_compounds(root: ET.Element, fs: Flowsheet) -> None:
     used: set = set()
     for c in root.findall("Compounds/Compound"):
@@ -141,6 +158,8 @@ def _read_compounds(root: ET.Element, fs: Flowsheet) -> None:
             nbp=_f(c.findtext("Normal_Boiling_Point"), 0.0),
             uniquac_r=_f(c.findtext("UNIQUAC_R"), 0.0),
             uniquac_q=_f(c.findtext("UNIQUAC_Q"), 0.0),
+            unifac_groups=_groups(c, "UNIFACGroups"),
+            modfac_groups=_groups(c, "MODFACGroups"),
             ig_hf=(hf_kj_kg * mw_val) if (math.isfinite(hf_kj_kg) and mw_val > 0) else 0.0,
             is_petroleum_fraction=(c.findtext("IsPF") or "0").strip() == "1"
             or (c.findtext("IsHYPO") or "0").strip() == "1",
@@ -163,6 +182,10 @@ def _read_packages(root: ET.Element, fs: Flowsheet) -> None:
         for child in p:
             if len(child) == 0 and child.text and child.tag not in ("ID", "Type", "Tag", "ComponentDescription"):
                 pkg.options[child.tag] = child.text.strip()
+        # DWSIM before 5.8 keeps its package settings in <Parameters><Parameter ID="PP_..." Value="..."/>
+        for q in p.findall("Parameters/Parameter"):
+            if q.get("ID") and q.get("Value") is not None:
+                pkg.options.setdefault(q.get("ID").strip(), q.get("Value").strip())
         # Cubic binary interaction parameters (k_ij)
         for block_tag in ("InteractionParameters", "InteractionParameters_PR"):
             for ip in p.findall(f"{block_tag}/InteractionParameter"):
@@ -329,6 +352,7 @@ def _read_stream(obj: ET.Element, sid: str) -> Stream:
     s.vapor = PhaseState(fraction=frac(vap), x=_phase_x(vap_ph))
     s.liquid = PhaseState(fraction=frac(liq), x=_phase_x(liq_ph))
     s.vapor_fraction = s.vapor.fraction
+    s.liquid_density = liq.get("density", float("nan"))      # kg/m3
     s.liquid2_fraction = frac(liq2)
     s.solid_fraction = frac(sol)
     s.spec_type = (obj.findtext("SpecType") or "Temperature_and_Pressure").strip()
@@ -344,8 +368,18 @@ _SKIP_PARAM_TAGS = {
 }
 
 
+# Tags older DWSIM versions wrote, and the property DWSIM itself loads them into.
+_LEGACY_PARAM_TAGS = {
+    "EficienciaAdiabatica": "AdiabaticEfficiency",       # Compressor, Expander
+}
+
+
 def _unit_params(obj: ET.Element) -> dict:
-    """Scalar fields plus simple lists (e.g. splitter ratios) of a unit."""
+    """Scalar fields plus simple lists (e.g. splitter ratios) of a unit.
+
+    A list whose items have attributes becomes a list of dicts; an item's text,
+    if it has any, is kept under ``"text"`` (``<Reaction ID="..">0.95</Reaction>``).
+    """
     params: dict = {}
     for c in obj:
         if c.tag in _SKIP_PARAM_TAGS:
@@ -358,11 +392,44 @@ def _unit_params(obj: ET.Element) -> dict:
         else:
             kids = list(c)
             if all(len(k) == 0 for k in kids) and len(kids) <= 200:
-                if all(k.attrib for k in kids) and not any((k.text or "").strip() for k in kids):
-                    params[c.tag] = [dict(k.attrib) for k in kids]
+                if all(k.attrib for k in kids):
+                    params[c.tag] = [
+                        dict(k.attrib, text=k.text.strip()) if (k.text or "").strip() else dict(k.attrib)
+                        for k in kids]
                 else:
                     params[c.tag] = [(k.text or "").strip() for k in kids]
+    for old, new in _LEGACY_PARAM_TAGS.items():
+        if old in params:
+            params[new] = params[old]
     return params
+
+
+# A flow below this is rounding noise in DWSIM's own mass balance.
+_EMPTY_MASS_FLOW = 1e-9     # kg/s
+
+
+def _fix_empty_streams(fs: Flowsheet) -> None:
+    """Give outlets that carry nothing a zero flow instead of +/-infinity.
+
+    DWSIM computes the molar flow of an outlet without composition as mass flow
+    divided by a molar mass of zero. A leftover of 1e-15 kg/s then becomes an
+    infinite molar flow, while temperature and pressure are fine. The stream gets
+    the composition of the material entering its source unit, because a mole
+    fraction vector has to sum to one even when nothing flows.
+    """
+    for s in fs.streams.values():
+        if not (math.isinf(s.flow_mol) and abs(s.flow_mass) < _EMPTY_MASS_FLOW
+                and sum(s.z.values()) < 1e-9):
+            continue
+        s.flow_mol = s.flow_mass = 0.0
+        src = fs.units.get(s.source) if s.source else None
+        ins = [fs.streams[i] for i in src.inlets.values()] if src else []
+        ins = [i for i in ins if math.isfinite(i.flow_mol) and i.flow_mol > 0.0]
+        ftot = sum(i.flow_mol for i in ins)
+        if ftot > 0.0:
+            s.z = {n: sum(i.flow_mol * i.z.get(n, 0.0) for i in ins) / ftot for n in ins[0].z}
+        fs.notes.append(f"stream '{s.tag}' is saved with an infinite molar flow but no mass flow and no "
+                        "composition; it is treated as empty")
 
 
 def read_flowsheet(path: str) -> Flowsheet:
@@ -441,4 +508,5 @@ def read_flowsheet(path: str) -> Flowsheet:
                 dst = c.get("AttachedToObjID", "")
                 if dst in fs.energy_streams and dst not in unit.energy:
                     unit.energy.append(dst)
+    _fix_empty_streams(fs)
     return fs

@@ -25,12 +25,15 @@ from idaes.core.util.model_statistics import degrees_of_freedom
 from .equilibrium import (
     check_equilibrium, drop_excluded_root_conditions, format_equilibrium, seed_from_flash,
     stored_k_values, temperature_of_split, vle_states)
+from .thermo import refresh_lee_kesler
 
 _log = logging.getLogger("dwsim2idaes")
 
 MIN_MOLE_FRAC = 1e-8
 # name prefix of the vapour-fraction specs that fix_feed() adds for two-phase feeds
 FEED_VF_PREFIX = "dwsim_feed_vapor_fraction"
+# name prefix of the flash-temperature specs of fix_flash_at_inlet_temperature()
+FLASH_T_PREFIX = "dwsim_flash_temperature_spec"
 # A two-phase feed keeps its vapour-fraction spec only if the temperature that
 # reproduces it lies within this distance of the DWSIM temperature. Over the
 # DWSIM samples the shift is below 0.6 K for 38 of 44 such feeds; the outliers
@@ -176,6 +179,46 @@ def fix_temperature_change(unit, delta_t: float):
         == delta_t * pyo.units.K)
 
 
+def fix_flash_at_inlet_temperature(unit, mixer=None):
+    """Specify the flash temperature as the mass-averaged temperature of the inlets.
+
+    ``mixer`` is the Mixer in front of a flash with several inlets. Its outlet is
+    *not* at that temperature: a mixer averages enthalpy, not temperature.
+    """
+    if mixer is None:
+        fix_temperature_change(unit, 0.0)
+        return
+    t = unit.flowsheet().time.first()
+    tout = unit.control_volume.properties_out[t].temperature
+    ins = [getattr(mixer, n + "_state")[t] for n in mixer.config.inlet_list]
+    # The constraint couples two units, so it lives on the flowsheet; while the
+    # units are initialised one by one, _flash_temperatures_fixed() stands in for it.
+    fs = unit.flowsheet()
+    name = FLASH_T_PREFIX
+    while hasattr(fs, name):
+        name += "_"
+    fs.add_component(name, pyo.Constraint(
+        expr=tout * sum(sb.flow_mass for sb in ins) == sum(sb.flow_mass * sb.temperature for sb in ins)))
+
+
+def scale_pump_volume(unit, ratio: float):
+    """Multiply the liquid volume a Pump uses for its fluid work by ``ratio``.
+
+    IDAES takes the volume of the property package. ``ratio`` is the volume behind
+    DWSIM's pump power over that volume, at the DWSIM state. It is a mutable
+    parameter of the unit (``dwsim_volume_ratio``); 1 gives the package's volume back.
+    """
+    unit.dwsim_volume_ratio = pyo.Param(initialize=float(ratio), mutable=True)
+    unit.fluid_work_calculation.deactivate()
+    cv = unit.control_volume
+
+    def rule(b, t):
+        return b.work_fluid[t] == ((cv.properties_out[t].pressure - cv.properties_in[t].pressure)
+                                   * cv.properties_out[t].flow_vol * b.dwsim_volume_ratio)
+
+    unit.dwsim_fluid_work = pyo.Constraint(unit.flowsheet().time, rule=rule)
+
+
 def fix_outlet_mass_flow(unit, outlet: str, flow_mass: float):
     """Specify the mass flow (kg/s) of one outlet of a splitter."""
     t = unit.flowsheet().time.first()
@@ -201,10 +244,14 @@ def fix_component_mass_flow(unit, outlet: str, comp: str, flow_mass: float):
             pyo.Constraint(expr=sb.flow_mol * sb.mole_frac_comp[comp] * mw == flow_mass * pyo.units.kg / pyo.units.s))
 
 
-def fix_conversion(unit, rxn_key: str, base_comp: str, conversion: float, stoich_base: float = -1.0):
+def fix_conversion(unit, rxn_key: str, base_comp: str, conversion: float, stoich_base: float = -1.0,
+                   earlier: Optional[Dict[str, float]] = None):
     """Specify fractional conversion X of ``base_comp`` in a StoichiometricReactor.
 
     Enforces ``(-nu_base) * rate_reaction_extent[t, rxn_key] == X * F_in * x_{base, in}``.
+    ``earlier`` maps the reactions that run before this one (a lower rank in the
+    DWSIM reaction set) to their coefficients of ``base_comp``; X then refers to
+    what those reactions leave of it.
     """
     t = unit.flowsheet().time.first()
     cv = unit.control_volume
@@ -213,29 +260,37 @@ def fix_conversion(unit, rxn_key: str, base_comp: str, conversion: float, stoich
     cname = f"dwsim_conversion_{rxn_key}"
     while hasattr(unit, cname):
         cname += "_"
+    available = sb_in.flow_mol * sb_in.mole_frac_comp[base_comp] + sum(
+        float(coeff) * unit.rate_reaction_extent[t, k] for k, coeff in (earlier or {}).items())
     setattr(
         unit,
         cname,
         pyo.Constraint(
-            expr=nu * unit.rate_reaction_extent[t, rxn_key]
-            == float(conversion) * sb_in.flow_mol * sb_in.mole_frac_comp[base_comp]
+            expr=nu * unit.rate_reaction_extent[t, rxn_key] == float(conversion) * available
         ),
     )
 
 
+def _free(var, path: str, what: str):
+    if not var.fixed:
+        raise ValueError(f"{what}: {path} is not fixed, so it cannot be exchanged for another specification")
+    var.unfix()
+
+
 def apply_adjust(m, manip_path: str, ctrl_path: str, target_value: float,
-                 ref_path: Optional[str] = None, offset: float = 0.0):
+                 ref_path: Optional[str] = None, offset: float = 0.0, ref_scale: float = 1.0):
     """Translate a DWSIM Adjust block into a simultaneous EO equality constraint.
 
     Unfixes the manipulated variable and enforces either ``ctrl == target_value``
-    or ``ctrl == ref + offset`` (referenced Adjust mode).
+    or ``ctrl == ref_scale * ref + offset`` (referenced Adjust mode). Raises
+    ``ValueError`` if the manipulated variable is not fixed: the constraint would
+    then over-specify the model instead of replacing a specification.
     """
     t = _t0(m)
     manip = get(m, manip_path)
     if getattr(manip, "is_indexed", lambda: False)():
         manip = manip[t]
-    if manip.fixed:
-        manip.unfix()
+    _free(manip, manip_path, "Adjust")
     ctrl = get(m, ctrl_path)
     if getattr(ctrl, "is_indexed", lambda: False)():
         ctrl = ctrl[t]
@@ -248,19 +303,21 @@ def apply_adjust(m, manip_path: str, ctrl_path: str, target_value: float,
         ref = get(m, ref_path)
         if getattr(ref, "is_indexed", lambda: False)():
             ref = ref[t]
-        setattr(m.fs, name, pyo.Constraint(expr=ctrl == ref + float(offset)))
+        setattr(m.fs, name, pyo.Constraint(expr=ctrl == float(ref_scale) * ref + float(offset)))
     else:
         setattr(m.fs, name, pyo.Constraint(expr=ctrl == float(target_value)))
 
 
 def apply_spec(m, src_path: str, dst_path: str, scale: float = 1.0, offset: float = 0.0):
-    """Translate a linear DWSIM Spec block: ``dst == scale * src + offset``."""
+    """Translate a linear DWSIM Spec block: ``dst == scale * src + offset``.
+
+    ``dst`` must be fixed; it is set free (see :func:`apply_adjust`).
+    """
     t = _t0(m)
     dst = get(m, dst_path)
     if getattr(dst, "is_indexed", lambda: False)():
         dst = dst[t]
-    if dst.fixed:
-        dst.unfix()
+    _free(dst, dst_path, "Spec")
     src = get(m, src_path)
     if getattr(src, "is_indexed", lambda: False)():
         src = src[t]
@@ -413,6 +470,7 @@ def set_initial_guess(m, streams: Dict[str, dict]):
             sb = state_block(port, t)
             if sb is not None:
                 _set_state_guess(sb, ref)
+    refresh_lee_kesler(m)
 
 
 def _data_objects(block, ctype):
@@ -512,6 +570,7 @@ def _seed_energy_terms(unit, t):
     bal = getattr(cv, "enthalpy_balances", None) if cv is not None else None
     if bal is None:
         return
+    refresh_lee_kesler(unit)
     for name in ("heat_duty", "work_mechanical"):
         var = getattr(unit, name, None)
         if var is not None and not var[t].fixed:
@@ -520,6 +579,21 @@ def _seed_energy_terms(unit, t):
             except Exception as err:
                 _log.debug("could not seed %s of %s: %s", name, unit.name, err)
             return
+
+
+def _init_state_block(sb, outlvl) -> None:
+    """Initialise a state block with IPOPT's defaults, then with :data:`WARM_START`.
+
+    The defaults move every variable 1 % of its range off its bounds.  That undoes the
+    start of a trace compound (a dissolved gas has x = 1e-13 in a hot liquid), and the
+    solver then stops just above its tolerance.
+    """
+    snapshot = _snapshot(sb)
+    try:
+        sb.initialize(outlvl=outlvl)
+    except Exception:
+        _restore(snapshot)
+        sb.initialize(outlvl=outlvl, optarg=dict(WARM_START))
 
 
 def _square_unit_solve(unit) -> bool:
@@ -575,7 +649,7 @@ def _unit_init_by_states(unit, outlvl) -> bool:
         snapshot = _snapshot(sb)
         try:
             # fixes the state at its current (DWSIM) value, solves, releases it
-            sb.initialize(outlvl=outlvl)
+            _init_state_block(sb, outlvl)
         except Exception as err:
             _restore(snapshot)
             _log.debug("state block %s not initialised: %s", sb.name, str(err)[:120])
@@ -608,6 +682,29 @@ def _feed_vf_relaxed(m):
     finally:
         for c in cons:
             c.activate()
+
+
+@contextlib.contextmanager
+def _flash_temperatures_fixed(m):
+    """Fix the flash temperatures given by the inlets of a mixer during unit initialisation.
+
+    The value follows from the DWSIM states already loaded into the mixer's inlets.
+    """
+    fixed = []
+    for c in m.component_objects(pyo.Constraint, descend_into=True):
+        if not (c.local_name.startswith(FLASH_T_PREFIX) and c.active):
+            continue
+        for v in identify_variables(c.body, include_fixed=False):
+            if v.parent_block().parent_component().local_name == "properties_out":
+                calculate_variable_from_constraint(v, c)
+                v.fix()
+                fixed.append(v)
+                break
+    try:
+        yield
+    finally:
+        for v in fixed:
+            v.unfix()
 
 
 def _feed_state_block(con):
@@ -745,7 +842,7 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
     failed = []
     with fast_statistics():
         _seed_two_phase_feeds(m)
-    with fast_statistics(), _feed_vf_relaxed(m):
+    with fast_statistics(), _feed_vf_relaxed(m), _flash_temperatures_fixed(m):
         for name in units:
             unit = get(m, name)
             for arc in internal.get(id(unit), ()):
