@@ -41,6 +41,10 @@ PUMP_DENSITY_TOL = 0.01
 # DWSIM's simplex search returns a conversion that no reactant limits as the
 # requested value to rounding error; a larger gap means it was lowered.
 CONVERSION_TOL = 1e-6
+# A reactant counts as used up when less than the first share of it is left. The second
+# is what the model leaves: a mole fraction of zero lies on its bound and has no logarithm.
+REACTANT_GONE = 1e-4
+REACTANT_LEFT = 1e-6
 
 
 class ConversionError(Exception):
@@ -876,10 +880,11 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
     dp = ctx.f(u, "DeltaP", 0.0)
     ru = f"m.fs.{rxn_unit_key}" if two_out else "u"
     p.specs.append(f"{ru}.deltaP.fix({_num(-dp)})  # Pa")
+    limited = _limiting_reactants(ctx, u, conv_specs, ranks)
     for rkey, r, conv in conv_specs:
-        base = r.base_reactant
+        base, conv = limited.get(rkey, (r.base_reactant, conv))
         # DWSIM runs the rank groups one after another: a conversion refers to the
-        # base reactant that all lower ranks left (or made)
+        # reactant that all lower ranks left (or made)
         earlier = {k: float(q.stoichiometry[base]) for k, q, _ in conv_specs
                    if ranks.get(q.id, 0) < ranks.get(r.id, 0) and base in q.stoichiometry}
         p.specs.append(
@@ -917,6 +922,40 @@ def _conversion_reactor(ctx: _Ctx, u: Unit) -> UnitPlan:
                     f"with the heats of reaction need {implied / 1000.0:.5g} kW (seen for reactions of "
                     "different rank); the converted duty is compared with the latter")
     return p
+
+
+def _limiting_reactants(ctx: _Ctx, u: Unit, conv_specs, ranks: Dict[str, int]) -> Dict[str, Tuple[str, float]]:
+    """Reactions to specify through a reactant that runs out: ``{key: (reactant, conversion of it)}``.
+
+    DWSIM lowers conversions until no reactant becomes negative. As conversions of the
+    base reactants, the reached values are only consistent with the exact inlet they were
+    computed for: with any more base reactant, as from a recycle DWSIM left unconverged
+    by 1e-4, the reactions of the model ask for more of the other reactant than there is.
+    """
+    n: Dict[str, float] = {}
+    for sid in u.inlets.values():
+        s = ctx.stream(sid)
+        for c, x in s.z.items():
+            n[c] = n.get(c, 0.0) + max(s.flow_mol, 0.0) * x
+    out: Dict[str, Tuple[str, float]] = {}
+    for rank in sorted({ranks.get(r.id, 0) for _, r, _ in conv_specs}):
+        group = [(k, r, conv * max(n.get(r.base_reactant, 0.0), 0.0) / abs(r.stoichiometry[r.base_reactant]))
+                 for k, r, conv in conv_specs if ranks.get(r.id, 0) == rank]
+        used = {c: sum(-r.stoichiometry.get(c, 0.0) * extent for _, r, extent in group
+                       if r.stoichiometry.get(c, 0.0) < 0) / n[c] for c in n if n[c] > 0}
+        for c in sorted(used, key=used.get, reverse=True):
+            users = [(k, r, extent) for k, r, extent in group if r.stoichiometry.get(c, 0.0) < 0 and k not in out]
+            if used[c] < 1.0 - REACTANT_GONE or all(r.base_reactant == c for _, r, _ in users):
+                continue
+            for k, r, extent in users:
+                out[k] = (c, -r.stoichiometry[c] * extent / n[c] * (1.0 - REACTANT_LEFT) / used[c])
+            ctx.note(f"reactor '{u.tag}': {c} runs out; the reactions that use it are specified by their share of it "
+                     "(" + ", ".join(f"{r.name} {100 * out[k][1]:.4g} %" for k, r, _ in users) + "), so that no "
+                     f"change of the inlet can ask for more of it than there is; {REACTANT_LEFT:g} of it is left over")
+        for _, r, extent in group:
+            for c, nu in r.stoichiometry.items():
+                n[c] = n.get(c, 0.0) + nu * extent
+    return out
 
 
 def _implied_reactor_duty(ctx: _Ctx, u: Unit, conv_specs, ranks: Dict[str, int]) -> float:

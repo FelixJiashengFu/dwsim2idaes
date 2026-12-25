@@ -79,7 +79,7 @@ def test_empty_auxiliaries_are_computed_from_their_constraints():
     m.last = pyo.Constraint(expr=m.z == 3.0 * m.y)       # only solvable after the next one
     m.first = pyo.Constraint(expr=m.y == m.x + 1.0)
     m.two_unknown = pyo.Constraint(expr=m.free * m.x == pyo.exp(m.free))    # no root
-    rt._seed_unset_variables(m)
+    rt._seed_unit_variables(m)
     assert (m.x.value, m.y.value, m.z.value) == pytest.approx((2.0, 3.0, 9.0))
 
 

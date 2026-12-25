@@ -549,13 +549,20 @@ def _seed_isentropic_state(unit, t):
         ratio[t].set_value(pyo.value(src.pressure / cv.properties_in[t].pressure))
 
 
-def _seed_unset_variables(unit) -> None:
-    """Compute variables without a value from the constraints that define them.
+def _seed_unit_variables(unit) -> None:
+    """Compute the variables of a unit that belong to no state from its equations.
 
-    The IDAES routine of a unit sets auxiliaries such as the running minimum pressure of
-    a mixer. When the unit is solved without that routine they are empty, which the
-    solver reads as 0: a mixer then starts with pressures of 0 and does not converge.
+    The IDAES routine of a unit sets pressure ratios, temperature differences, reaction
+    extents or the running minimum pressure of a mixer itself. When the unit is solved
+    without that routine they hold placeholders, or nothing, which the solver reads as 0:
+    the equations then start with residuals of 1e7 although every state is right.
     """
+    of_states = {id(v) for sb in unit.component_objects(pyo.Block, descend_into=True) if isinstance(sb, StateBlock)
+                 for v in _data_objects(sb, pyo.Var)}
+    placeholders = [(v, v.value) for v in unit.component_data_objects(pyo.Var, descend_into=True)
+                    if not v.fixed and id(v) not in of_states]
+    for v, _ in placeholders:
+        v.set_value(None)
     cons = list(unit.component_data_objects(pyo.Constraint, active=True, descend_into=True))
     progress = True
     while progress:
@@ -567,11 +574,14 @@ def _seed_unset_variables(unit) -> None:
                     calculate_variable_from_constraint(unset[0], con)
                     progress = True
                 except Exception as err:
-                    unset[0].set_value(None, skip_validation=True)
+                    unset[0].set_value(None)
                     _log.debug("could not seed %s: %s", unset[0].name, str(err)[:80])
             elif unset:
                 waiting.append(con)
         cons = waiting
+    for v, value in placeholders:
+        if v.value is None:
+            v.set_value(value, skip_validation=True)
 
 
 def _seed_energy_terms(unit, t):
@@ -646,7 +656,7 @@ def _seed_unit_from_flash(unit) -> bool:
             _log.info("%s: the root condition of IDAES for the phase %s excludes this split; dropped",
                       sb.name, phase)
     _seed_energy_terms(unit, t)
-    _seed_unset_variables(unit)
+    _seed_unit_variables(unit)
     return bool(states) and all(seeded)
 
 
@@ -671,7 +681,7 @@ def _unit_init_by_states(unit, outlvl) -> bool:
             _log.debug("state block %s not initialised: %s", sb.name, str(err)[:120])
     _seed_isentropic_state(unit, t)
     _seed_energy_terms(unit, t)
-    _seed_unset_variables(unit)
+    _seed_unit_variables(unit)
     return _square_unit_solve(unit)
 
 
