@@ -42,6 +42,8 @@ _BASES = {"Fugacity": "fugacity", "MolarFrac": "mole_fraction"}
 # ln K of DWSIM's own outlet may miss its own formation data by this much without a note:
 # 0.04 occurs in the samples from the flash tolerance and the fugacity coefficients
 LN_K_TOL = 0.1
+# mole fractions below this are not compared with an equilibrium (they are 0 or noise in a file)
+MIN_FRAC = 1e-10
 
 
 # ---------------------------------------------------------------------------
@@ -118,15 +120,18 @@ def ln_k_gibbs(stoichiometry: Dict[str, float], formation: Dict[str, Tuple[float
     return -dg / (corr.R_GAS * T)
 
 
-def ln_quotient(stoichiometry: Dict[str, float], y: Dict[str, float], pressure: float, basis: str) -> float:
-    """sum nu ln(activity) of an ideal gas on the given basis; infinite if a compound is missing."""
+def ln_quotient(stoichiometry: Dict[str, float], y: Dict[str, float], pressure: float,
+                basis: str) -> Tuple[float, float]:
+    """sum nu ln(activity) of an ideal gas on the given basis, as the range a saved result allows.
+
+    A mole fraction below ``MIN_FRAC`` (DWSIM saves 0 for a compound that is used up) only
+    says that the compound is scarce, so one end of the range is infinite then.
+    """
     p = pressure / P_REF if basis == "fugacity" else 1.0
-    total = 0.0
-    for j, nu in stoichiometry.items():
-        if not y.get(j, 0.0) > 0.0:
-            return -math.inf if nu > 0.0 else math.inf
-        total += nu * math.log(y[j] * p)
-    return total
+    total = sum(nu * math.log(max(y.get(j, 0.0), MIN_FRAC) * p) for j, nu in stoichiometry.items())
+    scarce = [nu for j, nu in stoichiometry.items() if y.get(j, 0.0) < MIN_FRAC]
+    return (-math.inf if any(nu > 0.0 for nu in scarce) else total,
+            math.inf if any(nu < 0.0 for nu in scarce) else total)
 
 
 # ---------------------------------------------------------------------------
@@ -191,8 +196,8 @@ def _stated_reactions(ctx: "_Ctx", u: "Unit", fail) -> List["Reaction"]:
         missing = [c for c in r.stoichiometry if c not in ctx.key_of]
         if missing:
             fail(f"reaction '{name}' needs {', '.join(missing)}, which no converted stream contains")
-        if r.phase.lower().startswith("liq"):
-            fail(f"reaction '{name}' runs in the liquid; only vapour-phase equilibria are supported")
+        if not r.phase.lower().startswith(("vap", "mix")):     # a mixture is all vapour here
+            fail(f"reaction '{name}' runs in the {r.phase.lower()}; only vapour-phase equilibria are supported")
         if r.k_type not in ("Gibbs", "Constant"):
             fail(f"reaction '{name}' gives its equilibrium constant as '{r.k_type or 'unknown'}' "
                  f"({r.expression or 'no expression'}); supported are Gibbs and Constant")
@@ -225,6 +230,12 @@ def _derived_reactions(ctx: "_Ctx", u: "Unit", made: Dict[str, float], fail) -> 
     rxns = independent_reactions(elements, sorted(names, key=lambda n: -made[n]))
     if not rxns:
         fail("the selected compounds cannot react with each other")
+    for nu in rxns:
+        # shorthand such as OOO for triolein reads as a formula too, but not with its molar mass
+        mass = [v * ctx.fs.compounds[n].mw for n, v in nu.items()]
+        if abs(sum(mass)) > 0.01 * max(map(abs, mass)):
+            fail("the element balance is not known (the formulas "
+                 + ", ".join(f"{ctx.fs.compounds[n].formula} of {n}" for n in nu) + " contradict the molar masses)")
     return rxns
 
 
@@ -247,6 +258,9 @@ def equilibrium_reactor(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
     if len(active) != 1 or ctx.label(active[0][1]) != "V":
         fail("its products are not a single vapour stream; reaction equilibrium in a liquid or in two "
              "phases is not supported")
+    mode = ctx.s(u, "ReactorOperationMode", "Adiabatic")
+    if mode not in ("Adiabatic", "Isothermic", "OutletTemperature"):
+        fail(f"operation mode '{mode}' is not supported")
     out_idx, out = active[0]
     fed, made = _amounts(ctx, ins), _amounts(ctx, [out])
     total = sum(made.values())
@@ -277,10 +291,12 @@ def equilibrium_reactor(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
 
     # ---- formation data ----------------------------------------------------
     used = list(dict.fromkeys(n for _, nu, _, _ in rows for n in nu))
-    unknown = [n for n in used if compounds[n].ig_hf == compounds[n].ig_gf == 0.0
-               and not _is_element(compounds[n].formula)]
+    # DWSIM saves 0 for a missing value; only elements have true zeros
+    no_hf, no_gf = ({n for n in used if getattr(compounds[n], a) == 0.0 and not _is_element(compounds[n].formula)}
+                    for a in ("ig_hf", "ig_gf"))
+    unknown = [n for n in used if n in no_hf | no_gf]
     if unknown and any(eq["k"] == "gibbs" for _, _, eq, _ in rows):
-        fail(f"the file has no enthalpy and Gibbs energy of formation for {', '.join(unknown)}")
+        fail(f"the file has no enthalpy or no Gibbs energy of formation for {', '.join(unknown)}")
     formation = {n: (compounds[n].ig_hf, compounds[n].ig_gf) for n in used}
     cp = {n: corr.cp_ig_spec(compounds[n].db, compounds[n].cp_ig.eq, compounds[n].cp_ig.coeffs, mw=compounds[n].mw)
           for n in used}
@@ -301,7 +317,7 @@ def equilibrium_reactor(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
             rkey += "_2"
         dh = sum(v * compounds[n].ig_hf for n, v in nu.items())
         if heat is not None:
-            if not unknown and abs(heat - dh) > max(100.0, 0.01 * abs(dh)):
+            if not no_hf and abs(heat - dh) > max(100.0, 0.01 * abs(dh)):
                 ctx.note(f"{what} '{u.tag}': the heat of reaction '{name}' in the file ({heat:.6g} J/mol) differs from "
                          f"the one of its compounds' formation data ({dh:.6g} J/mol); the duty uses the former, as DWSIM")
             dh = heat
@@ -310,10 +326,11 @@ def equilibrium_reactor(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
                          "dh_rxn_ref": dh, "equilibrium": eq}
         lnk = math.log(eq["value"]) if eq["k"] == "constant" else \
             float(ln_k_gibbs(nu, formation, cp, out.temperature + eq.get("approach", 0.0)))
-        lnq = ln_quotient(nu, y, out.pressure, eq["basis"])
-        if abs(lnq - lnk) > LN_K_TOL:
+        lo, hi = ln_quotient(nu, y, out.pressure, eq["basis"])
+        if not lo - LN_K_TOL <= lnk <= hi + LN_K_TOL:
+            lnq = f"{lo:.3f}" if lo == hi else f"above {lo:.3f}" if hi == math.inf else f"below {hi:.3f}"
             ctx.note(f"{what} '{u.tag}': DWSIM's saved outlet is not at the equilibrium of reaction '{name}' "
-                     f"(ln of the ideal-gas reaction quotient {lnq:.3f}, ln K {lnk:.3f} at {out.temperature:.2f} K); the "
+                     f"(ln of the ideal-gas reaction quotient {lnq}, ln K {lnk:.3f} at {out.temperature:.2f} K); the "
                      "converted model satisfies the equilibrium")
 
     # ---- unit ---------------------------------------------------------------
@@ -353,15 +370,12 @@ def equilibrium_reactor(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
         p.specs.append(f"u.deltaP.fix({_num(-dp)})  # Pa")
     guess = {r: float(f"{float(x):.6g}") for r, x in zip(entries, extents)}
     p.specs.append(f"fix_equilibrium(u, REACTIONS[{pkg!r}], extents={guess!r})")
-    mode = ctx.s(u, "ReactorOperationMode", "Adiabatic")
     if mode == "Adiabatic":
         p.specs.append("u.heat_duty.fix(0.0)  # adiabatic")
     elif mode == "Isothermic":
         p.specs.append("rt.fix_temperature_change(u, 0.0)  # isothermal")
-    elif mode == "OutletTemperature":
-        p.specs.append(f"u.outlet.temperature.fix({_num(ctx.f(u, 'OutletTemperature', out.temperature))})  # K")
     else:
-        fail(f"operation mode '{mode}' is not supported")
+        p.specs.append(f"u.outlet.temperature.fix({_num(ctx.f(u, 'OutletTemperature', out.temperature))})  # K")
     dq = ctx.f(u, "DeltaQ") * 1000.0
     if math.isfinite(dq) and mode != "Adiabatic":
         p.duty = {"unit": u.key, "var": "heat_duty", "dwsim": dq}

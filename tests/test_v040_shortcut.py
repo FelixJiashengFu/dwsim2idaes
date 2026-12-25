@@ -1,8 +1,8 @@
 """ShortcutColumn: Fenske, Underwood, Gilliland and the two duties.
 
-The numbers of the synthetic flowsheet are the converged values of the converted model
-(as in ``fixture.py``); what they are tested against are closed-form results, IDAES' own
-bubble and dew points, and the balances. Comparisons with real DWSIM results need the
+The saved products of the synthetic flowsheet are rough guesses, not a solution: the solved
+unit is tested against closed-form results, IDAES' own bubble and dew points, and the
+balances. Comparisons with real DWSIM results need the
 DWSIM sample files and live in the validation reports.
 """
 import math
@@ -127,6 +127,26 @@ def test_impossible_keys_are_refused():
         sc.fenske_split({"L": 0.9, "H": 0.1}, {"L": 1.0, "H": 0.0}, "L", "H", 0.01, 0.2)
 
 
+# butane from pentane with much lighter gas: 15 % of the light key may stay in the bottoms
+LOOSE_Z = {"Methane": 0.58, "Propane": 0.16, "N-butane": 0.11, "N-pentane": 0.15}
+LOOSE = dict(feed_T=365.0, feed_vf=1.0, m_lightkey="N-butane", m_lightkeymolarfrac=0.15, m_heavykeymolarfrac=0.0125)
+
+
+def loose_splits(ln_a):
+    keys = ("N-butane", "N-pentane", 0.15, 0.0125)
+    return [sc.fenske_split(LOOSE_Z, ln_a, *keys, near=d) for d in (0.0, 1.0)], sc.fenske_split(LOOSE_Z, ln_a, *keys)
+
+
+def test_loose_keys_have_two_solutions():
+    low, high = loose_splits({"Methane": 3.48, "Propane": 1.59, "N-butane": 0.78, "N-pentane": 0.0})[0]
+    assert high["D"] - low["D"] > 0.2 and high["nmin"] > low["nmin"]
+    for s in (low, high):
+        assert s["xb"]["N-butane"] == pytest.approx(0.15) and s["xd"]["N-pentane"] == pytest.approx(0.0125)
+        assert sum(s["xd"].values()) == pytest.approx(1.0) and sum(s["xb"].values()) == pytest.approx(1.0)
+    # without a start value: the sharper separation, not the smaller distillate flow
+    assert loose_splits({"Methane": 3.48, "Propane": 1.59, "N-butane": 0.78, "N-pentane": 0.0})[1] == high
+
+
 # ---------------------------------------------------------------------------
 # conversion
 # ---------------------------------------------------------------------------
@@ -151,6 +171,31 @@ def test_stale_products_and_wrong_minimum_reflux_are_reported(tmp_path):
     assert any("BOTT (0.25 instead of 0)" in n and "DIST" not in n for n in flashed.notes)
     clean = convert_file(column(tmp_path / "c2.dwxmz"))
     assert not any("shortcut column" in n for n in clean.notes)
+    partial, = (n for n in convert_file(column(tmp_path / "c3.dwxmz", condenser="PartialCond")).notes
+                if "shortcut column" in n)
+    assert "not in equilibrium with the distillate" in partial
+
+
+def test_minimum_reflux_check_counts_a_component_missing_from_one_product(tmp_path, monkeypatch):
+    """A saved bottoms with exactly no methane is no reason to call DWSIM's minimum reflux wrong."""
+    z = {"Methane": 0.3, "Propane": 0.24, "N-butane": 0.25, "N-pentane": 0.21}
+    monkeypatch.setitem(globals(), "Z", z)
+    ln_a = {"Methane": 5.0, "Propane": 2.0, "N-butane": 1.0, "N-pentane": 0.0}
+    s = sc.fenske_split(z, ln_a, "Propane", "N-pentane", 0.01, 0.01)
+    rmin = sc.underwood(z, ln_a, s["xd"], "Propane", "N-pentane", 1.0, ["N-butane"])["rmin"]
+
+    def notes(name, saved, **kw):
+        conv = convert_file(column(
+            tmp_path / name, dist={"F": 100 * s["D"], "z": s["xd"]},
+            bott={"F": 100 * (1 - s["D"]), "z": dict(s["xb"], Methane=0.0)}, rmin=saved, m_Nmin=s["nmin"], **kw))
+        return [n for n in conv.notes if "minimum reflux ratio" in n]
+    assert notes("a.dwxmz", rmin) == []
+    assert "minimum reflux ratio of -0.9," in notes("b.dwxmz", -0.9)[0]
+
+
+def test_reflux_below_the_minimum_is_reported(tmp_path):
+    low, = (n for n in convert_file(column(tmp_path / "c.dwxmz", m_refluxratio=0.001)).notes if "minimum reflux" in n)
+    assert "reflux ratio of 0.001 is below the minimum reflux ratio" in low
 
 
 def test_unusable_columns_are_refused_or_cut(tmp_path):
@@ -251,6 +296,14 @@ def test_column_answers_to_reflux_and_feed(tmp_path, capsys):
     assert rmin == pytest.approx(s0["rmin"], rel=1e-6)
     assert sc.gilliland_stages(own["nmin"], rmin, 1.5) == pytest.approx(s0["n"], rel=1e-6)
 
+    # at total reflux every stage multiplies the ratio of the keys by their volatility; from the
+    # bottoms upwards, the feed composition is reached at the feed stage
+    xb = {j: pyo.value(b.bottoms_state[0].mole_frac_comp[j]) for j in comps}
+    below = pyo.value(b.feed_stage[0]) * s0["nmin"] / s0["n"]
+    assert xb["Propane"] / xb["N_pentane"] * math.exp(ln_a["Propane"]) ** below == \
+        pytest.approx(z["Propane"] / z["N_pentane"], rel=1e-6)
+    assert "Feed stage from the bottom" in text
+
     # more reflux: same products, condenser duty proportional to R + 1, fewer stages
     b.reflux_ratio.fix(3.0)
     assert rt._ok(rt.solve(m))
@@ -278,3 +331,27 @@ def test_reflux_ratio_can_be_found_from_a_stage_count(tmp_path):
     assert rt._ok(rt.solve(v.model))
     assert pyo.value(b.reflux_ratio[0]) > 1.5
     assert pyo.value(b.number_of_stages[0]) == pytest.approx(target, rel=1e-6)
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_no_stage_count_below_the_minimum_reflux(tmp_path, capsys):
+    _, b = solved(column(tmp_path / "c.dwxmz", m_refluxratio=0.005))
+    assert pyo.value(b.minimum_reflux_ratio[0]) > 0.005
+    assert pyo.value(b.number_of_stages[0]) == math.inf         # and not a complex number
+    b.report()
+    assert "j :" not in capsys.readouterr().out
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_column_keeps_the_saved_one_of_two_solutions(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "Z", LOOSE_Z)
+    _, b = solved(column(tmp_path / "c.dwxmz", **LOOSE))
+    ln_a = {n: pyo.value(b.log_relative_volatility[0, n.replace("-", "_")]) for n in LOOSE_Z}
+    for i, s in enumerate(loose_splits(ln_a)[0]):
+        f = 100.0 * s["D"]
+        v, b = solved(column(tmp_path / f"{i}.dwxmz", dist={"F": f, "T": 300.0, "z": s["xd"]},
+                             bott={"F": 100.0 - f, "T": 360.0, "z": s["xb"]}, **LOOSE))
+        assert pyo.value(b.distillate.flow_mol[0]) == pytest.approx(f, rel=1e-5)
+        assert v.summary["max_rel_dF"] < 1e-5
