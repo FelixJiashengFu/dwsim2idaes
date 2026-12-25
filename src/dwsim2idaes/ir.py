@@ -65,6 +65,7 @@ class Compound:
     psat: Correlation = field(default_factory=Correlation)
     hvap: Correlation = field(default_factory=Correlation)
     dens_liq: Correlation = field(default_factory=Correlation)
+    ig_gf: float = 0.0            # ideal-gas Gibbs energy of formation, J/mol (if stored)
 
 
 @dataclass
@@ -89,6 +90,11 @@ class Reaction:
     stoichiometry: Dict[str, float] = field(default_factory=dict)  # compound name -> nu_i (<0 reactant, >0 product)
     expression: str = ""                         # conversion % or rate expression
     reaction_heat: float = 0.0                   # J/mol of base reactant consumed (DWSIM ReactionHeat, kJ/kmol)
+    # equilibrium reactions
+    k_type: str = ""                             # Gibbs, Constant, Expression
+    k_value: float = float("nan")                # K of the type Constant
+    k_basis: str = ""                            # Fugacity, MolarFrac, PartialPress, Activity, ...
+    k_approach: float = 0.0                      # temperature approach to equilibrium, K
 
 
 @dataclass
