@@ -232,7 +232,12 @@ class DwsimPure:
             return pyunits.convert(rho, b.params.get_metadata().derived_units.DENSITY_MOLE)
 
     class enth_mol_liq_comp:
-        """DWSIM ideal-liquid baseline: H_liq = H_ig(T) - Hvap(T)."""
+        """DWSIM ideal-liquid baseline: H_liq = H_ig(T) - Hvap(T), plus P*V or (P - 1 atm)*V.
+
+        The Ideal equation of state of IDAES adds (P - P_ref)*V with P_ref = 1 atm.  For
+        packages whose DWSIM version counts P from zero (see :func:`_pv_from_zero`) the
+        missing P_ref*V, 2 to 10 J/mol, is added here.
+        """
 
         @staticmethod
         def build_parameters(cobj):
@@ -241,9 +246,13 @@ class DwsimPure:
         @staticmethod
         def return_expression(b, cobj, T):
             d = _dw(cobj)
-            hv = corr.hvap_value(d["hvap"], _T(b, T), d["tc"]) * pyunits.J / pyunits.mol
+            Tk = _T(b, T)
+            dh = corr.hvap_value(d["hvap"], Tk, d["tc"])
+            if d.get("pv_from_zero"):
+                pref = value(pyunits.convert(b.params.pressure_ref, to_units=pyunits.Pa))
+                dh = dh - pref / corr.dens_liq_value(d["dens_liq"], Tk, d["tc"], d["pc"])
             h = DwsimPure.enth_mol_ig_comp.return_expression(b, cobj, T)
-            return h - pyunits.convert(hv, b.params.get_metadata().derived_units.ENERGY_MOLE)
+            return h - pyunits.convert(dh * pyunits.J / pyunits.mol, b.params.get_metadata().derived_units.ENERGY_MOLE)
 
     class entr_mol_liq_comp:
         """S_liq = S_ig(T, Psat) - Hvap/T (thermodynamically consistent form)."""
@@ -821,21 +830,43 @@ class DwsimWilson(_ActivityLiquidBase):
 # ---------------------------------------------------------------------------
 # thermo spec  (Flowsheet + package  ->  JSON-friendly dict)
 # ---------------------------------------------------------------------------
+def _version(version: str, parts: int = 2) -> tuple:
+    """The first numbers of a DWSIM version such as 5.8.7356.18801; () if it has none."""
+    try:
+        return tuple(int(v) for v in version.split(".")[:parts])
+    except ValueError:
+        return ()
+
+
 _ENTHALPY_MODES = {"0": "LeeKesler", "1": "Ideal", "2": "Excess"}
 
 
-def enthalpy_mode(pkg: PropertyPackage) -> str:
+def enthalpy_mode(pkg: PropertyPackage, version: str = "") -> str:
     """DWSIM's enthalpy method for the package: LeeKesler, Ideal, Excess, ExpData or LiqCp_Excess.
 
     Files saved before DWSIM 5.8 hold it as ``PP_ENTH_CP_CALC_METHOD``.  Some files
-    carry both settings; their stored stream enthalpies follow the older one
-    (Pervaporation: 0.2 J/mol from the ideal form although the newer field says
-    LeeKesler).
+    carry both settings.  The stored enthalpies of the sample saved by build 5.8.7344
+    (Pervaporation) follow the older one, those of build 5.8.7356 (cs2) the newer one.
     """
-    old = pkg.options.get("PP_ENTH_CP_CALC_METHOD", "").strip()
-    if old in _ENTHALPY_MODES:
-        return _ENTHALPY_MODES[old]
-    return pkg.options.get("EnthalpyEntropyCpCvCalculationMode", "").strip()
+    old = _ENTHALPY_MODES.get(pkg.options.get("PP_ENTH_CP_CALC_METHOD", "").strip(), "")
+    new = pkg.options.get("EnthalpyEntropyCpCvCalculationMode", "").strip()
+    if old and new:
+        return old if () < _version(version, 3) <= (5, 8, 7344) else new
+    return old or new
+
+
+def _pv_from_zero(model: str, version: str) -> bool:
+    """Whether DWSIM's ideal-liquid enthalpy contains P*V (True) or (P - 1 atm)*V.
+
+    Read from the stored liquid enthalpies of the samples, which tell the two apart in
+    33 files without a contradiction: Raoult's law changed between builds 5.5.6886 and
+    5.6.6975, the activity packages between 5.2.6731 and 5.2.6820.  Build 5.0.6442 has
+    P*V in an activity package.
+    """
+    build = _version(version, 3)
+    if model == "Ideal":
+        return not build or build >= (5, 6)
+    return not build or build >= (5, 2, 6800) or build < (5, 1)
 
 
 def _poynting_enabled(pkg: PropertyPackage) -> bool:
@@ -862,29 +893,33 @@ def _conflicting_pairs(pkg: PropertyPackage, model: str, names) -> list:
     return out
 
 
-def _version(fs: Flowsheet) -> tuple:
-    try:
-        return tuple(int(v) for v in fs.dwsim_version.split(".")[:2])
-    except ValueError:
-        return ()
+def _henry_candidates(cas: str, version: tuple, enabled: bool = True) -> list:
+    """``(origin, (Hcp, C))`` pairs DWSIM may have used above Tc, the likeliest for this version first.
 
-
-def _henry_candidates(cas: str, version: tuple) -> list:
-    """``(origin, (Hcp, C))`` pairs DWSIM may have used, the likeliest for this version first."""
+    ``(origin, None)`` stands for the vapour-pressure equation, extrapolated.  DWSIM uses
+    it when Henry's constants are switched off in the package; the present source code
+    also does for compounds without tabulated constants, for which versions up to 8.8
+    used nitrogen's.
+    """
+    psat = [("vapour pressure", None)]
+    if not enabled:
+        return psat
     table = [("tabulated", corr.HENRY_SANDER[cas])] if cas in corr.HENRY_SANDER else []
     if cas == "7782-44-7":
         table.insert(0 if version and version < (7, 0) else 1, ("tabulated", corr.HENRY_OXYGEN_DWSIM6))
     default = [("DWSIM's default, which is nitrogen's", corr.HENRY_DEFAULT)]
     if version and version <= (8, 6) and cas not in corr.HENRY_SHORT_LIST:
-        return default + table
-    return table + default
+        return default + table + psat
+    if version > (8, 8) and not table:
+        return psat + default
+    return table + default + psat
 
 
 # package kinds that use Henry's law; UNIFAC and its variants share DWSIM's activity base class
 _HENRY_KINDS = {"Raoult", "NRTL", "UNIQUAC", "Wilson", "UNIFAC", "UNIFACLL", "MODFAC", "NISTMFAC"}
 
 
-def _henry_entries(fs: Flowsheet, names: Iterable[str], t_min: float, t_lo: float):
+def _henry_entries(fs: Flowsheet, pkg: PropertyPackage, names: Iterable[str], t_min: float, t_lo: float):
     """Henry's law data for the compounds that dissolve above their critical temperature.
 
     Returns ``({name: entry}, notes)``.  DWSIM's Raoult and activity-coefficient
@@ -900,7 +935,8 @@ def _henry_entries(fs: Flowsheet, names: Iterable[str], t_min: float, t_lo: floa
     coldest stream of all, not only below those in which DWSIM has the compound.
     """
     span = max(t_min - t_lo, 30.0)
-    version = _version(fs)
+    version = _version(fs.dwsim_version)
+    enabled = pkg.options.get("UseHenryConstants", "true").strip().lower() != "false"
     # 5.1 changes over at Tc, 5.8 and later interpolate from 0.98 Tc to 1.02 Tc; the
     # samples hold no stream that dates the change more closely
     switch = "tc" if version and version < (5, 8) else "blend"
@@ -909,7 +945,7 @@ def _henry_entries(fs: Flowsheet, names: Iterable[str], t_min: float, t_lo: floa
     streams = [s for s in fs.streams.values()
                if s.flow_mol > 0 and s.temperature > 0 and s.pressure > 0
                and (s.package_id not in fs.packages or fs.packages[s.package_id].kind in _HENRY_KINDS)]
-    entries, notes = {}, []
+    found = {}
     for n in names:
         c = fs.compounds[n]
         with_n = [s for s in streams if s.z.get(n, 0.0) > 1e-9]
@@ -917,34 +953,52 @@ def _henry_entries(fs: Flowsheet, names: Iterable[str], t_min: float, t_lo: floa
         tr = [s.temperature / c.tc for s in (wet or with_n)]
         if not tr or max(tr) <= lo or (not wet and min(tr) < hi):
             continue
-        candidates = _henry_candidates(c.cas, version)
-        origin, (hcp, cc) = candidates[0]
+        try:
+            psat = corr.psat_spec(c.db, c.psat.eq, c.psat.coeffs)
+        except corr.CorrelationError:
+            continue                            # thermo_spec reports it
+
+        def ln_f(constants, T):
+            if constants is None:
+                return value(corr.ln_psat_value(psat, T, c.tc, c.pc, c.omega))
+            return corr.ln_henry_value({"hcp": constants[0], "c": constants[1]}, T)
+
         # y*P/x of the stored two-phase streams is Henry's constant itself
         stored = [(s.temperature, math.log(s.vapor.x[n] * s.pressure / s.liquid.x[n])) for s in wet
                   if 1e-6 < s.vapor_fraction and s.temperature >= max(hi, 1.0) * c.tc
                   and s.liquid2_fraction < 1e-9 and s.solid_fraction < 1e-9
                   and s.liquid.x.get(n, 0.0) > 1e-9 and s.vapor.x.get(n, 0.0) > 1e-9]
-        check = ""
-        if stored:
-            # count matches instead of averaging: some files hold snapshots of a dynamic run,
-            # whose streams are partly out of equilibrium
-            def matches(cand):
-                h = {"hcp": cand[1][0], "c": cand[1][1]}
-                return sum(abs(ln_h - corr.ln_henry_value(h, T)) < 0.02 for T, ln_h in stored)
-            best = max(candidates, key=matches)
-            k = matches(best)
-            if k:
-                origin, (hcp, cc) = best
-            check = f"; {'reproduces' if k else 'does not reproduce'} the stored equilibrium of {k or len(stored)}" \
-                    f"{f' of {len(stored)}' if k and k < len(stored) else ''} stream(s)"
-        crosses = min(tr) < hi
-        entries[n] = {"hcp": hcp, "c": cc, "switch": switch if crosses else None}
+        candidates = _henry_candidates(c.cas, version, enabled)
+        # count matches instead of averaging: some files hold snapshots of a dynamic run,
+        # whose streams are partly out of equilibrium
+        hits = [sum(abs(ln_h - ln_f(k, T)) < 0.02 for T, ln_h in stored) for _, k in candidates]
+        k = max(hits)
+        check = "" if not stored else (
+            f"; {'reproduces' if k else 'does not reproduce'} the stored equilibrium of {k or len(stored)}"
+            f"{f' of {len(stored)}' if k and k < len(stored) else ''} stream(s)")
+        origin, constants = candidates[hits.index(k)]
+        found[n] = (origin, constants, k, check, min(tr) < hi)
+
+    # one DWSIM build treats all compounds alike: hydrogen with x = 1e-16 says nothing
+    # itself, but oxygen of the same file does
+    no_henry = any(constants is None and k for _, constants, k, _, _ in found.values())
+    entries, notes = {}, []
+    for n, (origin, constants, k, check, crosses) in found.items():
+        above = f"{n} is above its critical temperature{' in part of the flowsheet' if crosses else ''}"
+        if constants is None or (no_henry and not k):
+            why = f"the constants of DWSIM's Henry's law are {'not in our list' if enabled else 'switched off'}"
+            if no_henry:
+                why = "the phase compositions stored in the file show that DWSIM did the same"
+            notes.append(f"{above}; its vapour-pressure equation is extrapolated ({why})")
+            if not crosses:                     # DWSIM then leaves out activity coefficient and Poynting factor
+                entries[n] = {"psat": True, "switch": None}
+            continue
+        entries[n] = {"hcp": constants[0], "c": constants[1], "switch": switch if crosses else None}
         if not crosses:
             entries[n].update(t_ext=round(t_min - span / 3.0, 2), dt_ext=round(span / 15.0, 3))
         notes.append(
-            f"{n} is above its critical temperature{' in part of the flowsheet' if crosses else ''}; as in DWSIM "
-            f"it dissolves by Henry's law {'there ' if crosses else ''}instead of an extrapolated vapour pressure "
-            f"(Hcp = {hcp:g} mol/(m3 Pa), C = {cc:g} K, {origin}{check})"
+            f"{above}; as in DWSIM it dissolves by Henry's law {'there ' if crosses else ''}instead of an "
+            f"extrapolated vapour pressure (Hcp = {constants[0]:g} mol/(m3 Pa), C = {constants[1]:g} K, {origin}{check})"
         )
     return entries, notes
 
@@ -990,12 +1044,12 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
     f_nom = max(fl + [1.0])
 
     comps, notes = {}, []
-    mode = enthalpy_mode(pkg)
+    mode = enthalpy_mode(pkg, fs.dwsim_version)
     lk = model in ACTIVITY_MODELS and mode == "LeeKesler"
     needs_hvap = model not in CUBIC_MODELS
     henry = {}
     if model not in CUBIC_MODELS:
-        henry, henry_notes = _henry_entries(fs, names, t_min, t_lo)
+        henry, henry_notes = _henry_entries(fs, pkg, names, t_min, t_lo)
         notes.extend(henry_notes)
     for n in names:
         c = fs.compounds[n]
@@ -1120,6 +1174,8 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
         spec["uniquac"] = uniquac
     if wilson:
         spec["wilson"] = wilson
+    if model not in CUBIC_MODELS and _pv_from_zero(model, fs.dwsim_version):
+        spec["pv_from_zero"] = True
     if model in ACTIVITY_MODELS:
         spec["poynting"] = _poynting_enabled(pkg)
         spec["excess_enthalpy"] = excess
@@ -1169,6 +1225,8 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
             "dens_mol_liq_comp": DwsimPure.dens_mol_liq_comp,
             "parameter_data": pdata,
         }
+        if spec.get("pv_from_zero"):
+            pdata["dwsim"]["pv_from_zero"] = True
         if phases == "VLE":
             comp["phase_equilibrium_form"] = {("Vap", "Liq"): form}
         if not cubic:

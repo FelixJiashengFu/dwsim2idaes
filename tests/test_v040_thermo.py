@@ -16,6 +16,7 @@ from dwsim2idaes import correlations as corr
 from dwsim2idaes import lee_kesler
 from dwsim2idaes import runtime as rt
 from dwsim2idaes import thermo as th
+from dwsim2idaes.ir import PropertyPackage
 from dwsim2idaes.reader import read_flowsheet
 from dwsim2idaes.thermo import build_property_config, enthalpy_mode, thermo_spec
 
@@ -240,8 +241,7 @@ def _liquid_enthalpy(spec, T, x, P=101325.0):
     ({"EnthalpyEntropyCpCvCalculationMode": "Ideal"}, "Ideal", False),
     ({"EnthalpyEntropyCpCvCalculationMode": "Excess"}, "Excess", True),
     ({"EnthalpyEntropyCpCvCalculationMode": "LeeKesler"}, "LeeKesler", False),
-    # both present: the stored enthalpies of such files follow the older setting
-    ({"EnthalpyEntropyCpCvCalculationMode": "LeeKesler", "PP_ENTH_CP_CALC_METHOD": "1"}, "Ideal", False),
+    ({"EnthalpyEntropyCpCvCalculationMode": "LeeKesler", "PP_ENTH_CP_CALC_METHOD": "1"}, "LeeKesler", False),
 ])
 def test_excess_enthalpy_follows_the_file(tmp_path, options, mode, excess):
     path = str(fixture.ethanol_water_flash(tmp_path / "f.dwxml"))
@@ -256,6 +256,36 @@ def test_excess_enthalpy_follows_the_file(tmp_path, options, mode, excess):
     assert abs(with_ - without) > 50.0
     if mode != "LeeKesler":
         assert _liquid_enthalpy(spec, 340.0, x) == (with_ if excess else without)
+
+
+@pytest.mark.parametrize("version, mode", [
+    ("5.8.7344.26098", "Ideal"), ("5.8.7356.18801", "LeeKesler"), ("8.6.8.0", "LeeKesler"), ("", "LeeKesler")])
+def test_file_with_both_enthalpy_settings(version, mode):
+    """The stored enthalpies of Pervaporation (build 7344) and cs2 (build 7356) decide which one counts."""
+    pkg = PropertyPackage(id="p", kind="NRTL", options={
+        "EnthalpyEntropyCpCvCalculationMode": "LeeKesler", "PP_ENTH_CP_CALC_METHOD": "1"})
+    assert enthalpy_mode(pkg, version) == mode
+
+
+@pytest.mark.parametrize("package, version, p0", [
+    ("Raoult", "5.5.6886.1", 101325.0), ("Raoult", "5.6.6975.1", 0.0), ("NRTL", "5.0.6442.1", 0.0),
+    ("NRTL", "5.2.6731.1", 101325.0), ("NRTL", "5.2.6820.1", 0.0), ("NRTL", "8.8.0.0", 0.0)])
+def test_pressure_volume_term_of_the_liquid_enthalpy(tmp_path, package, version, p0):
+    """H_liq = H_ig - Hvap + (P - p0)*V; the stored enthalpies date the change of p0 to zero."""
+    T, P, x = 330.0, 3e5, {"Ethanol": 0.35, "Water": 0.65}
+    path = str(tmp_path / "f.dwxml")
+    tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", T, P, 10.0, x, 0.0)], [], compounds=tuple(x),
+                             package=package,
+                             nrtl={("Ethanol", "Water"): dict(A12=-109.63, A21=1332.31, alpha12=0.3031)})
+    tree.getroot().find("GeneralInfo/BuildVersion").text = version
+    tree.write(path)
+    spec, _ = _spec(path)
+    want = 0.0
+    for j, c in spec["components"].items():
+        ig = corr.enth_ig_value(c["cp_ig"], T, 298.15)
+        want += x[j] * pyo.value(ig - corr.hvap_value(c["hvap"], T, c["tc"])
+                                 + (P - p0) / corr.dens_liq_value(c["dens_liq"], T, c["tc"], c["pc"]))
+    assert _liquid_enthalpy(spec, T, x, P) == pytest.approx(want, abs=1e-6)
 
 
 @pytest.mark.parametrize("package", ["PengRobinson", "SRK", "Raoult"])
@@ -441,6 +471,50 @@ def test_choice_of_henry_constants(tmp_path, compounds, cas, version, stored, ex
     spec, _ = _spec(_with_gas(tmp_path / "g.dwxml", "Gas", T, x, y, version=version))
     e = _entry(spec, "Gas")
     assert (e["hcp"], e["c"]) == expected
+
+
+def _extrapolated(spec, key, T):
+    c = spec["components"][key]
+    return math.exp(pyo.value(corr.ln_psat_value(c["psat"], T, c["tc"], c["pc"], c["omega"])))
+
+
+def test_file_whose_dwsim_extrapolated_the_vapour_pressure(tmp_path):
+    """DWSIM 7.4 (sample with an electrolysis cell): y*P/x of oxygen is the vapour pressure equation, 100 times
+    below Henry's constant.  Methane, with too little in the liquid to tell, follows."""
+    T, P = 303.0, 101325.0
+    probe, _ = _spec(_with_gas(tmp_path / "p.dwxml", "Methane", T, 1e-12, 0.9, version="7.4.0.0"))
+    psat = _extrapolated(probe, "Methane", T)
+    z = {"Methane": 0.4, "Hydrogen": 0.1, "Water": 0.5}
+    y = {"Methane": 0.6, "Hydrogen": 0.37, "Water": 0.03}
+    x = {"Methane": y["Methane"] * P / psat, "Hydrogen": 1e-16}
+    x["Water"] = 1.0 - sum(x.values())
+    path = tmp_path / "e.dwxml"
+    tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", T, P, 10.0, z, 0.5, x=x, y=y)], [],
+                             compounds=tuple(z), package="NRTL",
+                             nrtl={("Methane", "Water"): dict(A12=500.0, A21=300.0, alpha12=0.3)})
+    tree.getroot().find("GeneralInfo/BuildVersion").text = "7.4.0.0"
+    tree.write(path)
+    spec, _ = _spec(path)
+    for gas in ("Methane", "Hydrogen"):
+        assert _entry(spec, gas) == {"psat": True, "switch": None}
+        assert any(gas in n and "extrapolated" in n and "did the same" in n for n in spec["notes"])
+    # DWSIM multiplies it neither by the activity coefficient nor by the Poynting factor
+    comp = {"Methane": 1e-4, "Hydrogen": 1e-4, "Water": 1.0 - 2e-4}
+    _, b = _state(spec, T, P, comp)
+    _set_phases(b, comp, comp)
+    assert pyo.value(b.fug_phase_comp["Liq", "Methane"]) == pytest.approx(1e-4 * psat, rel=1e-9)
+
+
+@pytest.mark.parametrize("version, switch, psat", [
+    ("8.8.0.0", None, False), ("8.8.0.0", "true", False), ("8.8.0.0", "false", True), ("9.0.4.0", None, True)])
+def test_when_an_unlisted_compound_keeps_its_vapour_pressure(tmp_path, compounds, version, switch, psat):
+    compounds(Gas=_compound("1-23-4", 40.0, 304.21, 7383000.0, 0.22))
+    path = _with_gas(tmp_path / "g.dwxml", "Gas", 330.0, 1e-12, 0.9, version=version)
+    if switch:
+        _edit_package(path, {"UseHenryConstants": switch})
+    spec, _ = _spec(path)
+    assert bool(_entry(spec, "Gas").get("psat")) is psat
+    assert any("extrapolated" in n and "instead" not in n for n in spec["notes"]) is psat
 
 
 def test_compound_that_crosses_its_critical_temperature(tmp_path, compounds):

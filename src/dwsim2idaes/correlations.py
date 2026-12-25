@@ -534,10 +534,13 @@ def ln_liquid_reference_value(psat_spec: dict, henry, T, tc: float, pc: float, o
     Below Tc this is the vapour pressure times ``exp(ln_factor)`` (activity
     coefficient and Poynting factor), above Tc Henry's constant alone, as in DWSIM.
     ``henry`` is ``None`` for a compound that stays subcritical, or a dict with
-    ``hcp``, ``c`` and ``switch`` (``None``: always above Tc).
+    ``hcp``, ``c`` and ``switch`` (``None``: always above Tc).  With ``psat`` in it the
+    extrapolated vapour pressure alone is used.
     """
     if not henry:
         return ln_factor + ln_psat_value(psat_spec, T, tc, pc, omega)
+    if henry.get("psat"):
+        return ln_psat_value(psat_spec, T, tc, pc, omega)
     if always_henry(henry):
         return ln_henry_value(henry, T)
     lo, hi = HENRY_WINDOW[henry["switch"]]
