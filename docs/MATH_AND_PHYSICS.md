@@ -371,10 +371,10 @@ When a stream is strictly single-phase (e.g., superheated gas across a compresso
 | two-phase | $`\ln P^{\mathrm{sat}}(T) = \ln P`$ | $`\beta`$, from $`h = (1-\beta)\,h_L(T,P) + \beta\,h_V(T,P)`$ |
 | vapour | $`\beta = 1`$ | $`T`$ |
 
-* Two-phase streams hand over $`\beta`$ in addition to $`(F, T, P, \mathbf{z})`$; a splitter gives its outlets the $`\beta`$ of its inlet. Into a unit that also holds other compounds, the molar enthalpy is equated instead of the temperature.
+* Two-phase streams hand over $`\beta`$ in addition to $`(F, T, P, \mathbf{z})`$; a splitter gives its outlets the $`\beta`$ of its inlet. Where such a stream enters a unit that also holds other compounds, the equilibrium equations of that one inlet state are left out: both phases have the composition of the stream, and $`T`$, $`P`$ and $`\beta`$ come from upstream.
 * A specified outlet temperature of a two-phase state is replaced by the vapor fraction of the DWSIM result (with a conversion note).
 * $`P^{\mathrm{sat}}(T)`$ is the vapour-pressure correlation of the compound, also with a cubic equation of state. That is DWSIM's own choice for a single compound: it reproduces the stored temperature of 16 of the 19 boiling pure streams in the DWSIM samples within 0.001 K (the other three leave a component separator or a distillation column), while equal fugacities of the two PR or SRK roots miss the same streams by 0.05 to 0.9 K.
-* The regimes are inputs, not results. `purefluid.check_regimes(m)` compares every state with $`T^{\mathrm{sat}}(P)`$, and `rt.solve()` logs a warning if one has left its regime.
+* The regimes are inputs, not results. `purefluid.check_regimes(m)` compares every state with $`T^{\mathrm{sat}}(P)`$, and `rt.solve()` logs a warning if one has left its regime. Sweeps, sensitivities and optimizations count such a point as failed.
 
 **Steam tables**: DWSIM's `SteamTables` package (IAPWS-IF97) is mapped to the IAPWS-95 Helmholtz package of IDAES with $`(F, P, h)`$ as state variables ([`steam.py`](../src/dwsim2idaes/steam.py)). Pressure and enthalpy define water in every phase, so no regime is assumed there. A temperature specification becomes the constraint $`T(h, P) = T_{\mathrm{spec}}`$, a vapor fraction $`h = (1-\beta)\,h_L^{\mathrm{sat}}(P) + \beta\,h_V^{\mathrm{sat}}(P)`$. Where a single-phase stream passes to a unit on another property package, temperature and pressure are carried over, as in DWSIM.
 

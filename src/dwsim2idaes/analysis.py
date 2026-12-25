@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import pyomo.environ as pyo
 
+from . import purefluid
 from . import runtime as rt
 
 
@@ -76,18 +77,6 @@ def _fixed_variable(m, target: Union[str, Any], name: str):
     return var
 
 
-def _outcome(results):
-    """``(solved, status)`` of :func:`runtime.solve`.
-
-    A point that its flash check contradicts is not solved, whatever the solver says:
-    the duty of a stream that should have condensed is wrong by a heat of vaporisation.
-    """
-    false = getattr(results, "dwsim2idaes_equilibrium", {}).get("false_equilibrium")
-    if rt._ok(results) and false:
-        return False, "no phase equilibrium in " + ", ".join(r["block"] for r in false)
-    return rt._ok(results), str(results.solver.termination_condition)
-
-
 def _eval_output(m, spec: Union[str, Callable, Any]) -> float:
     if callable(spec) and not hasattr(spec, "is_numeric_type"):
         val = spec(m)
@@ -97,6 +86,24 @@ def _eval_output(m, spec: Union[str, Callable, Any]) -> float:
         return float(pyo.value(val))
     except Exception:
         return float("nan")
+
+
+def _outcome(m, res) -> Tuple[bool, str]:
+    """(usable, status) of a solve.
+
+    Two kinds of converged points count as failures. In one, the flash check contradicts a
+    state, whatever the solver says: the duty of a stream that should have condensed is
+    wrong by a heat of vaporisation. In the other, a pure fluid has left the phase it was
+    modelled in.
+    """
+    status = str(res.solver.termination_condition)
+    if not rt._ok(res):
+        return False, status
+    false = getattr(res, "dwsim2idaes_equilibrium", {}).get("false_equilibrium")
+    if false:
+        return False, "no phase equilibrium in " + ", ".join(r["block"] for r in false)
+    invalid = purefluid.invalid_states(m)
+    return not invalid, "; ".join(invalid) or status
 
 
 @dataclass
@@ -161,7 +168,7 @@ def _sweep_points(m, variables, points, outputs, restore, solve_kwargs):
             try:
                 res = rt.solve(m, **(solve_kwargs or {}))
                 converged = rt._ok(res)
-                ok, status = _outcome(res)
+                ok, status = _outcome(m, res)
             except Exception as err:
                 ok, converged, status = False, False, f"error: {str(err)[:120]}"
             if ok:
@@ -314,7 +321,8 @@ def sensitivity_analysis(
                 rt._restore(snapshot)
                 v.fix(u0 + sign * h)
                 try:
-                    if _outcome(rt.solve(m, **kw))[0]:
+                    res = rt.solve(m, **kw)
+                    if _outcome(m, res)[0]:
                         vals_pm[sign] = {o: _eval_output(m, ospec) for o, ospec in outputs.items()}
                 except Exception:
                     pass
@@ -459,7 +467,7 @@ def optimize_flowsheet(
     dof = rt.dof(m)
     t0 = time.time()
     res = rt.solve(m, tee=tee, solver=solver, options=options, smoothing=smoothing)
-    ok, status = _outcome(res)
+    ok, status = _outcome(m, res)
     opt_obj = float(pyo.value(obj_expr)) if ok else float("nan")
     # a failed run leaves the last iterate in the model; it is not a result
     opt_dec = {k: float(pyo.value(v)) if ok else float("nan") for k, v in resolved_dec.items()}
