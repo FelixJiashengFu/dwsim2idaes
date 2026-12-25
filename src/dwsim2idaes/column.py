@@ -312,7 +312,8 @@ class MeshColumnData(UnitModelBlockData):
         phases of the port's property package) or ``"Liq"``, ``"Vap"``, ``"two_phase"`` (evaluated with the
         column's packages). ``at_stage`` is the phase after the adiabatic flash to the stage pressure.
     ``products``
-        ``{port: {"phase": "Liq"|"Vap", "stage": n, "temperature": "stage"|"bubble"|"dew"}}`` with the
+        ``{port: {"phase": "Liq"|"Vap", "stage": n, "temperature": "stage"|"bubble"|"dew",
+        "temperature_offset": K}}`` (the offset is added to the stage temperature) with the
         ports ``distillate`` (liquid), ``overhead`` (vapour), ``bottoms`` and any side draws.
         ``"bubble"`` and ``"dew"`` are the saturation temperature of the product in its own package;
         they need the single-phase packages ``<port>_liquid`` and ``<port>_vapor`` in ``port_packages``
@@ -711,12 +712,14 @@ class MeshColumnData(UnitModelBlockData):
                 == out[i] / F0))
             self.add_component(name + "_pressure_link", pyo.Constraint(expr=sb.pressure == liq[j].pressure))
             mode = d.get("temperature", "stage")
-            rhs = liq[j].temperature
+            stage_T = col["profile"]["temperature"][j - 1]
+            ref = (col.get("reference") or {}).get(name) or {}
+            offset = d.get("temperature_offset", ref.get("temperature", stage_T) - stage_T if mode != "stage" else 0.0)
+            self.add_component(name + "_temperature_offset", pyo.Param(initialize=offset, mutable=True, units=pyunits.K))
+            rhs = liq[j].temperature + getattr(self, name + "_temperature_offset")
             if mode != "stage":
                 # The stage equations once more, with the package of the port. IDAES' temperature_bubble
                 # would bring the complementarity equations of a two-phase state along with it.
-                ref = (col.get("reference") or {}).get(name) or {}
-                stage_T = col["profile"]["temperature"][j - 1]
                 own = sum(sb.mole_frac_comp[i] for i in comps)
                 self.add_component(name + "_saturation", pyo.Block())
                 sat = getattr(self, name + "_saturation")
@@ -726,13 +729,10 @@ class MeshColumnData(UnitModelBlockData):
                     "x": col["profile"]["x"][j - 1], "y": col["profile"]["y"][j - 1]},
                     vapor_fraction=0.0 if mode == "bubble" else 1.0, owner=sat,
                     packages=(packages[name + "_liquid"], packages[name + "_vapor"]))
-                rhs = pair["Liq"].temperature
                 # what initialize() falls back to: the stored distance to the stage temperature
-                self.add_component(name + "_temperature_offset", pyo.Param(
-                    initialize=ref.get("temperature", stage_T) - stage_T, mutable=True, units=pyunits.K))
-                self.add_component(name + "_offset_link", pyo.Constraint(
-                    expr=sb.temperature == liq[j].temperature + getattr(self, name + "_temperature_offset")))
+                self.add_component(name + "_offset_link", pyo.Constraint(expr=sb.temperature == rhs))
                 getattr(self, name + "_offset_link").deactivate()
+                rhs = pair["Liq"].temperature
             self.add_component(name + "_temperature_link", pyo.Constraint(expr=sb.temperature == rhs))
             self._products[name] = (sb, out, j)
 
@@ -965,13 +965,7 @@ class MeshColumnData(UnitModelBlockData):
             raise InitializationError(f"{self.name}: the stage equations did not converge")
 
     def _converged(self) -> bool:
-        worst, value = 0.0, _Evaluator()
-        for c in self.component_data_objects(pyo.Constraint, active=True, descend_into=True):
-            r = value(c.body)
-            if not math.isfinite(r):
-                return False
-            worst = max(worst, abs(r - pyo.value(c.upper)) / max(1.0, abs(pyo.value(c.upper))))
-        return worst < 1e-3
+        return _largest_residual(self) < 1e-3
 
     def _near_profile(self, tolerance: float = 0.02) -> bool:
         return self.profile_deviation()["max_abs_dx"] <= tolerance
@@ -984,7 +978,7 @@ class MeshColumnData(UnitModelBlockData):
             sb.mole_frac_comp[i].set_value(max(v / flow, rt.MIN_MOLE_FRAC * 1e-4) if flow > 0
                                            else 1.0 / len(total))
         sb.pressure.set_value(pyo.value(self.liquid[j].pressure))
-        sb.temperature.set_value(pyo.value(self.liquid[j].temperature))
+        sb.temperature.set_value(pyo.value(self.liquid[j].temperature + getattr(self, name + "_temperature_offset")))
         if mode in ("bubble", "dew"):
             self._initialize_saturation(name, sb, j, mode)
         snapshot = rt._snapshot(sb)
@@ -1089,6 +1083,19 @@ class MeshColumnData(UnitModelBlockData):
             if hasattr(self, n):
                 out[n.replace("_", " ")] = getattr(self, n)[time_point]
         return {"vars": out}
+
+
+def _largest_residual(block) -> float:
+    """Largest violation of the active equality constraints (relative to right-hand sides above 1)."""
+    worst, value = 0.0, _Evaluator()
+    for c in block.component_data_objects(pyo.Constraint, active=True, descend_into=True):
+        if c.upper is None or not c.equality:
+            continue
+        r, rhs = value(c.body), pyo.value(c.upper)
+        if not math.isfinite(r):
+            return math.inf
+        worst = max(worst, abs(r - rhs) / max(1.0, abs(rhs)))
+    return worst
 
 
 def _small_side(v: float) -> float:
@@ -1196,42 +1203,97 @@ def format_profile_deviations(rows: List[dict]) -> str:
     return "\n".join(lines)
 
 
+def _free_compositions(m, columns: Dict[str, dict]) -> list:
+    """Drop the lower bounds of the mole fractions inside the columns; returns them for restoring."""
+    old = []
+    for unit, _ in _columns(m, columns):
+        for v in unit.component_objects(pyo.Var, descend_into=True):
+            if v.local_name.startswith("mole_frac_"):
+                old += [(d, d.lb) for d in v.values() if not d.fixed]
+    for d, _ in old:
+        d.setlb(None)
+    return old
+
+
+RESIDUAL_TOL = 1e-5       # stricter than IPOPT's own limit for the unscaled constraints (1e-4)
+
+
+def _solved(m, results) -> bool:
+    """Whether the point in the model is a solution, also if IPOPT did not call it one.
+
+    A model without degrees of freedom is solved when its equations hold; there is no optimality to
+    check. IPOPT reports "infeasible" at such points when it cannot meet its tolerance for the bound
+    multipliers of compounds that are down to 1e-12 on some stages.
+    """
+    if results is None or rt._ok(results):
+        return results is not None
+    if rt.dof(m) != 0:
+        return False
+    worst = _largest_residual(m)
+    if worst > RESIDUAL_TOL:
+        return False
+    said = str(results.solver.termination_condition)
+    results.solver.termination_condition = pyo.TerminationCondition.optimal
+    results.solver.status = pyo.SolverStatus.ok
+    results.solver.message = f"IPOPT stopped with '{said}', but every equation holds within {worst:.1e}"
+    _log.info("%s; accepted as solved", results.solver.message)
+    return True
+
+
 def solve_with_columns(m, columns: Dict[str, dict], tee: bool = False, **kwargs):
     """``rt.solve`` for the base case of a converted flowsheet with columns.
 
-    If the flowsheet does not converge, the columns whose own solution is off their stored
-    profile are held at the DWSIM products and the rest is solved again, then all of them.
-    ``results.dwsim2idaes_held_columns`` names them. Use ``rt.solve`` for changed
-    specifications: a column that is held no longer answers to them.
+    Tried in turn until the equations are solved (see :func:`_solved`):
+
+    1. IPOPT warm-started from the DWSIM solution;
+    2. the same without the lower bounds of the mole fractions inside the columns. Down a column a
+       volatile compound falls by many powers of ten, so thousands of variables sit next to their
+       bound, and IPOPT can stall there with all equations solved;
+    3. IPOPT's cold-start options, then the VLE smoothing that IDAES has by default;
+    4. the columns whose own solution is off their stored profile are held at the DWSIM products;
+    5. all columns are held, and ``rt.solve`` goes through everything it knows.
+
+    ``results.dwsim2idaes_held_columns`` names the columns that were held; a warning does too. Use
+    ``rt.solve`` for changed specifications: a column that is held no longer answers to them.
     """
     start = rt._snapshot(m)
-    results = err = None
-    try:
-        results = rt.solve(m, tee=tee, **kwargs)
-    except Exception as exc:
-        err = exc
-    held: List[str] = []
-    if results is None or not rt._ok(results):
+    if kwargs.get("options") is None:
+        # from the stored solution this takes some 20 iterations, so 100 without success are enough
+        warm = dict(kwargs, options=dict(rt.WARM_START, max_iter=100))
+        others = [dict(kwargs, options={"max_iter": 100}), dict(warm, smoothing=None)]
+    else:
+        warm, others = kwargs, []
+    last = {}
+
+    def attempt(options, bounds=()) -> bool:
+        try:
+            last["results"] = results = rt.solve(m, tee=tee, **options)
+        except Exception as exc:               # e.g. IPOPT terminated by a signal
+            last["error"], results = exc, None
+        if _solved(m, results) and min((d.value for d, _ in bounds), default=0.0) >= -1e-6:
+            return True
         rt._restore(start)
+        for d, lb in bounds:
+            d.setlb(lb)
+        return False
+
+    held: List[str] = []
+    done = attempt(warm) or attempt(warm, _free_compositions(m, columns)) or any(map(attempt, others))
+    if not done:
         rows = [r for r in profile_deviations(m, columns) if not r["held"]]
         off = [r["unit"] for r in rows if not r["max_abs_dx"] <= 0.05]
-        stages = [s for s in (off, [r["unit"] for r in rows]) if s]
-        if len(off) == len(rows):
-            stages = stages[:1]
-        for only in stages:
-            held += hold_columns(m, columns, only)
-            before = rt._snapshot(m)
-            try:
-                results = rt.solve(m, tee=tee, **kwargs)
-            except Exception as exc:
-                err = exc
-                results = None
-            if results is not None and rt._ok(results):
-                _log.warning("converged only with the products of column(s) %s held at the DWSIM values",
-                             ", ".join(held))
-                break
-            rt._restore(before)
-    if results is None:
-        raise err
-    results.dwsim2idaes_held_columns = held
-    return results
+        if off and len(off) < len(rows):
+            held += hold_columns(m, columns, off)
+            start = rt._snapshot(m)
+            done = attempt(warm)
+        if not done:
+            held += hold_columns(m, columns)
+            start = rt._snapshot(m)
+            done = attempt(kwargs)
+        if held:
+            _log.warning("%s with the products of column(s) %s held at the DWSIM values",
+                         "converged only" if done else "not even converged", ", ".join(held))
+    if "results" not in last:
+        raise last["error"]
+    last["results"].dwsim2idaes_held_columns = held
+    return last["results"]

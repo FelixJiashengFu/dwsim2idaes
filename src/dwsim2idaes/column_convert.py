@@ -415,9 +415,9 @@ def _from_chemsep(fs: Flowsheet, u: Unit, cs: chemsep.ChemSepColumn) -> _Column:
         # DWSIM flashes the products again with its own package, usually at given vapour fraction
         mode = "stage"
         if abs(s.temperature - p.temperature) > 0.02:
-            if s.vapor_fraction <= 0.02:
+            if s.vapor_fraction <= 0.1:
                 mode = "bubble"
-            elif s.vapor_fraction >= 0.98:
+            elif s.vapor_fraction >= 0.9:
                 mode = "dew"
         c.products.append({"port": name, "stream": s, "connector": port, "phase": p.phase, "stage": p.stage,
                            "temperature": mode})
@@ -1021,6 +1021,14 @@ def _plan(ctx, u: Unit, UnitPlan):
             ctx.phase_sets.update({(key, "Liq"), (key, "Vap")})
             packages[f"{name}_liquid"], packages[f"{name}_vapor"] = (ctx._props_attr(key, q) for q in ("Liq", "Vap"))
         column["products"][name] = {"stage": d["stage"], "phase": d["phase"], "temperature": mode}
+        apart = s.temperature - c.temperature[d["stage"] - 1]
+        if mode == "stage" and abs(apart) > 0.05 and s.flow_mol > 0:
+            # colder liquid or hotter vapour is possible, the other way round the product would change its phase
+            keep = (apart > 0) == (phase == "Vap")
+            if keep:
+                column["products"][name]["temperature_offset"] = _digits(apart)
+            ctx.note(f"column '{u.tag}': its product '{s.tag}' is stored {apart:+.2f} K away from the temperature of its stage; "
+                     + ("this difference is kept" if keep else "it leaves at the stage temperature, where it is saturated"))
         p.out_ports[d["connector"]] = f"{u.key}.{name}"
         reference[name] = {"flow_mol": s.flow_mol, "temperature": s.temperature, "pressure": s.pressure,
                            "x": {ctx.key_of[n]: _digits(v) for n, v in s.z.items() if n in ctx.key_of}}
