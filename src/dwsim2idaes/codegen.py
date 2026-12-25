@@ -109,6 +109,7 @@ class _Ctx:
         # set of (pkg_key, phase_mode) tuples needed in build_model()
         self.phase_sets: set = set()
         self.pure = purefluid.PurePlan()
+        self.loop_pressure: Dict[str, float] = {}       # closed loops without a pressure level
         self.reactions: Dict[str, dict] = {}
         flows = [s.flow_mol for s in fs.streams.values() if math.isfinite(s.flow_mol)]
         self.fmax = max(flows + [1e-30])
@@ -1346,14 +1347,21 @@ def _close_loops(ctx, converted, plans, arcs, feeds) -> List[Tuple[str, Stream]]
             continue
         out.append((name, by_tag[tag]))
         stack = [du]
+        loop = set()
         while stack:
             u = stack.pop()
             if u in closed:
                 continue
             closed.add(u)
+            loop.add(u)
             stack.extend(succ[u] - closed)
         ctx.note(f"the units around stream '{tag}' form a closed loop without a feed; its flow and "
                  "composition are fixed at the DWSIM values")
+        if not any("pressure.fix(" in line for u in loop for line in plans[u].specs):
+            # pressure differences alone leave the level open and one equation too many
+            ctx.loop_pressure[name] = by_tag[tag].pressure
+            ctx.note(f"no unit in the closed loop around '{tag}' sets a pressure; the pressure of that stream is "
+                     "fixed at the DWSIM value")
     return out
 
 
@@ -1510,7 +1518,8 @@ def _emit(ctx, fs, thermo, thermo_packages, plans, arcs, feeds, streams, duties,
     for arc, s in closures:
         x = {key_of[n]: float(f"{v:.12g}") for n, v in s.z.items() if n in key_of}
         close = purefluid.emit_close_loop(ctx, next(d for n, _, d, _ in arcs if n == arc))
-        a(f"    {close}(m.fs.{arc}, flow_mol={_num(s.flow_mol)}, mole_frac={x!r})  # {s.tag!r}")
+        level = f", pressure={_num(ctx.loop_pressure[arc])}" if arc in ctx.loop_pressure else ""
+        a(f"    {close}(m.fs.{arc}, flow_mol={_num(s.flow_mol)}, mole_frac={x!r}{level})  # {s.tag!r}")
     for p in plans:
         if not p.specs:
             continue

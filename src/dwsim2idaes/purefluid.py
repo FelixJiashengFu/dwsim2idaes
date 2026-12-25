@@ -310,23 +310,33 @@ def fix_feed(port, *, flow_mol, temperature, pressure, mole_frac, vapor_fraction
 
 
 def link_phase_split(arc):
-    """Hand the vapour fraction of a two-phase pure stream over to the next unit.
-
-    Between two pure-fluid units the vapour fractions are equated. A unit that also
-    holds other compounds has a vapour-liquid package in which temperature decides the
-    split; there the temperature equation is replaced by one for the enthalpy flow.
-    """
+    """Hand the vapour fraction of a two-phase pure stream over to the next unit."""
     from . import runtime as rt
     fs = arc.parent_block()
     t = fs.time.first()
     src, dst = rt.state_block(arc.source, t), rt.state_block(arc.destination, t)
-    if is_pure_state(dst):
-        con = pyo.Constraint(expr=dst.phase_frac["Vap"] == src.phase_frac["Vap"])
-    else:
-        arc.expanded_block.temperature_equality.deactivate()
-        # J/mol instead of W, so that the residual does not grow with the stream
-        con = pyo.Constraint(expr=dst.enth_mol == src.enth_mol)
-    fs.add_component(arc.local_name + "_phase_split", con)
+    if not is_pure_state(dst):
+        _receive_phase_split(dst, src.dwsim_guess)
+    fs.add_component(arc.local_name + "_phase_split",
+                     pyo.Constraint(expr=dst.phase_frac["Vap"] == src.phase_frac["Vap"]))
+
+
+def _receive_phase_split(sb, guess: PureState):
+    """Let an inlet state of a unit with several compounds take its phase split from upstream.
+
+    The unit has a vapour-liquid package, but the stream entering here is a boiling pure
+    fluid: bubble and dew point coincide and a flash finds no split. The equilibrium
+    equations of this one state are taken out; both phases have the composition of the
+    stream, and T, P and the vapour fraction are those of the unit upstream.
+    """
+    for con in list(sb.component_objects(pyo.Constraint, descend_into=False)):
+        if con.local_name not in ("total_flow_balance", "phase_fraction_constraint"):
+            sb.del_component(con)
+    if sb.component("_teq") is not None:
+        sb.del_component("_teq")        # the mark of a state in vapour-liquid equilibrium
+    sb.dwsim_same_composition = pyo.Constraint(
+        sb.phase_component_set, rule=lambda b, p, j: b.mole_frac_phase_comp[p, j] == b.mole_frac_comp[j])
+    sb.dwsim_guess = guess
 
 
 def full_ports(unit, components: List[str], ports: List[str]):
@@ -391,12 +401,13 @@ def _seed(sb):
     put(sb.temperature, g.temperature)
     put(sb.pressure, g.pressure)
     F = pyo.value(sb.flow_mol)
-    j = _compound(sb)
-    put(sb.mole_frac_comp[j], 1.0)
+    if len(sb.component_list) == 1:
+        put(sb.mole_frac_comp[_compound(sb)], 1.0)
     for p, frac in (("Vap", vf), ("Liq", 1.0 - vf)):
         put(sb.phase_frac[p], frac)
         put(sb.flow_mol_phase[p], frac * F)
-        put(sb.mole_frac_phase_comp[p, j], 1.0)
+        for j in sb.component_list:
+            put(sb.mole_frac_phase_comp[p, j], pyo.value(sb.mole_frac_comp[j]))
 
 
 def _seed_heat_exchanger(unit, t):
@@ -440,8 +451,8 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
     held = []
     for sb in states:
         _seed(sb)
-        if not is_pure_state(sb):
-            continue
+        if "Vap" not in sb.phase_list:
+            continue                    # steam: flow, pressure and enthalpy define the state
         quality = sb.phase_frac["Vap"]
         if sb.config.defined_state and not quality.fixed and _splitter_of(sb) is None:
             quality.fix()              # comes from the unit upstream in the full model
@@ -453,18 +464,37 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
     try:
         if hasattr(unit, "hot_side"):
             _seed_heat_exchanger(unit, t)
-        if len(states) == len(_all_states(unit)):
+        if any(is_pure_state(sb) or "Vap" not in sb.phase_list for sb in states):
+            if len(states) < len(_all_states(unit)):
+                return rt._direct_unit_init(unit, outlvl)     # other side of a heat exchanger
             rt._seed_isentropic_state(unit, t)
             for sb in states:           # that copied the outlet into the isentropic state
                 _seed(sb)
             rt._seed_energy_terms(unit, t)
-            return _solve_square(unit)
-        return rt._direct_unit_init(unit, outlvl)
+        else:
+            _init_other_states(unit, states, outlvl)
+        return _solve_square(unit)
     finally:
         for c in feeds:
             c.activate()
         for v in held:
             v.unfix()
+
+
+def _init_other_states(unit, own, outlvl) -> None:
+    """Initialise the states of a mixture that a boiling pure stream enters, but not its inlet.
+
+    The routine of IDAES activates every constraint of the blocks it gets.
+    """
+    from . import runtime as rt
+    own = ComponentSet(sb.parent_component() for sb in own)
+    for block in ComponentSet(sb.parent_component() for sb in _all_states(unit)) - own:
+        snapshot = rt._snapshot(block)
+        try:
+            block.initialize(outlvl=outlvl)
+        except Exception as err:
+            rt._restore(snapshot)
+            _log.debug("state block %s not initialised: %s", block.name, str(err)[:120])
 
 
 def _solve_square(unit) -> bool:

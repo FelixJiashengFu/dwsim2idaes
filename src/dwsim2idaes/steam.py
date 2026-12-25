@@ -125,6 +125,8 @@ def adapt_unit(ctx, u, plan) -> None:
             big = max(ins, key=lambda s: s.flow_mol)
             mixed = big._replace(flow_mol=sum(s.flow_mol for s in ins), pressure=min(s.pressure for s in ins))
             states[f"{name}.mixed_state"] = states[f"{plan.key}.control_volume.properties_in"] = mixed
+        elif cls == "PressureChanger" and any("ThermodynamicAssumption.isentropic" in b for b in plan.build):
+            states[f"{name}.properties_isentropic"] = states[f"{name}.control_volume.properties_out"]
     for _, a, b in plan.internal_arcs:
         for path in (a, b):
             name, port = path.split(".")
@@ -363,11 +365,15 @@ def fix_temperature(states, temperature: float, phase: str) -> None:
         _add_spec(sb, "temperature", sb.temperature == temperature * pyo.units.K)
 
 
-def close_loop(arc, *, flow_mol, **_):
+def close_loop(arc, *, flow_mol, mole_frac=None, pressure=None):
     """Fix the amount of water circulating in a closed loop (see :func:`runtime.close_loop`)."""
     arc.expanded_block.flow_mol_equality.deactivate()
     for v in arc.destination.flow_mol.values():
         v.fix(flow_mol)
+    if pressure is not None:
+        arc.expanded_block.pressure_equality.deactivate()
+        for v in arc.destination.pressure.values():
+            v.fix(pressure)
 
 
 def seed(sb) -> None:

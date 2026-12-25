@@ -127,14 +127,19 @@ def fix_feed(port, *, flow_mol, temperature, pressure, mole_frac, vapor_fraction
         fs.add_component(name + "_tref", pyo.Param(initialize=float(temperature), mutable=True))
 
 
-def close_loop(arc, *, flow_mol, mole_frac):
+def close_loop(arc, *, flow_mol, mole_frac, pressure=None):
     """Fix amount and composition where a closed loop is cut open.
 
     The flow and mole-fraction equalities of ``arc`` are deactivated and the
     destination port gets the given values; temperature and pressure stay
-    connected, so the loop is still closed energetically.
+    connected, so the loop is still closed energetically. ``pressure`` is for a
+    loop in which no unit sets a pressure: its level is then given here as well.
     """
     blk = arc.expanded_block
+    if pressure is not None:
+        blk.pressure_equality.deactivate()
+        for v in arc.destination.pressure.values():
+            v.fix(pressure)
     for name in ("flow_mol_equality", "mole_frac_comp_equality"):
         c = getattr(blk, name, None)
         if c is None:

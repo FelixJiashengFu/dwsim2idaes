@@ -144,7 +144,7 @@ def test_refrigeration_loop_solves(tmp_path, package):
     T = {k: pyo.value(getattr(fs, u).outlet.temperature[0])
          for k, u in (("hot", "u_COMP"), ("liq", "u_COND"), ("wet", "u_VALVE"), ("vap", "u_EVAP"))}
     assert T["liq"] == pytest.approx(p.tsat(P_HIGH), abs=1e-5)
-    assert T["wet"] == T["vap"] == pytest.approx(p.tsat(P_LOW), abs=1e-5)
+    assert [T["wet"], T["vap"]] == pytest.approx([p.tsat(P_LOW)] * 2, abs=1e-5)
     h_liq = p.enthalpy(T["liq"], P_HIGH, "Liq")
     h_low = {ph: p.enthalpy(T["wet"], P_LOW, ph) for ph in ("Liq", "Vap")}
     # duties and the vapour fraction behind the valve, from the independent enthalpies
@@ -257,12 +257,35 @@ def test_wet_pure_stream_enters_a_mixture(tmp_path):
     p, u = fluid(path), v.model.fs.u_MIXER
     # what arrives in the mixer has the enthalpy of the liquid in front of the valve
     assert pyo.value(u.inlet_1_state[0].enth_mol) == pytest.approx(p.enthalpy(300.0, P0, "Liq"), rel=1e-6)
-    assert pyo.value(u.inlet_1_state[0].phase_frac["Vap"]) == pytest.approx(
-        pyo.value(v.model.fs.u_VALVE.control_volume.properties_out[0].phase_frac["Vap"]), abs=2e-3)
+    assert pyo.value(u.inlet_1.temperature[0]) == pytest.approx(p.tsat(P1), abs=1e-5)
+    h_mix = 0.1 * p.enthalpy(300.0, P0, "Liq") + 0.9 * pyo.value(u.inlet_2_state[0].enth_mol)
+    assert pyo.value(u.mixed_state[0].enth_mol) == pytest.approx(h_mix, rel=1e-6)
+
+
+def test_closed_loop_without_a_pressure_level(tmp_path):
+    """Boiler and condenser in a ring with pressure drops of zero: the level comes from DWSIM."""
+    s = fixture.stream
+    streams = [s("MAT-1", "VAP", 300.0, P_LOW, F, PROPANE, 1.0), s("MAT-2", "LIQ", 235.0, P_LOW, F, PROPANE, 0.0)]
+    units = [
+        fixture.unit("CL-1", "COND", "Cooler", ["MAT-1"], ["MAT-2"], CalcMode="OutletTemperature",
+                     OutletTemperature=235.0, DeltaP=0.0, Eficiencia=100),
+        fixture.unit("HT-1", "BOIL", "Heater", ["MAT-2"], ["MAT-1"], CalcMode="OutletTemperature",
+                     OutletTemperature=300.0, DeltaP=0.0, Eficiencia=100),
+    ]
+    path = fixture.write(tmp_path / "ring.dwxmz", streams, units, compounds=("Propane",))
+    c = convert_file(path)
+    assert f"mole_frac={{'Propane': 1.0}}, pressure={P_LOW})" in c.code
+    assert any("sets a pressure" in n for n in c.notes)
+    v = validate(c, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0
+    p = fluid(path)
+    duty = F * (p.enthalpy(300.0, P_LOW, "Vap") - p.enthalpy(235.0, P_LOW, "Liq"))
+    assert pyo.value(v.model.fs.u_BOIL.heat_duty[0]) == pytest.approx(duty, rel=1e-6)
+    assert pyo.value(v.model.fs.u_COND.heat_duty[0]) == pytest.approx(-duty, rel=1e-6)
 
 
 def test_a_state_that_leaves_its_regime_is_reported(tmp_path, caplog):
-    """More heat than DWSIM's evaporator had would superheat the outlet; the regimes do not know."""
+    """Less heat than it takes to evaporate the feed: a vapour outlet below its saturation temperature."""
     path = one_unit(tmp_path / "b.dwxmz", "Heater", [("A", 230.0, P_LOW, 1.0, PROPANE, 0.0)],
                     [("B", 250.0, P_LOW, 1.0, PROPANE, 1.0)], CalcMode="HeatAdded", DeltaQ=22.0, DeltaP=0.0,
                     Eficiencia=100)
@@ -273,11 +296,14 @@ def test_a_state_that_leaves_its_regime_is_reported(tmp_path, caplog):
     mod.set_specifications(m)
     mod.initialize(m)
     assert rt._ok(rt.solve(m)) and pf.check_regimes(m) == []
-    m.fs.u_UNIT.heat_duty.fix(10e3)                # not enough to evaporate it
+    p = fluid(path)
+    cold_vapour = p.enthalpy(p.tsat(P_LOW) - 10.0, P_LOW, "Vap")
+    m.fs.u_UNIT.heat_duty.fix(cold_vapour - p.enthalpy(230.0, P_LOW, "Liq"))
     with caplog.at_level(logging.WARNING, logger="dwsim2idaes"):
         rt.solve(m)
     (left,) = pf.check_regimes(m)
-    assert left["phase"] == "vapour" and left["temperature"] < left["saturation_temperature"]
+    assert left["phase"] == "vapour"
+    assert left["saturation_temperature"] - left["temperature"] == pytest.approx(10.0, abs=1e-3)
     assert "this solution is not valid" in caplog.text
 
 
@@ -377,7 +403,7 @@ def steam_heats_propane(path):
     """Heat exchanger with steam tables on one side and Peng-Robinson on the other."""
     s = fixture.stream
     streams = [
-        s("MAT-s", "LPS", 442.15, 4e5, 2.0, WATER, 1.0, pkg="PP-steam"),
+        s("MAT-s", "LPS", 423.15, 4e5, 2.0, WATER, 1.0, pkg="PP-steam"),
         s("MAT-w", "WET", 416.76, 4e5, 2.0, WATER, 0.7, pkg="PP-steam"),
         s("MAT-c", "C3IN", 280.0, 2e6, 5.0, PROPANE, 0.0), s("MAT-h", "C3OUT", 320.0, 2e6, 5.0, PROPANE, 0.0),
     ]
@@ -396,8 +422,8 @@ def test_steam_on_one_side_of_an_exchanger(tmp_path):
     c3 = pf.PureFluid(thermo_spec(fs, fs.packages["PP-test"], ["Propane"]), "Propane")
     q = 5.0 * (c3.enthalpy(320.0, 2e6, "Liq") - c3.enthalpy(280.0, 2e6, "Liq"))
     wet = next(r for r in v.streams if r["stream"] == "WET")
-    # steam tables: 4 bar, 169 C: 2791.0 kJ/kg; saturated 604.65 + x * 2133.4 kJ/kg
-    x = (2791.0 - q / (2.0 * MW) / 1e3 - 604.65) / 2133.4
+    # steam tables: 4 bar, 150 C: 2752.8 kJ/kg; saturated 604.65 + x * 2133.4 kJ/kg
+    x = (2752.8 - q / (2.0 * MW) / 1e3 - 604.65) / 2133.4
     assert wet["vf_idaes"] == pytest.approx(x, abs=1e-3)
     assert pyo.value(v.model.fs.u_HX.heat_duty[0]) == pytest.approx(q, rel=1e-6)
 
@@ -430,7 +456,8 @@ def test_water_passes_to_another_property_package(tmp_path):
 for _name in ("test_refrigeration_loop_solves", "test_flash_and_feed_of_a_boiling_fluid",
               "test_splitter_keeps_the_quality", "test_exchanger_boils_propane_against_a_gas_mixture",
               "test_expander_into_the_two_phase_region", "test_wet_pure_stream_enters_a_mixture",
-              "test_a_state_that_leaves_its_regime_is_reported", "test_rankine_cycle_agrees_with_the_steam_tables",
+              "test_a_state_that_leaves_its_regime_is_reported", "test_closed_loop_without_a_pressure_level",
+              "test_rankine_cycle_agrees_with_the_steam_tables",
               "test_wet_steam_through_splitter_valve_and_mixer", "test_steam_on_one_side_of_an_exchanger",
               "test_water_passes_to_another_property_package"):
     for _mark in solve:
