@@ -2,7 +2,9 @@
 import logging
 import os
 import shutil
+from dataclasses import replace
 
+import numpy as np
 import pyomo.environ as pyo
 import pytest
 
@@ -10,6 +12,7 @@ import fixture
 from dwsim2idaes import audit as audit_module
 from dwsim2idaes.api import convert_file, validate
 from dwsim2idaes.codegen import HANDLERS, ConversionError, analyze
+from dwsim2idaes.equilibrium import flash, fugacity_model
 from dwsim2idaes.packages import with_used_packages
 from dwsim2idaes.reader import read_flowsheet
 from dwsim2idaes.thermo import thermo_spec
@@ -25,10 +28,12 @@ T_VALVE = 304.310           # isenthalpic outlet of the valve below with Peng-Ro
 PH, PT = "Pressure_and_Enthalpy", "Temperature_and_Pressure"
 
 
-def _write(path, units, outs, other="Raoult", inlet=PR):
-    streams = [fixture.stream("MAT-in", "IN", 320.0, 4.0e6, 10.0, Z, 1.0, pkg=inlet)]
-    streams += [fixture.stream(f"MAT-{tag}", tag, T, P, F, Z, vf, spec=spec, pkg=pkg)
-                for tag, T, P, F, vf, spec, pkg in outs]
+def _write(path, units, outs, other="Raoult", inlet=PR, feed=(320.0, 4.0e6, 1.0, None, None)):
+    """IN -> units -> ``outs``; a stream is T, P, (F,) vf, ... and the compositions y and x."""
+    T, P, vf, y, x = feed
+    streams = [fixture.stream("MAT-in", "IN", T, P, 10.0, Z, vf, y=y, x=x, pkg=inlet)]
+    streams += [fixture.stream(f"MAT-{tag}", tag, T, P, F, Z, vf, spec=spec, pkg=pkg, y=yx[0], x=yx[1])
+                for tag, T, P, F, vf, spec, pkg, *yx in (o if len(o) > 7 else (*o, None, None) for o in outs)]
     return fixture.write(path, streams, units, extra_packages=[{"id": OTHER, "kind": other, "tag": f"{other} (2)"}])
 
 
@@ -39,10 +44,11 @@ def _valve(path, named=OTHER, own=PR, **kw):
                   [("OUT", T_VALVE, 1.0e6, 10.0, 1.0, PH, own)], **kw)
 
 
-def _cooler(path, mode, duty_kw=0.0, spec=PT):
+def _cooler(path, mode, duty_kw=0.0, spec=PT, feed=(320.0, 4.0e6, 1.0, None, None), out=(310.0, 1.0, None, None)):
+    T, vf, y, x = out
     return _write(path, [fixture.unit("COOL-1", "C", "Cooler", ["MAT-in"], ["MAT-OUT"], pkg=OTHER, CalcMode=mode,
-                                      Eficiencia=100, DeltaP=0, DeltaQ=duty_kw, OutletTemperature=310.0)],
-                  [("OUT", 310.0, 4.0e6, 10.0, 1.0, spec, PR)])
+                                      Eficiencia=100, DeltaP=0, DeltaQ=duty_kw, OutletTemperature=T)],
+                  [("OUT", T, 4.0e6, 10.0, vf, spec, PR, y, x)], feed=feed)
 
 
 def _choice(path):
@@ -52,14 +58,27 @@ def _choice(path):
     return unit.package_id, fs.notes
 
 
-def _duty(path, package_id):
-    """Heat the cooler of ``path`` removes with one of the packages, kW."""
+def _package(path, package_id):
     fs = read_flowsheet(path)
     spec = thermo_spec(fs, fs.packages[package_id], list(Z))
     spec.pop("notes")
-    package = audit_module._Package(spec, list(Z), fs)
-    h = {s.tag: package.enthalpy(s) for s in fs.streams.values()}
-    return 10.0 * (h["IN"] - h["OUT"]) / 1000.0
+    return audit_module._Package(spec, list(Z), fs), {s.tag: s for s in fs.streams.values()}
+
+
+def _duty(path, package_id):
+    """Heat the cooler of ``path`` removes with one of the packages, kW, at the saved phase splits."""
+    package, streams = _package(path, package_id)
+    return 10.0 * (package.enthalpy(streams["IN"]) - package.enthalpy(streams["OUT"])) / 1000.0
+
+
+def _two_phase(tmp_path, T):
+    """``(vapour fraction, y, x)`` of the gas at ``T`` and 4 MPa with Peng-Robinson."""
+    package, streams = _package(_cooler(tmp_path / "probe.dwxml", "OutletTemperature"), PR)
+    package.set_state(replace(streams["IN"], temperature=T), package.composition(Z))
+    model = fugacity_model(package.sb)
+    found = flash(model, T, np.array([Z[j] for j in model.comps]))
+    assert found.phase == "two"
+    return found.vapor_fraction, *(dict(zip(model.comps, c.tolist())) for c in (found.y, found.x))
 
 
 def test_outlet_stream_decides(tmp_path):
@@ -93,7 +112,12 @@ def _vessel(path, other):
 
 
 def test_vessel_keeps_the_package_that_splits_its_feed(tmp_path):
-    assert _choice(_vessel(tmp_path / "v.dwxml", "Raoult")) == (OTHER, [])
+    path = _vessel(tmp_path / "v.dwxml", "Raoult")
+    assert _choice(path) == (OTHER, [])
+    fs = read_flowsheet(path)
+    for kind in ("CapeOpenUO", "DistillationColumn", "ShortcutColumn", "Reactor_Gibbs", "Reactor_Equilibrium"):
+        next(iter(fs.units.values())).kind = kind
+        assert with_used_packages(fs, HANDLERS) is fs
 
 
 def test_unsupported_package_matters_only_where_it_is_used(tmp_path):
@@ -101,26 +125,48 @@ def test_unsupported_package_matters_only_where_it_is_used(tmp_path):
     assert analyze(read_flowsheet(path))["convertible"]
     c = convert_file(path)
     assert "THERMO_PACKAGES" not in c.code and any("GraysonStreed (2)" in n for n in c.notes)
+    # the other way round the unit keeps a package that can be converted
+    assert _choice(_valve(tmp_path / "b.dwxml", named=PR, own=OTHER, other="GraysonStreed")) == (PR, [])
     path = _vessel(tmp_path / "v.dwxml", "GraysonStreed")
     assert analyze(read_flowsheet(path))["unsupported_packages"] == ["GraysonStreed"]
     with pytest.raises(ConversionError, match="GraysonStreed"):
         convert_file(path)
 
 
-def test_specified_temperature_needs_no_balance(tmp_path):
-    package, (note,) = _choice(_cooler(tmp_path / "c.dwxml", "OutletTemperature"))
-    assert package == PR and "saved duty can be that of 'Raoult (2)'" in note
+@pytest.mark.parametrize("by", [PR, OTHER])
+@pytest.mark.parametrize("two_phase_feed", [False, True])
+def test_duty_decides_if_both_reproduce_the_outlet(tmp_path, by, two_phase_feed):
+    """The outlet temperature is given and the outlet a gas with either package."""
+    kw = {}
+    if two_phase_feed:              # heated from 220 K; its split is the saved one with both packages
+        kw["feed"] = (220.0, 4.0e6, *_two_phase(tmp_path, 220.0))
+    duty = _duty(_cooler(tmp_path / "x.dwxml", "OutletTemperature", **kw), by)
+    package, notes = _choice(_cooler(tmp_path / "c.dwxml", "OutletTemperature", duty, **kw))
+    assert package == by
+    if by == OTHER:
+        assert not notes
+    else:
+        assert "both reproduce the outlet" in notes[0] and notes[0].endswith("0.0% with the second)")
+
+
+def test_phase_split_of_the_outlet_comes_before_the_duty(tmp_path):
+    out = (200.0, *_two_phase(tmp_path, 200.0))         # vapour fraction 0.67, with Raoult's law 0.71
+    duty = _duty(_cooler(tmp_path / "x.dwxml", "OutletTemperature", out=out), OTHER)
+    package, (note,) = _choice(_cooler(tmp_path / "c.dwxml", "OutletTemperature", duty, out=out))
+    assert package == PR and "misses the saved phase split" in note
 
 
 @pytest.mark.parametrize("by", [PR, OTHER])
 def test_temperature_found_by_the_unit(tmp_path, by):
-    """DWSIM 5 saves the temperature the named package gives for a duty; its enthalpies tell which one that was."""
+    """DWSIM 5 saves the temperature that the named package gives for a duty. The enthalpies
+    tell which package found it."""
     duty = _duty(_cooler(tmp_path / "x.dwxml", "HeatRemoved"), by)
-    package, (note,) = _choice(_cooler(tmp_path / "c.dwxml", "HeatRemoved", duty))
+    package, notes = _choice(_cooler(tmp_path / "c.dwxml", "HeatRemoved", duty))
     assert package == by
-    assert "with its saved duty the outlet gets" in note and "310.0 K with" in note and "(saved: 310.0 K)" in note
-    # later versions pass the enthalpy on, and the stream finds the temperature
-    assert _choice(_cooler(tmp_path / "d.dwxml", "HeatRemoved", duty, spec=PH))[0] == PR
+    if by == OTHER:
+        assert not notes
+    else:
+        assert "310.0 K with the second, 310.0 K in the file" in notes[0]
 
 
 @pytest.mark.solve
