@@ -58,6 +58,8 @@ from .thermo import (
 _log = logging.getLogger("dwsim2idaes")
 
 H_SCALE = 3.0e4          # J/mol, the size of a molar heat of vaporisation
+PHASE_MARGIN_K = 0.005   # how far inside its phase a saturated product leaves the column
+SATURATION_TOL_K = 0.2   # a product this close to its bubble or dew point is taken to be saturated
 FLOOR = 1e-12            # start value of a mole fraction that is stored as zero
 
 # (section, type) -> name of the variable to fix
@@ -312,6 +314,9 @@ class MeshColumnData(UnitModelBlockData):
         or ``"below"`` (the liquid part goes to the stage below). ``inlet`` is ``"port"`` (enthalpy and
         phases of the port's property package) or ``"Liq"``, ``"Vap"``, ``"two_phase"`` (evaluated with the
         column's packages). ``at_stage`` is the phase after the adiabatic flash to the stage pressure.
+    ``left_out``
+        ``{component: port}``: where a component of the port packages leaves that is not one of
+        ``components``; the default is ``bottoms``
     ``products``
         ``{port: {"phase": "Liq"|"Vap", "stage": n, "temperature": "stage"|"bubble"|"dew",
         "temperature_offset": K}}`` (the offset is added to the stage temperature) with the
@@ -705,9 +710,9 @@ class MeshColumnData(UnitModelBlockData):
             for i in sb.mole_frac_comp:
                 if i not in out:
                     # A component the column does not have is there only as the 1e-8 floor of the feed
-                    # composition, or little more. It leaves with the bottoms.
+                    # composition, or as a trace that passes the stages by.
                     out[i] = sum(getattr(self, f + "_state")[t].flow_mol * getattr(self, f + "_state")[t].mole_frac_comp[i]
-                                 for f in col["feeds"]) if name == "bottoms" else 0.0
+                                 for f in col["feeds"]) if name == (col.get("left_out") or {}).get(i, "bottoms") else 0.0
             self.add_component(name + "_material_link", pyo.Constraint(
                 sb.mole_frac_comp.index_set(), rule=lambda b, i, sb=sb, out=out: sb.flow_mol * sb.mole_frac_comp[i] / F0
                 == out[i] / F0))
@@ -717,7 +722,11 @@ class MeshColumnData(UnitModelBlockData):
             ref = (col.get("reference") or {}).get(name) or {}
             offset = d.get("temperature_offset", ref.get("temperature", stage_T) - stage_T if mode != "stage" else 0.0)
             self.add_component(name + "_temperature_offset", pyo.Param(initialize=offset, mutable=True, units=pyunits.K))
-            rhs = liq[j].temperature + getattr(self, name + "_temperature_offset")
+            # The unit behind the column flashes the product at T and P. Exactly on the phase boundary
+            # that gives any split for a nearly pure product such as a recovered solvent.
+            inside = 0.0 if len(sb.phase_list) > 1 else (PHASE_MARGIN_K if phase == "Vap" else -PHASE_MARGIN_K)
+            rhs = liq[j].temperature + getattr(self, name + "_temperature_offset") + (
+                0.0 if offset else inside) * pyunits.K
             if mode != "stage":
                 # The stage equations once more, with the package of the port. IDAES' temperature_bubble
                 # would bring the complementarity equations of a two-phase state along with it.
@@ -733,7 +742,7 @@ class MeshColumnData(UnitModelBlockData):
                 # what initialize() falls back to: the stored distance to the stage temperature
                 self.add_component(name + "_offset_link", pyo.Constraint(expr=sb.temperature == rhs))
                 getattr(self, name + "_offset_link").deactivate()
-                rhs = pair["Liq"].temperature
+                rhs = pair["Liq"].temperature + inside * pyunits.K
             self.add_component(name + "_temperature_link", pyo.Constraint(expr=sb.temperature == rhs))
             self._products[name] = (sb, out, j)
 
@@ -993,8 +1002,8 @@ class MeshColumnData(UnitModelBlockData):
             rt._restore(snapshot)
             _log.debug("product %s of %s not initialised: %s", name, self.name, str(err)[:120])
 
-    def _initialize_saturation(self, name, sb, j, mode):
-        """Solve for the bubble or dew temperature of a product at its new composition."""
+    def _solve_saturation(self, name, sb, j, mode) -> Optional[float]:
+        """Bubble or dew temperature of a product at its present composition, None without a solution."""
         sat = getattr(self, name + "_saturation")
         liq, vap = (getattr(sat, "state_" + p)[self.flowsheet().time.first()] for p in ("liq", "vap"))
         comps = list(self.column_components)
@@ -1017,19 +1026,23 @@ class MeshColumnData(UnitModelBlockData):
         finally:
             for v in free:
                 v.unfix()
+        return pyo.value(liq.temperature) if ok else None
+
+    def _initialize_saturation(self, name, sb, j, mode):
+        """Start a product at its bubble or dew point, or leave that equation for the stored offset."""
         expected = pyo.value(self.liquid[j].temperature + getattr(self, name + "_temperature_offset"))
-        found = pyo.value(liq.temperature)
-        if ok and abs(found - expected) <= rt.FEED_VF_MAX_SHIFT_K:
+        found = self._solve_saturation(name, sb, j, mode)
+        if found is not None and abs(found - expected) <= SATURATION_TOL_K:
             sb.temperature.set_value(found)
             return
-        # as with two-phase feeds: the two models disagree about more than a saturation temperature
-        sat.deactivate()
+        # DWSIM did not deliver this product at the saturation temperature of its package
+        getattr(self, name + "_saturation").deactivate()
         getattr(self, name + "_temperature_link").deactivate()
         getattr(self, name + "_offset_link").activate()
         sb.temperature.set_value(expected)
         _log.warning("%s: the %s point of %s in the package of its stream %s; it leaves at the stage temperature plus "
                      "the difference stored in the file", self.name, mode, name,
-                     f"is {found:.2f} K instead of {expected:.2f} K" if ok else "was not found")
+                     "was not found" if found is None else f"is {found:.2f} K instead of {expected:.2f} K")
 
     # -- comparison and fallback -----------------------------------------------
     def profile_deviation(self) -> dict:
@@ -1066,10 +1079,21 @@ class MeshColumnData(UnitModelBlockData):
         for c in self.component_objects((pyo.Constraint, pyo.Block), descend_into=False):
             if id(c) not in keep:
                 c.deactivate()
-        for name, (sb, _, _) in self._products.items():
-            rt.fix_feed(getattr(self, name), flow_mol=reference[name]["flow_mol"],
-                        temperature=reference[name]["temperature"], pressure=reference[name]["pressure"],
-                        mole_frac=reference[name]["x"])
+        for name, (sb, _, j) in self._products.items():
+            T = reference[name]["temperature"]
+            rt.fix_feed(getattr(self, name), flow_mol=reference[name]["flow_mol"], temperature=T,
+                        pressure=reference[name]["pressure"], mole_frac=reference[name]["x"])
+            mode = self.config.column["products"][name].get("temperature", "stage")
+            if mode != "stage":
+                # keep the saturated product on the right side of its phase boundary
+                sat = getattr(self, name + "_saturation")
+                sat.activate()
+                found = self._solve_saturation(name, sb, j, mode)
+                if found is not None and abs(found - T) <= SATURATION_TOL_K:
+                    getattr(self, name + "_temperature_link").activate()
+                    sb.temperature.unfix()
+                else:
+                    sat.deactivate()
             # a fixed composition already sums to one
             if hasattr(sb, "sum_mole_frac_out"):
                 sb.sum_mole_frac_out.deactivate()

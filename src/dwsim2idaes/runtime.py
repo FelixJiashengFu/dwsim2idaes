@@ -879,7 +879,8 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
     with fast_statistics():
         _seed_two_phase_feeds(m)
     with fast_statistics(), _feed_vf_relaxed(m), _flash_temperatures_fixed(m):
-        for name in units:
+        # columns first: the units behind them start from the products they really deliver
+        for name in sorted(units, key=lambda n: not hasattr(get(m, n), "hold_products")):
             unit = get(m, name)
             for arc in internal.get(id(unit), ()):
                 propagate_state(arc)        # the part before it is already initialised
@@ -901,6 +902,13 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
                     failed.append(name)
                     _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
                                  name, str(err)[:200])
+                for arc in m.fs.component_objects(Arc, descend_into=False):
+                    behind = arc.destination.parent_block()
+                    if arc.source.parent_block() is unit and not hasattr(behind, "hold_products"):
+                        # A saturated product leaves slightly inside its phase (column.PHASE_MARGIN_K);
+                        # with IDAES' smoothing of 0.01 K the next unit would still split it.
+                        propagate_state(arc)
+                        set_vle_smoothing(behind)
                 continue
             if not _initialize_unit(unit, outlvl):
                 failed.append(name)

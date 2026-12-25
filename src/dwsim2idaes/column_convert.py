@@ -36,7 +36,10 @@ HEAT_CLOSE = 1e-3         # part of the internal heat flow that a stage balance 
 MAX_HEAT_OFFSET = 0.05    # above it the missing heat is an error of the stored result and is not reproduced
 MAX_HEAT_GAP = 0.25       # and above this the stored profile is no solution at all
 MAX_IMBALANCE = 0.01      # part of the feed that a stage of the stored profile may lose or gain
+MAX_RECYCLE_DT = 2.0      # K between the two sides of a Recycle block
+MIN_PASSAGE = 1e-3        # part of a circulating compound that has to pass through the loop
 MAX_LOOP_GAP = 0.02       # part of a compound that may vanish between the feeds and the products of a recycle loop
+TRACE = 1e-3              # part of the feed below which a compound that the profile lost can be left out
 NEGLIGIBLE = 1e-8         # mole fraction below which a compound is left out of the stages
 _SIGNIFICANT = 1e-3       # mole fraction from which a component counts in that measure
 PHASE_TOL = 1e-4          # as in codegen: a feed with less of the other phase is single-phase
@@ -613,6 +616,25 @@ def _closure(c: _Column, h_v, h_l) -> Tuple[float, List[float]]:
     return mass, heat
 
 
+def _lost_traces(c: _Column) -> Dict[str, str]:
+    """Traces that the stored profile lost: compound -> product port they should have left with.
+
+    DWSIM accepts a profile although a trace is not balanced. Hydrogen in a total condenser is the
+    typical case: if all of it had to dissolve, the bubble point would be 60 K lower than stored.
+    """
+    if not c.feeds:
+        return {}
+    fed = sum(_component_flows(f["stream"], c.names) for f in c.feeds)
+    V, L = c.vapor[0], c.liquid[-1]
+    made = c.distillate * c.x[0] + V * c.y[0] + L * (c.y[-1] if c.reboiler == "total_vapor" else c.x[-1])
+    for d in c.draws.values():
+        made = made + d["flow"] * (c.y if d["phase"] == "Vap" else c.x)[d["stage"] - 1]
+    top = "distillate" if c.condenser == "total" else "overhead"
+    volatile = np.median(c.k, axis=0) > 1.0
+    return {n: top if volatile[i] else "bottoms" for i, n in enumerate(c.names)
+            if NEGLIGIBLE < fed[i] / fed.sum() < TRACE and abs(fed[i] - made[i]) > 0.5 * fed[i]}
+
+
 def _trace_deviation(ln_k, c: _Column) -> Dict[str, float]:
     """Median |d ln K| of every compound over the stages where a K-value is stored."""
     out = {}
@@ -706,10 +728,11 @@ def _stored_spec(c: _Column, s: dict, fs: Flowsheet) -> float:
 
 
 def _check_specs(c: _Column, fs: Flowsheet, duties: Dict[str, float]) -> None:
-    """Replace specifications that do not determine the column, and report stale ones.
+    """Replace specifications that do not determine the column or do not belong to the stored results.
 
     ``duties`` are those that the stored profile needs according to its enthalpy balance.
     """
+    from .column import SPEC_NAMES
     kinds = {s["section"]: s["type"] for s in c.specs if s["type"] != "vapor_flow"}
     flowish = ("product_flow", "feed_fraction")
     both = [kinds.get("condenser"), kinds.get("reboiler")]
@@ -737,8 +760,11 @@ def _check_specs(c: _Column, fs: Flowsheet, duties: Dict[str, float]) -> None:
             # the file repeats the specified duty as the result, even if the profile belongs to another one
             stored = duties.get(s["section"], float("nan"))
         if math.isfinite(stored) and abs(stored - s["value"]) > 0.02 * max(abs(s["value"]), abs(stored)):
-            c.notes.append(f"the stored profile has a {what} of {stored:.5g}, not the specified {s['value']:.5g}; "
-                           "the specification is used")
+            c.notes.append(f"the {what} is specified as {s['value']:.5g}, but the stored profile and the streams around the "
+                           f"column belong to {stored:.5g}: the file was changed after the last run. The model uses "
+                           f"{stored:.5g} to reproduce the stored results; fix {SPEC_NAMES[s['section'], s['type']]} at "
+                           f"{s['value']:.7g} for the specification")
+            s["value"] = stored
     seen = {s["type"] for s in c.specs if s["type"] != "vapor_flow"}
     if len(seen) == 1 and seen <= set(flowish) and len([s for s in c.specs if s["type"] != "vapor_flow"]) == 2:
         raise ColumnError("its two specifications are not independent")
@@ -755,6 +781,10 @@ def unsteady_recycles(fs: Flowsheet, converted: Dict[str, Unit], resolve_source)
     model has to find the steady state of that make-up, which can be far from the stored one. So the
     balance over all units between feeds and products is made for every compound; where it is open,
     the recycle stays a specified stream, as the solvent rate is in a design.
+
+    It stays one as well if a compound circulates a thousand times faster than it enters and leaves:
+    even with a closed balance, one percent of that trickle would decide about the solvent rate. And
+    the two sides of the block itself must not differ, which DWSIM leaves in an unfinished file.
     """
     names = list(fs.compounds)
 
@@ -786,8 +816,6 @@ def unsteady_recycles(fs: Flowsheet, converted: Dict[str, Unit], resolve_source)
     through = np.maximum(fed, made)
     largest = max([float(flows(s).max(initial=0.0)) for s in fs.streams.values()] + [1e-30])
     off = [i for i in range(len(names)) if abs(gap[i]) > MAX_LOOP_GAP * through[i] and abs(gap[i]) > 1e-8 * largest]
-    if not off:
-        return {}
 
     def reachable(start: str) -> set:
         seen, todo = set(), [start]
@@ -811,11 +839,21 @@ def unsteady_recycles(fs: Flowsheet, converted: Dict[str, Unit], resolve_source)
         a, inside = src[0].id, reach[sink] | {sink}
         if a not in inside or not any(converted[c].kind in COLUMN_KINDS and a in reach[c] | {c} for c in inside):
             continue
-        carried = [k for k in off if flows(back)[k] > 0]
-        if carried:
+        circulating = flows(back)
+        carried = [k for k in off if circulating[k] > 0]
+        trapped = [k for k in range(len(names)) if circulating[k] > 0.01 * back.flow_mol
+                   and through[k] < MIN_PASSAGE * circulating[k]]
+        if abs(s.temperature - back.temperature) > MAX_RECYCLE_DT:
+            out[uid] = (f"the stored results are not steady, its outlet is stored at {back.temperature:.2f} K and its "
+                        f"inlet at {s.temperature:.2f} K")
+        elif carried:
             i = max(carried, key=lambda k: abs(gap[k]) / max(through[k], 1e-30))
             out[uid] = (f"the stored results are not steady, {fed[i]:.4g} mol/s of {names[i]} enter and {made[i]:.4g} leave "
                         f"with {abs(gap[i]):.3g} mol/s {'lost' if gap[i] > 0 else 'gained'} on the way")
+        elif trapped:
+            i = max(trapped, key=lambda k: circulating[k])
+            out[uid] = (f"{circulating[i]:.4g} mol/s of {names[i]} circulate, but only {through[i]:.3g} mol/s enter and "
+                        "leave; the balance of that small flow would decide about the circulation")
     return out
 
 
@@ -863,6 +901,10 @@ def _plan(ctx, u: Unit, UnitPlan):
     if lost:
         raise ColumnError(f"inlet connector {lost[0]} belongs to no feed of the stored profile")
 
+    if c.k is None:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            c.k = np.where(c.x > 0, c.y / np.where(c.x > 0, c.x, 1.0), 0.0)
+
     # --- components: those of the column that occur in the converted streams --------------
     # A compound that is nowhere above the noise only spoils the scaling of the equations.
     in_feed = np.max([[f["stream"].z.get(n, 0.0) for n in c.names] for f in c.feeds], axis=0)
@@ -870,7 +912,11 @@ def _plan(ctx, u: Unit, UnitPlan):
     for n, v in zip(c.names, size):
         if n not in ctx.key_of and v > NEGLIGIBLE:
             raise ColumnError(f"compound '{n}' is on its stages but in no converted stream")
-    keep = [k for k, n in enumerate(c.names) if n in ctx.key_of and size[k] > NEGLIGIBLE]
+    lost = _lost_traces(c)
+    keep = [k for k, n in enumerate(c.names) if n in ctx.key_of and size[k] > NEGLIGIBLE and n not in lost]
+    if lost:
+        c.notes.append(f"{', '.join(lost)}: a trace in the feed that the stored profile does not balance, so left out of the "
+                       f"stage equations; it leaves with the {' / '.join(sorted(set(lost.values())))}")
     traces = [n for n, v in zip(c.names, size) if n in ctx.key_of and 0.0 < v <= NEGLIGIBLE]
     if traces:
         c.notes.append(f"{', '.join(traces)}: at most {NEGLIGIBLE:g} on every stage, so left out of the stage equations "
@@ -911,9 +957,6 @@ def _plan(ctx, u: Unit, UnitPlan):
         model = spec["model"]
 
     # --- the stored profile through these packages ------------------------------------------
-    if c.k is None:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            c.k = np.where(c.x > 0, c.y / np.where(c.x > 0, c.x, 1.0), 0.0)
     T_f, P_f, x_f, y_f = zip(*_feed_states(c))
     ref = evaluate_profile(cfg_liq, cfg_vap, keys, [*c.temperature, *T_f], [*c.pressure, *P_f],
                            np.vstack([c.x, x_f]), np.vstack([c.y, y_f]))
@@ -1022,7 +1065,10 @@ def _plan(ctx, u: Unit, UnitPlan):
             packages[f"{name}_liquid"], packages[f"{name}_vapor"] = (ctx._props_attr(key, q) for q in ("Liq", "Vap"))
         column["products"][name] = {"stage": d["stage"], "phase": d["phase"], "temperature": mode}
         apart = s.temperature - c.temperature[d["stage"] - 1]
-        if mode == "stage" and abs(apart) > 0.05 and s.flow_mol > 0:
+        if packages[name] == ctx._props_attr(key, "VLE") and mode == "stage" and s.flow_mol > 0:
+            # its split follows from T, and ChemSep prints stage temperatures with two decimals only
+            column["products"][name]["temperature_offset"] = _digits(apart)
+        elif mode == "stage" and abs(apart) > 0.05 and s.flow_mol > 0:
             # colder liquid or hotter vapour is possible, the other way round the product would change its phase
             keep = (apart > 0) == (phase == "Vap")
             if keep:
@@ -1034,6 +1080,8 @@ def _plan(ctx, u: Unit, UnitPlan):
                            "x": {ctx.key_of[n]: _digits(v) for n, v in s.z.items() if n in ctx.key_of}}
     column["reference"] = reference
     column["specs"] = [dict(s, value=_digits(s["value"], 12), component=ctx.key_of.get(s["component"])) for s in c.specs]
+    if lost:
+        column["left_out"] = {ctx.key_of[n]: port for n, port in lost.items() if n in ctx.key_of}
     if correction is not None:
         column["k_correction"] = {ctx.key_of[n]: [_digits(a), _digits(b)] for n, (a, b) in correction.items()}
         column["k_correction_temperature"] = _digits(Tm)
@@ -1080,6 +1128,9 @@ def _plan(ctx, u: Unit, UnitPlan):
         calc = start.get(section)
         if calc is None or stored == 0.0:
             continue
+        if abs(abs(stored) - abs(calc)) > 0.1 * abs(calc):
+            ctx.note(f"column '{u.tag}': the stored {section} duty is {abs(stored):.4g} W, but its stored stage profile needs "
+                     f"{abs(calc):.4g} W; the duty comparison shows this difference")
         # the sign DWSIM saves depends on its version; the enthalpy balance of the stage tells which it is
         p.duties[f"{u.tag} ({section})"] = {"unit": u.key, "var": f"{section}_duty", "dwsim": stored,
                                             "sign": 1.0 if stored * calc > 0 else -1.0}
