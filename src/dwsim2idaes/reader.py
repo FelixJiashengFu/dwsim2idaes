@@ -248,6 +248,7 @@ def _read_reactions(root: ET.Element, fs: Flowsheet) -> None:
             dh_j_mol = sum(nu * fs.compounds[c].ig_hf for c, nu in stoich.items()) / abs(stoich[base])
         else:
             dh_j_mol = 0.0
+        approach = _f(r.findtext("Approach"), 0.0)
         fs.reaction_defs[rid] = Reaction(
             id=rid,
             name=(r.findtext("Name") or rid).strip(),
@@ -260,7 +261,7 @@ def _read_reactions(root: ET.Element, fs: Flowsheet) -> None:
             k_type=(r.findtext("KExprType") or "").strip(),
             k_value=_f(r.findtext("ConstantKeqValue")),
             k_basis=(r.findtext("ReactionBasis") or "").strip(),
-            k_approach=_f(r.findtext("Approach"), 0.0) or 0.0,
+            k_approach=approach if math.isfinite(approach) else 0.0,
         )
     for rs in root.findall("ReactionSets/ReactionSet"):
         rsid = (rs.findtext("ID") or "").strip()
