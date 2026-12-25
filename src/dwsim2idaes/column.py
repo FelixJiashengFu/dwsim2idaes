@@ -50,6 +50,7 @@ from .thermo import (
     build_property_config,
     nrtl_excess_gh,
     nrtl_ln_gamma,
+    refresh_lee_kesler,
     wilson_excess_gh,
     wilson_ln_gamma,
 )
@@ -875,6 +876,7 @@ class MeshColumnData(UnitModelBlockData):
     def _set_shifts(self):
         """Shifts that make the current (stored) profile satisfy the equilibrium and enthalpy equations."""
         self.homotopy.set_value(0.0)
+        refresh_lee_kesler(self)               # its densities are variables; nothing is solved here
         eq, value = self.equilibrium, _Evaluator()
         for j in self.stages:
             for i in self.column_components:
@@ -1135,6 +1137,7 @@ def evaluate_profile(liquid_config: dict, vapor_config: dict, components: List[s
                 v = max(float(frac[components.index(i)]) if i in components else 0.0, FLOOR)
                 sb.mole_frac_comp[i].set_value(v)
                 sb.mole_frac_phase_comp[phase, i].set_value(v)
+        refresh_lee_kesler(m)
         at = _Evaluator()
         for k, i in enumerate(components):
             f_l, f_v = (at(sb.fug_phase_comp[p, i]) / max(float(frac[k]), FLOOR)
