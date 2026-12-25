@@ -968,7 +968,6 @@ def _blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
     ctx = _Ctx(fs)
     ins = [fs.streams[i] for i in u.inlets.values() if i in fs.streams]
     outs = [fs.streams[i] for i in u.outlets.values() if i in fs.streams]
-    labels = {ctx.label(s) for s in ins + outs} - {""}
     if u.kind == "Pump" and ins and ctx.label(ins[0]) in ("V", "2"):
         return ("its inlet contains vapour; DWSIM then applies the incompressible-liquid formula "
                 "to a gas, which the IDAES Pump does not reproduce")
