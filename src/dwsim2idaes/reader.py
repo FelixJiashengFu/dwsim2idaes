@@ -35,6 +35,8 @@ _PACKAGE_KINDS = {
     "NRTLPropertyPackage": "NRTL",
     "UNIQUACPropertyPackage": "UNIQUAC",
     "WilsonPropertyPackage": "Wilson",
+    "UNIFACPropertyPackage": "UNIFAC",
+    "MODFACPropertyPackage": "MODFAC",
 }
 
 _MAX_XML_BYTES = 400 * 1024 * 1024
@@ -119,6 +121,21 @@ def _corr(c: ET.Element, eq_tag: str, prefix: str, tmin: str = "", tmax: str = "
     )
 
 
+def _groups(c: ET.Element, tag: str) -> Optional[Dict[int, int]]:
+    """Group counts of a compound, ``{stored subgroup id: count}``; None if the file has no such list."""
+    e = c.find(tag)
+    if e is None:
+        return None
+    out: Dict[int, int] = {}
+    for item in e.findall("Item"):
+        gid, n = _f(item.get("GroupID")), _f(item.get("Value"))
+        # an unreadable entry must not vanish: id -1 is unknown to every table and stops the conversion
+        gid, n = (int(gid), int(n)) if math.isfinite(gid) and math.isfinite(n) else (-1, 1)
+        if n != 0:
+            out[gid] = out.get(gid, 0) + n
+    return out
+
+
 def _read_compounds(root: ET.Element, fs: Flowsheet) -> None:
     used: set = set()
     for c in root.findall("Compounds/Compound"):
@@ -141,6 +158,8 @@ def _read_compounds(root: ET.Element, fs: Flowsheet) -> None:
             nbp=_f(c.findtext("Normal_Boiling_Point"), 0.0),
             uniquac_r=_f(c.findtext("UNIQUAC_R"), 0.0),
             uniquac_q=_f(c.findtext("UNIQUAC_Q"), 0.0),
+            unifac_groups=_groups(c, "UNIFACGroups"),
+            modfac_groups=_groups(c, "MODFACGroups"),
             ig_hf=(hf_kj_kg * mw_val) if (math.isfinite(hf_kj_kg) and mw_val > 0) else 0.0,
             is_petroleum_fraction=(c.findtext("IsPF") or "0").strip() == "1"
             or (c.findtext("IsHYPO") or "0").strip() == "1",

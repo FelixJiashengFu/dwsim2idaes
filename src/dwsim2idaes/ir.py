@@ -55,6 +55,10 @@ class Compound:
     nbp: float = 0.0              # K
     uniquac_r: float = 0.0        # UNIQUAC structural volume parameter r_i
     uniquac_q: float = 0.0        # UNIQUAC structural area parameter q_i
+    # subgroup id as DWSIM stores it (see unifac.published_subgroup) -> count;
+    # empty: DWSIM knows no groups for the compound, None: the file has no list
+    unifac_groups: Optional[Dict[int, int]] = None
+    modfac_groups: Optional[Dict[int, int]] = None
     ig_hf: float = 0.0            # ideal-gas enthalpy of formation, J/mol (if stored)
     is_petroleum_fraction: bool = False
     cp_ig: Correlation = field(default_factory=Correlation)
@@ -66,7 +70,7 @@ class Compound:
 @dataclass
 class PropertyPackage:
     id: str
-    kind: str                     # e.g. "PengRobinson", "PengRobinson1978", "SRK", "Raoult", "NRTL", "UNIQUAC", "Wilson"
+    kind: str                     # e.g. "PengRobinson", "PengRobinson1978", "SRK", "Raoult", "NRTL", "UNIQUAC", "Wilson", "UNIFAC", "MODFAC"
     tag: str = ""
     kij: Dict[str, float] = field(default_factory=dict)   # "A|B" -> kij
     nrtl: Dict[str, Dict[str, float]] = field(default_factory=dict)     # "A|B" -> {A12, A21, B12, B21, C12, C21, alpha12}

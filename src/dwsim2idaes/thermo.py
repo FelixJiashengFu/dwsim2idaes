@@ -30,6 +30,15 @@ from idaes.models.properties.modular_properties.state_definitions import FTPx
 from . import correlations as corr
 from . import lee_kesler
 from .ir import Flowsheet, PropertyPackage
+from .unifac import (
+    GROUP_MODELS,
+    UnifacError,
+    group_contribution_spec,
+    ln_wilson_fugacity,
+    unifac_dln_gamma_dT,
+    unifac_excess_gh,
+    unifac_ln_gamma,
+)
 
 _log = logging.getLogger("dwsim2idaes")
 
@@ -43,10 +52,12 @@ SUPPORTED_PACKAGES = {
     "NRTL": "NRTL",
     "UNIQUAC": "UNIQUAC",
     "Wilson": "Wilson",
+    "UNIFAC": "UNIFAC",
+    "MODFAC": "MODFAC",
 }
 
 CUBIC_MODELS = {"PR", "PR78", "SRK"}
-ACTIVITY_MODELS = {"NRTL", "UNIQUAC", "Wilson"}
+ACTIVITY_MODELS = {"NRTL", "UNIQUAC", "Wilson", *GROUP_MODELS}
 
 
 class ThermoError(Exception):
@@ -818,6 +829,50 @@ class DwsimWilson(_ActivityLiquidBase):
         return wilson_excess_gh(comps, params, cls._vref(b, comps), x, Tk)
 
 
+class DwsimUNIFAC(_ActivityLiquidBase):
+    """Liquid-phase UNIFAC activity-coefficient EoS with the group counts stored by DWSIM."""
+
+    @classmethod
+    def _data(cls, b) -> dict:
+        return b.params.config.parameter_data["dwsim_unifac"]
+
+    @staticmethod
+    def _ln_wilson(b, j, Tk):
+        d = _dw(b.params.get_component(j))
+        return ln_wilson_fugacity(d["tc"], d["pc"], d["omega"], Tk)
+
+    @classmethod
+    def _ln_gamma_map(cls, b, p, x, Tk):
+        u = cls._data(b)
+        out = unifac_ln_gamma(list(b.components_in_phase(p)), u, x, Tk)
+        for j in u["wilson_k"]:
+            # DWSIM finds no gamma for a compound without groups and falls back on
+            # Wilson's K-value; this gamma makes gamma * Psat equal to that K * P
+            out[j] = cls._ln_wilson(b, j, Tk) - DwsimPure.pressure_sat_comp.return_log_expression(
+                b, b.params.get_component(j), Tk * pyunits.K)
+        return out
+
+    @classmethod
+    def _ln_f_over_x(cls, b, j, ln_g, T, P):
+        """Wilson's K-value is the whole K-value: no Poynting factor goes on top of it."""
+        if j in cls._data(b)["wilson_k"]:
+            return cls._ln_wilson(b, j, _T(b, T))
+        return super()._ln_f_over_x(b, j, ln_g, T, P)
+
+    @classmethod
+    def _dln_gamma_dT_map(cls, b, p, x, Tk):
+        return unifac_dln_gamma_dT(list(b.components_in_phase(p)), cls._data(b), x, Tk)
+
+    @classmethod
+    def _excess_gh(cls, b, p, x, Tk):
+        return unifac_excess_gh(list(b.components_in_phase(p)), cls._data(b), x, Tk)
+
+
+class DwsimMODFAC(DwsimUNIFAC):
+    """Modified UNIFAC (Dortmund). The spec holds everything that differs from UNIFAC:
+    R and Q, temperature-dependent interactions and the exponent 3/4 in the combinatorial part."""
+
+
 # ---------------------------------------------------------------------------
 # thermo spec  (Flowsheet + package  ->  JSON-friendly dict)
 # ---------------------------------------------------------------------------
@@ -1114,6 +1169,12 @@ def thermo_spec(fs: Flowsheet, pkg: PropertyPackage, compounds: Optional[Iterabl
         },
         "notes": notes,
     }
+    if model in GROUP_MODELS:
+        try:
+            spec["unifac"], group_notes = group_contribution_spec(fs, model, names)
+        except UnifacError as e:
+            raise ThermoError(str(e)) from e
+        notes.extend(group_notes)
     if nrtl:
         spec["nrtl"] = nrtl
     if uniquac:
@@ -1184,7 +1245,8 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
         vle_state = CubicComplementarityVLE
         bubble_dew = LogBubbleDew
     elif activity:
-        act_cls = {"NRTL": DwsimNRTL, "UNIQUAC": DwsimUNIQUAC, "Wilson": DwsimWilson}[model]
+        act_cls = {"NRTL": DwsimNRTL, "UNIQUAC": DwsimUNIQUAC, "Wilson": DwsimWilson,
+                   "UNIFAC": DwsimUNIFAC, "MODFAC": DwsimMODFAC}[model]
         liq_eos = {"equation_of_state": act_cls}
         vap_eos = {"equation_of_state": Ideal}
         vle_state = SmoothVLE
@@ -1230,6 +1292,11 @@ def build_property_config(spec: Dict, phases: str = "VLE") -> dict:
                 # database that hold two values (CO2|Water 0.0063, Water|CO2 -0.12155).
                 kappa[(i, j)] = spec["kij"].get(f"{j}|{i}", spec["kij"].get(f"{i}|{j}", 0.0))
         cfg["parameter_data"] = {kappa_key: kappa}
+    elif model in GROUP_MODELS:
+        cfg["parameter_data"] = {
+            "dwsim_unifac": spec["unifac"],
+            "dwsim_options": {k: spec[k] for k in ("poynting", "excess_enthalpy") if k in spec},
+        }
     elif activity:
         pdata_key = {"NRTL": "dwsim_nrtl", "UNIQUAC": "dwsim_uniquac", "Wilson": "dwsim_wilson"}[model]
         spec_key = {"NRTL": "nrtl", "UNIQUAC": "uniquac", "Wilson": "wilson"}[model]

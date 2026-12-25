@@ -9,7 +9,7 @@ description = "Convert DWSIM flowsheets into equation-oriented IDAES/Pyomo model
 readme = "docs/PYPI.md"
 requires-python = ">=3.10"
 license = "BSD-3-Clause"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "src/dwsim2idaes/data/LICENSE-*.txt"]
 authors = [{ name = "dwsim2idaes contributors" }]
 keywords = [
   "DWSIM", "IDAES", "Pyomo", "IPOPT", "process simulation",
@@ -51,4 +51,4 @@ testpaths = ["tests"]
 markers = ["solve: tests that build and solve an IDAES model (need ipopt)"]
 
 [tool.setuptools.package-data]
-dwsim2idaes = ["dashboard.html", "grid.html"]
+dwsim2idaes = ["dashboard.html", "grid.html", "data/*.tsv", "data/LICENSE-*.txt"]

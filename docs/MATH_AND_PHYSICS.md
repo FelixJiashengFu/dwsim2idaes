@@ -284,6 +284,37 @@ With reference liquid molar volume ratios $`\Lambda_{ij}(T) = \frac{V_j^L}{V_i^L
 h^E = R T^2 \sum_{i=1}^{N_c} x_i \frac{\sum_j x_j \Lambda_{ij}'}{S_i}.
 ```
 
+### 4.4 UNIFAC and Modified UNIFAC (Dortmund)
+
+Group-contribution models need no binary parameters per compound pair. DWSIM stores the group counts $`\nu_{ki}`$ of every compound in the file; the group volumes $`R_k`$, surface areas $`Q_k`$ and main-group interactions come from the open tables of the MIT-licensed [`thermo`](https://github.com/CalebBell/thermo) package (`src/dwsim2idaes/data`). DWSIM's `UNIFACGroups` ids are not the published subgroup ids (water is stored as 17, published as 16), so [`unifac.py`](../src/dwsim2idaes/unifac.py) translates them first. With $`r_i = \sum_k \nu_{ki} R_k`$, $`q_i = \sum_k \nu_{ki} Q_k`$ and the area $`a_{im}`$ of main group $`m`$ in compound $`i`$:
+
+```math
+\ln\gamma_i^C = 1 - V_i' + \ln V_i' - 5 q_i\left(1 - \frac{V_i}{F_i} + \ln\frac{V_i}{F_i}\right),
+\qquad
+V_i = \frac{r_i}{\sum_j x_j r_j},\quad F_i = \frac{q_i}{\sum_j x_j q_j},\quad
+V_i' = \frac{r_i^{\,p}}{\sum_j x_j r_j^{\,p}},
+```
+
+where $`p = 1`$ for UNIFAC and $`p = 3/4`$ for the Dortmund model. The subgroups of one main group share all interactions, so the residual part is summed over main groups; $`\theta_m`$ is the area fraction in the mixture and $`\theta_m^{(i)}`$ the one in pure compound $`i`$:
+
+```math
+\ln\gamma_i^R = \sum_m a_{im}\left[f_m(\theta^{(i)}) - f_m(\theta)\right],
+\qquad
+f_m(\theta) = \ln S_m + \sum_n \frac{\theta_n \Psi_{mn}}{S_n},
+\qquad
+S_n = \sum_m \theta_m \Psi_{mn},
+\qquad
+\Psi_{mn} = \exp\!\left(-\frac{a_{mn} + b_{mn}T + c_{mn}T^2}{T}\right).
+```
+
+UNIFAC has $`b = c = 0`$. The combinatorial part does not depend on temperature, and with $`A_m = \sum_i x_i a_{im}`$:
+
+```math
+h^E = R T^2\left[\sum_m A_m \frac{S_m'}{S_m} - \sum_i x_i \sum_m a_{im} \frac{S_m^{(i)\prime}}{S_m^{(i)}}\right].
+```
+
+A compound without groups (ammonia, sulfuric acid) gets Wilson's K-value as in DWSIM and is left out of the sums. An unknown group stops the conversion; a main-group pair without parameters is reported in the conversion notes.
+
 ---
 
 ## 5. Complementarity & Smooth VLE, Phase Pruning & Single-Component Degeneracy
