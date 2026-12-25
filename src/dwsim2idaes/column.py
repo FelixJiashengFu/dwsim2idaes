@@ -909,7 +909,7 @@ class MeshColumnData(UnitModelBlockData):
         flags = {}
         for name in col["feeds"]:
             states = getattr(self, name + "_state")
-            flags[name] = states.initialize(outlvl=logging.CRITICAL, hold_state=True)
+            flags[name] = rt.hold_state(states)
         try:
             self._copy_inlet_states()
             outlets = [getattr(self, n + s) for n in col["products"]

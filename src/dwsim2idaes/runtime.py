@@ -18,7 +18,8 @@ from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core.base.property_base import StateBlock
 from idaes.core.solvers import get_solver
-from idaes.core.util.initialization import propagate_state, solve_indexed_blocks
+from idaes.core.util.exceptions import InitializationError
+from idaes.core.util.initialization import fix_state_vars, propagate_state, solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
@@ -49,6 +50,9 @@ FEED_VF_MAX_SHIFT_K = 2.0
 # starting point is the converged DWSIM solution, where phase flows sit exactly
 # on their bounds (a vanished phase). These settings keep IPOPT near that point.
 WARM_START = {"bound_push": 1e-8, "bound_frac": 1e-8, "mu_init": 1e-6}
+# Second attempt for a whole flowsheet: a little further inside the bounds. A variable that
+# starts on its bound can stop the first steps of all others, where units still disagree.
+WARM_START_INSIDE = dict(WARM_START, bound_push=1e-6, bound_frac=1e-6)
 
 
 # ---------------------------------------------------------------------------
@@ -625,6 +629,28 @@ def _init_state_block(sb, outlvl) -> None:
         sb.initialize(outlvl=outlvl, optarg=dict(WARM_START))
 
 
+def hold_state(states):
+    """Solve a feed state block at its present state and keep that state fixed.
+
+    Uses the routine of IDAES and, where that fails, a flash as the starting point.
+    Returns the flags for ``states.release_state``.
+    """
+    snapshot = _snapshot(states)
+    try:
+        return states.initialize(outlvl=logging.CRITICAL, hold_state=True)
+    except Exception as err:
+        _restore(snapshot)
+        _log.debug("%s not initialised by IDAES: %s", states.name, str(err)[:120])
+    flags = fix_state_vars(states, {})
+    for sb in states.values():
+        if seed_from_flash(sb):
+            drop_excluded_root_conditions(sb)
+    if not _quiet_solve(states):
+        _restore(snapshot)
+        raise InitializationError(f"{states.name}: neither the routine of IDAES nor a flash solves this state")
+    return flags
+
+
 def _square_unit_solve(unit) -> bool:
     """Solve one unit on its own with its inlets fixed at their present values."""
     freed = []
@@ -900,6 +926,8 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
                     _restore(snapshot)
                     # a column that does not solve on its own would only spoil the full solve
                     unit.hold_products()
+                    for sb in vle_states(unit):
+                        seed_from_flash(sb)
                     failed.append(name)
                     _log.warning("column %s did not converge (%s); its products are held at the DWSIM values",
                                  name, str(err)[:200])
@@ -1010,10 +1038,13 @@ def solve(m, tee: bool = False, solver: Optional[str] = None, options: Optional[
 
     The VLE smoothing parameters are first scaled to ``smoothing`` times each
     stream's flow (see :func:`set_vle_smoothing`) and IPOPT is warm-started
-    (:data:`WARM_START`). If that does not converge, the starting point is
-    restored and IPOPT's cold-start defaults are tried, and finally IDAES'
-    default smoothing. ``results.dwsim2idaes_smoothing`` records the
-    smoothing that was used. Pass ``options`` to give IPOPT options yourself.
+    (:data:`WARM_START`). If that does not converge, the starting point is restored and
+    IPOPT starts further inside the bounds (:data:`WARM_START_INSIDE`). Then the model is
+    solved with IDAES' default smoothing first and, from that solution, with the sharp one.
+    IPOPT's cold-start defaults come last. If only the default smoothing converged, its
+    solution is kept with a warning;
+    ``results.dwsim2idaes_smoothing`` is then ``None``, otherwise ``smoothing``.
+    Pass ``options`` to give IPOPT options yourself.
 
     If none of that converges and two-phase feeds are fixed by their vapour
     fraction, everything is tried once more with those feeds fixed at their
@@ -1087,17 +1118,9 @@ def _solve_with_feed_fallback(m, tee, solver, options, smoothing):
 
 
 def _solve_ladder(m, tee, solver, options, smoothing):
-    if options is not None:
-        attempts = [(options, smoothing)]
-    else:
-        attempts = [(WARM_START, smoothing), ({}, smoothing)]
-        if smoothing is not None:
-            attempts.append((WARM_START, None))
-    snapshot = _snapshot(m) if len(attempts) > 1 else None
-    results = None
-    for i, (opts, eps) in enumerate(attempts):
-        if i > 0:
-            _restore(snapshot)
+    """Try the solver settings described in :func:`solve` one after another."""
+    def attempt(opts, eps, last=False):
+        """Solve from the present values; None if the solver stopped without an answer."""
         if eps is None:
             _reset_vle_smoothing(m)
         else:
@@ -1105,26 +1128,56 @@ def _solve_ladder(m, tee, solver, options, smoothing):
         opt = get_solver(solver, options=dict(opts)) if solver else get_solver(options=dict(opts))
         pyomo_log = logging.getLogger("pyomo")
         level = pyomo_log.level
-        if i < len(attempts) - 1:
+        if not last:
             pyomo_log.setLevel(logging.CRITICAL)      # a failed first attempt is not news
         try:
             results = opt.solve(m, tee=tee, load_solutions=False)
         except Exception as err:
-            if i == len(attempts) - 1:
+            if last:
                 raise
-            _log.info("solve attempt %d raised %s; trying the next settings", i + 1, str(err)[:120])
-            continue
+            _log.info("a solve attempt raised %s; trying the next settings", str(err)[:120])
+            return None
         finally:
             pyomo_log.setLevel(level)
         if len(results.solution) > 0:
             m.solutions.load_from(results)
         results.dwsim2idaes_smoothing = eps
+        return results
+
+    if options is not None:
+        results = attempt(options, smoothing, last=True)
         if _ok(results):
-            if eps is None and smoothing is not None:
-                _log.warning("converged only with the default VLE smoothing of IDAES; phase "
-                             "fractions close to a phase boundary are approximate")
             purefluid.warn_left_regimes(m)
-            break
+        return results
+    start = _snapshot(m)
+    results = attempt(WARM_START, smoothing)
+    if not _ok(results):
+        _restore(start)
+        results = attempt(WARM_START_INSIDE, smoothing)
+    wide = None
+    if not _ok(results) and smoothing is not None:
+        # The equations with IDAES' own, wider smoothing are easier. Their solution is a
+        # few mK or a few 1e-4 mol/s off, and close enough to start the sharp ones from.
+        _restore(start)
+        wide = attempt(WARM_START, None)
+        if _ok(wide):
+            wide_point = _snapshot(m)
+            results = attempt(WARM_START_INSIDE, smoothing)
+    if not _ok(results):
+        _restore(start)
+        try:
+            results = attempt({}, smoothing, last=not _ok(wide))
+        except Exception:
+            if wide is None:            # otherwise report the attempt that gave an answer
+                raise
+            results = wide
+        if not _ok(results) and _ok(wide):
+            _restore(wide_point)
+            results = wide
+            _log.warning("converged only with the default VLE smoothing of IDAES; phase "
+                         "fractions close to a phase boundary are approximate")
+    if _ok(results):
+        purefluid.warn_left_regimes(m)
     return results
 
 
