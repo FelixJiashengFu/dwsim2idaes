@@ -13,12 +13,12 @@ from typing import Dict, List, Optional
 import pyomo.environ as pyo
 from pyomo.common.collections import ComponentSet
 from pyomo.core.expr.visitor import identify_variables
-from pyomo.network import Port
+from pyomo.network import Arc, Port
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core.base.property_base import StateBlock
 from idaes.core.solvers import get_solver
-from idaes.core.util.initialization import solve_indexed_blocks
+from idaes.core.util.initialization import propagate_state, solve_indexed_blocks
 from idaes.core.util import model_statistics as _stats
 from idaes.core.util.model_statistics import degrees_of_freedom
 
@@ -539,6 +539,31 @@ def _seed_isentropic_state(unit, t):
         ratio[t].set_value(pyo.value(src.pressure / cv.properties_in[t].pressure))
 
 
+def _seed_unset_variables(unit) -> None:
+    """Compute variables without a value from the constraints that define them.
+
+    The IDAES routine of a unit sets auxiliaries such as the running minimum pressure of
+    a mixer. When the unit is solved without that routine they are empty, which the
+    solver reads as 0: a mixer then starts with pressures of 0 and does not converge.
+    """
+    cons = list(unit.component_data_objects(pyo.Constraint, active=True, descend_into=True))
+    progress = True
+    while progress:
+        progress, waiting = False, []
+        for con in cons:
+            unset = [v for v in identify_variables(con.body, include_fixed=False) if v.value is None]
+            if len(unset) == 1:
+                try:
+                    calculate_variable_from_constraint(unset[0], con)
+                    progress = True
+                except Exception as err:
+                    unset[0].set_value(None, skip_validation=True)
+                    _log.debug("could not seed %s: %s", unset[0].name, str(err)[:80])
+            elif unset:
+                waiting.append(con)
+        cons = waiting
+
+
 def _seed_energy_terms(unit, t):
     """Give a free duty or work variable the value the energy balance implies."""
     cv = getattr(unit, "control_volume", None)
@@ -587,35 +612,42 @@ def _square_unit_solve(unit) -> bool:
             v.unfix()
 
 
-def _unit_init_from_flash(unit) -> bool:
-    """Solve a unit from a flash of every state in it, at the DWSIM values loaded there."""
+def _unit_init_by_idaes(unit, outlvl) -> bool:
+    """The initialisation routine of the unit itself."""
+    try:
+        unit.initialize(outlvl=outlvl)
+        return True
+    except Exception as err:
+        _log.info("IDAES initialisation of %s failed (%s); solving it from the DWSIM state",
+                  unit.local_name, str(err)[:200])
+        return False
+
+
+def _seed_unit_from_flash(unit) -> bool:
+    """Flash every state in a unit at the DWSIM values loaded there, and compute the energy
+    terms and auxiliaries that follow. Nothing is solved. False if a state has no flash."""
     t = unit.flowsheet().time.first()
     _seed_isentropic_state(unit, t)
     states = list(vle_states(unit))
-    if not states or not all([seed_from_flash(sb) for sb in states]):
-        return False
-    for sb in states:
-        for phase in drop_excluded_root_conditions(sb):
+    seeded = [seed_from_flash(sb) for sb in states]
+    for sb, ok in zip(states, seeded):
+        for phase in drop_excluded_root_conditions(sb) if ok else ():
             _log.info("%s: the root condition of IDAES for the phase %s excludes this split; dropped",
                       sb.name, phase)
     _seed_energy_terms(unit, t)
-    return _square_unit_solve(unit)
+    _seed_unset_variables(unit)
+    return bool(states) and all(seeded)
 
 
-def _direct_unit_init(unit, outlvl) -> bool:
-    """Fallback initialisation: start from the DWSIM state instead of from scratch.
+def _unit_init_from_flash(unit, outlvl=logging.WARNING) -> bool:
+    """Solve a unit from a flash of every state in it."""
+    return _seed_unit_from_flash(unit) and _square_unit_solve(unit)
 
-    1. the phase split of every state is computed by a flash at the DWSIM temperature,
-       pressure, flow and composition already loaded in it, and the unit is solved as a
-       square problem with its inlets fixed;
-    2. if that fails, every state block with a fully defined state is solved on its own
-       at the DWSIM values by the routine of IDAES, then the unit.
-    """
+
+def _unit_init_by_states(unit, outlvl) -> bool:
+    """Solve every state block with a fully defined state on its own at the DWSIM values,
+    with the routine of IDAES, and then the unit with its inlets fixed."""
     t = unit.flowsheet().time.first()
-    start = _snapshot(unit)
-    if _unit_init_from_flash(unit):
-        return True
-    _restore(start)
     for sb in unit.component_objects(pyo.Block, descend_into=True):
         if not isinstance(sb, StateBlock):
             continue
@@ -628,6 +660,7 @@ def _direct_unit_init(unit, outlvl) -> bool:
             _log.debug("state block %s not initialised: %s", sb.name, str(err)[:120])
     _seed_isentropic_state(unit, t)
     _seed_energy_terms(unit, t)
+    _seed_unset_variables(unit)
     return _square_unit_solve(unit)
 
 
@@ -767,16 +800,53 @@ def _seed_two_phase_feeds(m) -> None:
             temp.fix(pyo.value(tref))
 
 
+def _internal_connections(m, streams: Dict[str, dict]) -> Dict[int, List]:
+    """Connections that are not DWSIM streams, by the id of the unit they lead to.
+
+    A converted unit can consist of several IDAES units (mixer -> drum, reactor ->
+    drum). DWSIM saves no state between them, so nothing has set a starting value there.
+    """
+    known = {id(get(m, path)) for ref in streams.values() for path in ref.get("ports") or []}
+    out: Dict[int, List] = {}
+    for arc in m.fs.component_objects(Arc, descend_into=False):
+        if id(arc.destination) not in known:
+            out.setdefault(id(arc.destination.parent_block()), []).append(arc)
+    return out
+
+
+def _initialize_unit(unit, outlvl) -> bool:
+    """Try the initialisation routines in turn until one ends in a phase equilibrium."""
+    start = _snapshot(unit)
+    false_point = None
+    for routine in (_unit_init_by_idaes, _unit_init_from_flash, _unit_init_by_states):
+        if routine(unit, outlvl):
+            if not check_equilibrium(unit)["false_equilibrium"]:
+                return True
+            # solved, but to a point that is no phase equilibrium: the full solve
+            # would start there and usually stay there
+            false_point = false_point or _snapshot(unit)
+        _restore(start)
+    if false_point is not None:
+        _restore(false_point)
+        return True
+    # The DWSIM values alone leave the bubble and dew temperatures empty. The equations of
+    # the whole flowsheet could then not even be evaluated, because of this one unit.
+    _seed_unit_from_flash(unit)
+    return False
+
+
 def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WARNING) -> List[str]:
     """Initialise the flowsheet without sequential decomposition.
 
     Because DWSIM already converged the flowsheet, every unit's inlet state is
     known. Each unit is therefore initialised on its own, at the DWSIM inlet
     conditions, in any order; recycle loops need no tearing. If a unit's own
-    IDAES routine fails, the unit is solved directly from the DWSIM state.
-    Returns the units for which both attempts failed (the full solve may still
-    succeed from the DWSIM guess).
+    IDAES routine fails, or ends in a point that is no phase equilibrium, the unit is
+    solved directly from the DWSIM state. Returns the units for which every attempt
+    failed (the full solve may still succeed from the DWSIM guess).
     """
+    relax_saturation_bounds(m)
+    internal = _internal_connections(m, streams)
     set_initial_guess(m, streams)
     failed = []
     with fast_statistics():
@@ -784,27 +854,34 @@ def initialize(m, streams: Dict[str, dict], units: List[str], outlvl=logging.WAR
     with fast_statistics(), _feed_vf_relaxed(m), _flash_temperatures_fixed(m):
         for name in units:
             unit = get(m, name)
-            snapshot = _snapshot(unit)
-            try:
-                unit.initialize(outlvl=outlvl)
-                if not check_equilibrium(unit)["false_equilibrium"]:
-                    continue
-                # solved, but to a point that is no phase equilibrium: the full solve
-                # would start there and usually stay there
-                false_point = _snapshot(unit)
-                _restore(snapshot)
-                if not (_unit_init_from_flash(unit) and not check_equilibrium(unit)["false_equilibrium"]):
-                    _restore(false_point)
-                continue
-            except Exception as err:
-                _restore(snapshot)
-                _log.info("IDAES initialisation of %s failed (%s); solving it from the DWSIM state",
-                          name, str(err)[:200])
-            if not _direct_unit_init(unit, outlvl):
-                _restore(snapshot)
+            for arc in internal.get(id(unit), ()):
+                propagate_state(arc)        # the part before it is already initialised
+            if not _initialize_unit(unit, outlvl):
                 failed.append(name)
-                _log.warning("could not initialise %s; continuing from the DWSIM guess", name)
+                _log.warning("could not initialise %s; continuing from a flash at the DWSIM values", name)
     return failed
+
+
+# Bubble, dew and equilibrium temperatures are results of the VLE formulation, not states.
+# IDAES gives them the bounds of the stream temperature, but the bubble point of a stream
+# with a permanent gas (H2, N2, CH4 ...) lies far below any temperature in the flowsheet:
+# within those bounds its equation has no solution, and the whole model is infeasible.
+# 1 K only keeps the solver away from a division by zero.
+SATURATION_T_MIN_K = 1.0
+_SATURATION_T = ("temperature_bubble", "temperature_dew", "_teq")
+
+
+def relax_saturation_bounds(m) -> int:
+    """Free the bubble, dew and equilibrium temperatures from the bounds of the stream
+    temperature. Returns the number of variables changed."""
+    n = 0
+    for v in m.component_objects(pyo.Var, descend_into=True):
+        if v.local_name in _SATURATION_T or v.local_name.startswith("_t1_"):
+            for vd in v.values():
+                vd.setlb(SATURATION_T_MIN_K)
+                vd.setub(None)
+                n += 1
+    return n
 
 
 # Temperature smoothing of the SmoothVLE formulation (Ideal, NRTL, UNIQUAC, Wilson):
