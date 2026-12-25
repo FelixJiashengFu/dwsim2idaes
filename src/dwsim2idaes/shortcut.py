@@ -865,7 +865,7 @@ def shortcut_column(ctx: "_Ctx", u: "Unit") -> "UnitPlan":
         duty = ctx.f(u, field)
         if math.isfinite(duty):
             # DWSIM stores the heat removed in the condenser as a positive number
-            p.more_duties[f"{u.tag} ({name})"] = {
+            p.duties[f"{u.tag} ({name})"] = {
                 "unit": u.key, "var": name + "_duty", "dwsim": duty * 1000.0, "sign": sign}
 
     if ctx.phase_mode == "vle":
