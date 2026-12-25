@@ -313,22 +313,23 @@ h^E = R T^2 \sum_{i=1}^{N_c} x_i \frac{\sum_j x_j \Lambda_{ij}'}{S_i}.
 基团贡献模型不需要逐对化合物的二元参数。DWSIM 在文件中保存每个化合物的基团数 $`\nu_{ki}`$；基团体积 $`R_k`$、表面积 $`Q_k`$ 与主基团相互作用参数取自 MIT 许可的 [`thermo`](https://github.com/CalebBell/thermo) 包的公开参数表（`src/dwsim2idaes/data`）。DWSIM 的 `UNIFACGroups` 编号与文献中的子基团编号不同（水存为 17，文献编号为 16），因此 [`unifac.py`](../src/dwsim2idaes/unifac.py) 会先做编号换算。记 $`r_i = \sum_k \nu_{ki} R_k`$、$`q_i = \sum_k \nu_{ki} Q_k`$，$`a_{im}`$ 为化合物 $`i`$ 中主基团 $`m`$ 的面积：
 
 ```math
-\ln\gamma_i^C = 1 - V_i' + \ln V_i' - 5 q_i\left(1 - \frac{V_i}{F_i} + \ln\frac{V_i}{F_i}\right),
-\qquad
-V_i = \frac{r_i}{\sum_j x_j r_j},\quad F_i = \frac{q_i}{\sum_j x_j q_j},\quad
+\begin{aligned}
+\ln\gamma_i^C &= 1 - V_i' + \ln V_i' - 5 q_i\left(1 - \frac{V_i}{F_i} + \ln\frac{V_i}{F_i}\right), \\
+V_i &= \frac{r_i}{\sum_j x_j r_j},\quad F_i = \frac{q_i}{\sum_j x_j q_j},\quad
 V_i' = \frac{r_i^{\,p}}{\sum_j x_j r_j^{\,p}},
+\end{aligned}
 ```
 
 其中 UNIFAC 取 $`p = 1`$，Dortmund 模型取 $`p = 3/4`$。同一主基团的子基团具有相同的相互作用参数，因此残余项按主基团求和；$`\theta_m`$ 为混合物中的面积分数，$`\theta_m^{(i)}`$ 为纯化合物 $`i`$ 中的面积分数：
 
 ```math
-\ln\gamma_i^R = \sum_m a_{im}\left[f_m(\theta^{(i)}) - f_m(\theta)\right],
+\begin{aligned}
+\ln\gamma_i^R &= \sum_m a_{im}\left[f_m(\theta^{(i)}) - f_m(\theta)\right], \\
+f_m(\theta) &= \ln S_m + \sum_n \frac{\theta_n \Psi_{mn}}{S_n},
 \qquad
-f_m(\theta) = \ln S_m + \sum_n \frac{\theta_n \Psi_{mn}}{S_n},
-\qquad
-S_n = \sum_m \theta_m \Psi_{mn},
-\qquad
-\Psi_{mn} = \exp\!\left(-\frac{a_{mn} + b_{mn}T + c_{mn}T^2}{T}\right).
+S_n = \sum_m \theta_m \Psi_{mn}, \\
+\Psi_{mn} &= \exp\!\left(-\frac{a_{mn} + b_{mn}T + c_{mn}T^2}{T}\right).
+\end{aligned}
 ```
 
 UNIFAC 中 $`b = c = 0`$。组合项与温度无关，记 $`A_m = \sum_i x_i a_{im}`$，则：

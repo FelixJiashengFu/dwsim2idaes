@@ -11,7 +11,18 @@ did not. Every fix and feature has regression tests (`tests/test_v040_*.py`).
 The 175 DWSIM sample files on GitHub's Linux runners, 120 s per file, against the published 0.3.1 results
 ([report](docs/validation-v0.4.0.md), [raw records](docs/validation-v0.4.0.jsonl)):
 
-@@TABLE@@
+| | 0.3.1 | 0.4.0 |
+|---|---:|---:|
+| Models generated (without cutting anything) | 98 (12) | **131** (80) |
+| Optimal solver termination (without cuts) | 67 (7) | **120** (76) |
+| ... of which within 1 K and 1 % of the largest flow | 51 | 93 |
+| Worst duty deviation within 1 % | 26 of 56 | 65 of 109 |
+| ... within 10 % | 38 of 56 | 91 of 109 |
+| ... above 100 % | 0 | 4 |
+| Time limit of 120 s reached | 10 | 7 |
+
+One file, `ASGP_CoW2k18_160020109_modified.dwxmz`, converged with 0.3.1 (124 K off) and now exceeds the time limit on these runners;
+with more time it converges within 0.03 K.
 
 "Optimal" means that the solver converged, not that the result is right. Files that solve but stay far from the stored
 results are listed in the report with the cause where it is known.

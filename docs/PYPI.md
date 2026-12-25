@@ -44,7 +44,7 @@ Select a cell in the offline heatmap to inspect methane purity, liquid flow and 
 - **Results follow the file more closely**: compressor efficiencies of older files, vessel duties, ranked reactions, binary parameters, Poynting factor, Henry's law and Lee-Kesler enthalpies.
 - **More checks**: every solved vapour-liquid state is flashed again independently, and `dwsim2idaes audit plant.dwxmz` compares a file with the property model without solving.
 
-@@PYPINUM@@ Results of existing models can change; see the [changelog](https://github.com/FelixJiashengFu/dwsim2idaes/blob/main/CHANGELOG.md).
+Of the 175 DWSIM sample files, 131 give a model (98 with 0.3.1), 80 of them without cutting anything (12), 120 converge (67) and 93 agree within 1 K and 1 % of flow (51). Results of existing models can change; see the [changelog](https://github.com/FelixJiashengFu/dwsim2idaes/blob/main/CHANGELOG.md).
 
 ## Coverage
 

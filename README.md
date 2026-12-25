@@ -59,7 +59,7 @@
 <table>
   <tr>
     <td align="center" width="25%"><h3>23 units · 10 packages</h3><sub>PR · PR-78 · SRK · Ideal · Steam<br>NRTL · UNIQUAC · Wilson · UNIFAC</sub></td>
-    <td align="center" width="25%"><h3>98 models generated</h3><sub>175 upstream files<br>12 complete · 86 partial</sub></td>
+    <td align="center" width="25%"><h3>131 models generated</h3><sub>175 upstream files<br>80 complete · 51 partial</sub></td>
     <td align="center" width="25%"><h3>1.15 × 10⁻¹⁶</h3><sub>10-pt Gauss–Legendre Entropy<br><code>u = ln(T/Tref)</code> vs <code>scipy.quad</code></sub></td>
     <td align="center" width="25%"><h3>0 SIGSEGV (SRK)</h3><sub>Root-Caused &amp; Fixed Upstream<br>IDAES/ASL Cubic Hessian Crash</sub></td>
   </tr>
@@ -183,11 +183,29 @@ print(opt.format())
 
 ## Validation (175 DWSIM Samples)
 
+**v0.4.0** on GitHub's Linux runners, 120 s per file, against the published 0.3.1 results:
+
+| | 0.3.1 | 0.4.0 |
+|---|---:|---:|
+| Models generated (without cutting anything) | 98 (12) | **131** (80) |
+| Optimal solver termination (without cuts) | 67 (7) | **120** (76) |
+| ... of which within 1 K and 1 % of the largest flow | 51 | 93 |
+| Worst duty deviation within 1 % | 26 of 56 | 65 of 109 |
+| ... within 10 % | 38 of 56 | 91 of 109 |
+| ... above 100 % | 0 | 4 |
+| Time limit of 120 s reached | 10 | 7 |
+
+"Optimal" means that the solver converged, not that the result is right. The [report](docs/validation-v0.4.0.md) lists every file, those that stay far from the stored results with the cause where it is known, and the ones that still fail. After each solve every vapour-liquid state is flashed again independently; none was contradicted. 0.3.1 cut out all columns and froze their products at the DWSIM values, while 0.4.0 solves them. [Raw records](docs/validation-v0.4.0.jsonl)
+
+<details><summary>Earlier audits (0.3.0 and 0.3.1)</summary>
+
 **v0.3.1 A/B audit**　v0.3.0 and v0.3.1 were run back to back on the same machine (Linux x86_64, 2 workers, 120 s per file). Optimal terminations rose from 63 to **67** and none of the 63 was lost. Files whose worst unit duty deviates from DWSIM by more than 100 % fell from 8 to **0**; files within 10 % rose from 32 of 54 to 38 of 56. The causes were a unit error in the reaction heat of conversion reactors (`esterification` reactor 3,345 % → 4.3 %), two-phase feeds fixed by temperature (`ED_Flowsheet` cooler 521 % → 0.01 %) and VLE smoothing parameters that were never actually set. See the [changelog](CHANGELOG.md), [A/B report](docs/validation-v0.3.1.md) and [raw records](docs/validation-v0.3.1.jsonl).
 
 **v0.3.0 audit**　Of 175 upstream files, 98 produced models. 12 needed no cuts and 86 retained supported sections. 62 converged (7 without cuts, 55 with cuts), including 48 within 1 K and 1% peak-normalized flow on non-trace calculated streams. 9 hit the 120 s time limit. [Per-file results](docs/validation-v0.3.md) · [Raw records](docs/validation-v0.3.jsonl)
 
 Cavett’s Problem timed out in the batch and reached the iteration limit in a separate 300 s run. Its optimal result below comes from the historical log.
+
+</details>
 
 ### Historical baseline and earlier examples
 
