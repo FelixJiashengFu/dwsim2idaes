@@ -253,7 +253,8 @@ class DwsimPure:
                 pref = value(pyunits.convert(b.params.pressure_ref, to_units=pyunits.Pa))
                 dh = dh - pref / corr.dens_liq_value(d["dens_liq"], Tk, d["tc"], d["pc"])
             h = DwsimPure.enth_mol_ig_comp.return_expression(b, cobj, T)
-            return h - pyunits.convert(dh * pyunits.J / pyunits.mol, b.params.get_metadata().derived_units.ENERGY_MOLE)
+            du = b.params.get_metadata().derived_units
+            return h - pyunits.convert(dh * pyunits.J / pyunits.mol, du.ENERGY_MOLE)
 
     class entr_mol_liq_comp:
         """S_liq = S_ig(T, Psat) - Hvap/T (thermodynamically consistent form)."""
@@ -1050,8 +1051,8 @@ def _henry_entries(fs: Flowsheet, pkg: PropertyPackage, names: Iterable[str], t_
         if not crosses:
             entries[n].update(t_ext=round(t_min - span / 3.0, 2), dt_ext=round(span / 15.0, 3))
         notes.append(
-            f"{above}; as in DWSIM it dissolves by Henry's law {'there ' if crosses else ''}instead of an "
-            f"extrapolated vapour pressure (Hcp = {constants[0]:g} mol/(m3 Pa), C = {constants[1]:g} K, {origin}{check})"
+            f"{above}; as in DWSIM it dissolves by Henry's law {'there ' if crosses else ''}instead of an extrapolated "
+            f"vapour pressure (Hcp = {constants[0]:g} mol/(m3 Pa), C = {constants[1]:g} K, {origin}{check})"
         )
     return entries, notes
 

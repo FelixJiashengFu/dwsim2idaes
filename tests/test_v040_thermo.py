@@ -577,9 +577,9 @@ def test_gas_keeps_its_henry_constant_in_streams_without_it(tmp_path):
     """
     path = tmp_path / "h.dwxml"
     cold = fixture.stream("MAT-cold", "COLD", 334.0, 19323.0, 1.0, {"Hydrogen": 0.0, "Water": 1.0}, 1.0)
-    tree = fixture.build_xml([fixture.stream("MAT-in", "FEED", 480.0, 2e6, 10.0, {"Hydrogen": 0.5, "Water": 0.5}, 0.5,
-                                             x={"Hydrogen": 1e-4, "Water": 1 - 1e-4}, y={"Hydrogen": 0.94, "Water": 0.06}),
-                              cold], [], compounds=("Hydrogen", "Water"), package="Raoult")
+    feed = fixture.stream("MAT-in", "FEED", 480.0, 2e6, 10.0, {"Hydrogen": 0.5, "Water": 0.5}, 0.5,
+                          x={"Hydrogen": 1e-4, "Water": 1 - 1e-4}, y={"Hydrogen": 0.94, "Water": 0.06})
+    tree = fixture.build_xml([feed, cold], [], compounds=("Hydrogen", "Water"), package="Raoult")
     tree.write(path)
     spec, _ = _spec(path)
     e = _entry(spec, "Hydrogen")
