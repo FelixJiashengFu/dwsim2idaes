@@ -49,6 +49,8 @@ results are listed in the report with the cause where it is known.
 - **Splitters** use the specified ratios, component separators convert flow units, and pumps use the liquid density DWSIM saved.
 - **False phase equilibria**: the cubic equations of IDAES also hold in points that are no equilibrium, and such points were
   reported as optimal.
+- **Property package of a unit.** Valves, mixers, pumps, separators and heaters are converted with the package their product
+  streams were calculated with, where it differs from the one the unit names; a note says so.
 - `--translate-controllers` used wrong DWSIM property codes.
 - Quotes and HTML in stream names no longer break Mermaid and DOT diagrams.
 - An empty outlet or a second unit with the same name no longer stops a conversion or hides a duty.
