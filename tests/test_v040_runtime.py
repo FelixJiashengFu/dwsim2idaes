@@ -16,7 +16,7 @@ import fixture
 from dwsim2idaes import audit as audit_module
 from dwsim2idaes import runtime as rt
 from dwsim2idaes.analysis import (
-    _resolve_target, optimize_flowsheet, parametric_sweep, sensitivity_analysis)
+    _resolve_target, grid_sweep, optimize_flowsheet, parametric_sweep, sensitivity_analysis)
 from dwsim2idaes.api import Validation, convert_file, load_module, validate
 from dwsim2idaes.audit import audit_file, audit_flowsheet
 from dwsim2idaes.cli import main
@@ -650,3 +650,40 @@ def test_survey_counts_contradicted_states():
     assert "contradicted" not in survey.report(old)
     assert "independent flash: 1 of 5 (in a.dwxmz); no answer for 1 more" in survey.report(new)
     assert "| ... contradicted by the flash check | 0 | 1 |" in survey.compare(old, new)
+
+
+@pytest.mark.solve
+@need_ipopt
+def test_studies_reject_a_false_equilibrium(tmp_path, monkeypatch):
+    """At 70 bar the solver leaves the feed "all vapour" at some temperatures, and the duty is
+    7.5 % off. Such a point was an optimal row of a sweep, with a line in the log at most."""
+    m = validate(convert_file(fixture.cooler_flash(tmp_path / "cf.dwxmz")), keep_model=True).model
+    real = rt.solve
+
+    def solve(model, **kwargs):
+        results = real(model, **kwargs)
+        if pyo.value(model.fs.u_COOLER.outlet.temperature[0]) > 230.5:
+            results.dwsim2idaes_equilibrium["false_equilibrium"] = [{"block": "u_COOLER.x"}]
+        return results
+
+    monkeypatch.setattr(rt, "solve", solve)
+    path, duty = "u_COOLER.outlet.temperature", {"Q": "u_COOLER.heat_duty"}
+    good, bad = grid_sweep(m, {"T": (path, [230.0, 231.0])}, duty).rows
+    assert good["optimal"] and good["status"] == "optimal" and good["outputs"]["Q"] < 0.0
+    assert not bad["optimal"] and bad["status"] == "no phase equilibrium in u_COOLER.x"
+    assert math.isnan(bad["outputs"]["Q"])
+    # the next point starts from the converged state, and the model is left at a solved point
+    starts = []
+    monkeypatch.setattr(rt, "solve", lambda model, **kw: (
+        starts.append(pyo.value(model.fs.u_COOLER.heat_duty[0])), solve(model, **kw))[1])
+    base = pyo.value(m.fs.u_COOLER.heat_duty[0])
+    rows = parametric_sweep(m, path, [231.0, 230.0, 232.0], duty, restore=False).rows
+    assert [r["optimal"] for r in rows] == [False, True, False]
+    assert starts[0] == base and starts[1] != pytest.approx(base, rel=1e-4)
+    assert pyo.value(m.fs.u_COOLER.outlet.temperature[0]) == 230.0
+    assert pyo.value(m.fs.u_COOLER.heat_duty[0]) == pytest.approx(rows[1]["outputs"]["Q"])
+    monkeypatch.setattr(rt, "solve", solve)
+    # one side of the difference is left, as after a failed solve
+    assert math.isfinite(sensitivity_analysis(m, {"T": path}, duty, rel_step=0.004).jacobian["Q"]["T"])
+    r = optimize_flowsheet(m, m.fs.u_COOLER.heat_duty[0], {"T": (path, 231.0, 240.0)}, sense="maximize")
+    assert not r.optimal and "no phase equilibrium" in r.status and math.isnan(r.optimal_decisions["T"])
