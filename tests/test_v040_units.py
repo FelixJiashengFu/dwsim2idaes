@@ -421,6 +421,22 @@ def test_empty_second_liquid_outlet_feeds_another_unit(tmp_path):
     assert pyo.value(v.model.fs.u_MIX.outlet.flow_mol[0]) == pytest.approx(4.5564, abs=1e-3)
 
 
+@pytest.mark.solve
+@need_ipopt
+def test_empty_feed_of_a_two_phase_mixer(tmp_path):
+    # with a flow of exactly 0 IPOPT stopped with "too few degrees of freedom"
+    streams = [fixture.stream("A", "IN", 230.0, 1.95e6, 10.0, fixture.Z, 0.544359),
+               fixture.stream("E", "EMPTY", 230.0, 1.95e6, 0.0, fixture.Z, 0.0),
+               fixture.stream("M", "OUT", 230.0, 1.95e6, 10.0, fixture.Z, 0.544359)]
+    unit = fixture.unit("X", "MIX", "Mixer", ["A", "E"], ["M"], PressureCalculation="Minimum")
+    conv = convert_file(write(tmp_path / "m.dwxml", streams, [unit]))
+    assert any("feed 'EMPTY' is empty" in n for n in conv.notes)
+    v = validate(conv, keep_model=True)
+    assert v.optimal and v.degrees_of_freedom == 0
+    assert pyo.value(v.model.fs.u_MIX.inlet_2.flow_mol[0]) == rt.EMPTY_FEED_FLOW
+    assert v.summary["max_abs_dT_K"] < 0.01 and v.summary["max_abs_dvf"] < 1e-3
+
+
 def test_unmapped_outlet_with_flow_cuts_only_that_unit(tmp_path):
     # a conversion reactor without a second phase in the results, but flow on connector 2
     z = {"Propane": 0.90, "Propylene": 0.05, "Hydrogen": 0.05}

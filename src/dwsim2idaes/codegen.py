@@ -1609,6 +1609,9 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
                 if empty is not None:
                     ctx.note(f"stream '{s.tag}' from {empty[0].kind} '{empty[0].tag}' is empty in DWSIM and has "
                              f"no counterpart in the converted unit; '{u.tag}' gets it as a feed without flow")
+                if s.flow_mol == 0.0:
+                    ctx.note(f"feed '{s.tag}' is empty; if '{u.tag}' can have two phases its flow is fixed at 1e-08 "
+                             "mol/s instead of 0, because an empty stream has no phase split")
                 feeds.append((dst, s))
                 feed_ids.add(sid)
                 stream_ports.setdefault(sid, []).append(dst)
