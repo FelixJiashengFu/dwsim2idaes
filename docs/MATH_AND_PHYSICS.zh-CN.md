@@ -316,10 +316,10 @@ h^E = R T^2 \sum_{i=1}^{N_c} x_i \frac{\sum_j x_j \Lambda_{ij}'}{S_i}.
 | 两相 | $`\ln P^{\mathrm{sat}}(T) = \ln P`$ | $`\beta`$，来自 $`h = (1-\beta)\,h_L(T,P) + \beta\,h_V(T,P)`$ |
 | 气相 | $`\beta = 1`$ | $`T`$ |
 
-* 两相物流除 $`(F, T, P, \mathbf{z})`$ 外还传递 $`\beta`$；分流器各出口的 $`\beta`$ 等于入口值。进入含其他组分的单元时，用摩尔焓相等代替温度相等。
+* 两相物流除 $`(F, T, P, \mathbf{z})`$ 外还传递 $`\beta`$；分流器各出口的 $`\beta`$ 等于入口值。进入含其他组分的单元时，去掉该入口状态的相平衡方程：两相组成都等于物流组成，$`T`$、$`P`$ 和 $`\beta`$ 取自上游。
 * 若规定的是两相状态的出口温度，则改为固定 DWSIM 结果中的汽化率，并写入转换说明。
 * 即使使用立方型状态方程，$`P^{\mathrm{sat}}(T)`$ 也取该组分的蒸气压关联式。DWSIM 对单一组分就是这样计算的：DWSIM 样例中 19 股沸腾纯物质物流有 16 股的温度偏差在 0.001 K 以内（另外 3 股来自组分分离器或精馏塔）；而令 PR 或 SRK 两个根的逸度相等，同样这些物流会偏离 0.05 到 0.9 K。
-* 相态是输入，不是计算结果。`purefluid.check_regimes(m)` 会把每个状态与 $`T^{\mathrm{sat}}(P)`$ 比较；若有状态离开原相态，`rt.solve()` 会记录警告。
+* 相态是输入，不是计算结果。`purefluid.check_regimes(m)` 会把每个状态与 $`T^{\mathrm{sat}}(P)`$ 比较；若有状态离开原相态，`rt.solve()` 会记录警告；参数扫描、灵敏度分析和优化会把这样的点计为失败。
 
 **水蒸气表**：DWSIM 的 `SteamTables` 物性包（IAPWS-IF97）映射到 IDAES 的 IAPWS-95 Helmholtz 物性包，状态变量为 $`(F, P, h)`$（[`steam.py`](../src/dwsim2idaes/steam.py)）。压力和焓在任何相态下都能确定水的状态，因此不需要假设相态。温度规定写成约束 $`T(h, P) = T_{\mathrm{spec}}`$，汽化率规定写成 $`h = (1-\beta)\,h_L^{\mathrm{sat}}(P) + \beta\,h_V^{\mathrm{sat}}(P)`$。单相物流进入使用其他物性包的单元时，与 DWSIM 一样传递温度和压力。
 

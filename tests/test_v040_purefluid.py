@@ -475,6 +475,22 @@ def test_phases_can_be_edited_in_the_generated_script(tmp_path):
     assert pyo.value(m.fs.u_VALVE.outlet.temperature[0]) == pytest.approx(p.state(P_LOW, h + 25e3)[1], abs=1e-4)
 
 
+def test_analyses_do_not_accept_a_point_outside_its_phase(tmp_path):
+    """IPOPT converges, but to a vapour that does not exist: no result for the sweep table."""
+    from dwsim2idaes import grid_sweep, optimize_flowsheet
+    path = one_unit(tmp_path / "b.dwxmz", "Heater", [("A", 230.0, P_LOW, 1.0, PROPANE, 0.0)],
+                    [("B", 260.0, P_LOW, 1.0, PROPANE, 1.0)], CalcMode="HeatAdded", DeltaQ=22.8, DeltaP=0.0,
+                    Eficiencia=100)
+    m = validate(convert_file(path), keep_model=True).model
+    grid = grid_sweep(m, {"q": ("u_UNIT.heat_duty", [23e3, 18e3, 22e3])}, {"T": "u_UNIT.outlet.temperature"})
+    assert [r["optimal"] for r in grid.rows] == [True, False, True]
+    assert "was built for a vapour pure fluid" in grid.rows[1]["status"]
+    assert grid.rows[1]["outputs"]["T"] != grid.rows[1]["outputs"]["T"]          # NaN
+    r = optimize_flowsheet(m, lambda m: m.fs.u_UNIT.heat_duty[0],
+                           {"q": ("u_UNIT.heat_duty", 18e3, 23e3)})
+    assert not r.optimal and "pure fluid" in r.status
+
+
 def test_a_stream_that_is_no_longer_pure_is_reported(tmp_path, caplog):
     """The package of the unit has one compound; other compounds that arrive would vanish."""
     from dwsim2idaes import runtime as rt
@@ -653,6 +669,7 @@ for _name in ("test_refrigeration_loop_solves", "test_flash_and_feed_of_a_boilin
               "test_saturated_outlet_saved_with_a_trace_of_liquid",
               "test_recycle_block_with_different_phases_on_its_sides",
               "test_phases_can_be_edited_in_the_generated_script",
+              "test_analyses_do_not_accept_a_point_outside_its_phase",
               "test_a_stream_that_is_no_longer_pure_is_reported",
               "test_rankine_cycle_agrees_with_the_steam_tables",
               "test_wet_steam_through_splitter_valve_and_mixer", "test_steam_on_one_side_of_an_exchanger",

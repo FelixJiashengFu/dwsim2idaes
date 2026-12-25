@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import pyomo.environ as pyo
 
+from . import purefluid
 from . import runtime as rt
 
 
@@ -65,6 +66,19 @@ def _eval_output(m, spec: Union[str, Callable, Any]) -> float:
         return float(pyo.value(val))
     except Exception:
         return float("nan")
+
+
+def _outcome(m, res) -> Tuple[bool, str]:
+    """(usable, status) of a solve.
+
+    A converged point in which a pure fluid has left the phase it was modelled in is no
+    solution of the flowsheet and counts as a failure.
+    """
+    status = str(res.solver.termination_condition)
+    if not rt._ok(res):
+        return False, status
+    invalid = purefluid.invalid_states(m)
+    return not invalid, "; ".join(invalid) or status
 
 
 @dataclass
@@ -126,8 +140,7 @@ def _sweep_points(m, variables, points, outputs, restore, solve_kwargs):
                 v.fix(value)
             try:
                 res = rt.solve(m, **(solve_kwargs or {}))
-                ok = rt._ok(res)
-                status = str(res.solver.termination_condition)
+                ok, status = _outcome(m, res)
             except Exception as err:
                 ok, status = False, f"error: {str(err)[:120]}"
             if not ok:
@@ -274,7 +287,7 @@ def sensitivity_analysis(
                 v.fix(u0 + sign * h)
                 try:
                     res = rt.solve(m, **kw)
-                    if rt._ok(res):
+                    if _outcome(m, res)[0]:
                         vals_pm[sign] = {o: _eval_output(m, ospec) for o, ospec in outputs.items()}
                 except Exception:
                     pass
@@ -400,8 +413,7 @@ def optimize_flowsheet(
     dof = rt.dof(m)
     t0 = time.time()
     res = rt.solve(m, tee=tee, solver=solver, options=options, smoothing=smoothing)
-    ok = rt._ok(res)
-    status = str(res.solver.termination_condition)
+    ok, status = _outcome(m, res)
     opt_obj = float(pyo.value(obj_expr)) if ok else float("nan")
     opt_dec = {k: float(pyo.value(v)) for k, v in resolved_dec.items()}
     return OptimizationResult(
