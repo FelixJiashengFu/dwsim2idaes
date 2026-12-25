@@ -147,8 +147,12 @@ class _Ctx:
         return s.pressure > pc or s.temperature > tc
 
     def props(self, streams: List[Optional[Stream]], force_vle: bool = False,
-              package_id: str = "") -> str:
-        """Property block for a unit, chosen from the phases DWSIM found."""
+              package_id: str = "", pure: bool = False) -> str:
+        """Property block for a unit, chosen from the phases DWSIM found.
+
+        ``pure``: the unit can work with a package of one compound, so a pure fluid
+        that boils or condenses there may get one (see :mod:`purefluid`).
+        """
         ss = [s for s in streams if s is not None]
         if not package_id:
             for s in ss:
@@ -156,9 +160,9 @@ class _Ctx:
                     package_id = s.package_id
                     break
         pkg_key = self.pkg_key_for(package_id)
-        pure = purefluid.package_for(self, ss, pkg_key, saturated=force_vle)
-        if pure:
-            return pure
+        own = purefluid.package_for(self, ss, pkg_key, saturated=force_vle, pure=pure)
+        if own:
+            return own
         labels = {self.label(s) for s in ss} - {""}
         if force_vle or self.phase_mode == "vle" or "2" in labels or not labels:
             mode = "VLE"
@@ -176,7 +180,7 @@ class _Ctx:
     def unit_props(self, u: Unit, force_vle: bool = False) -> str:
         ss = [self.fs.streams[i] for i in list(u.inlets.values()) + list(u.outlets.values())]
         force_vle = force_vle or purefluid.isentropic_point_is_wet(self, u)
-        return self.props(ss, force_vle, package_id=u.package_id)
+        return self.props(ss, force_vle, package_id=u.package_id, pure=u.kind in purefluid.SUPPORTED_KINDS)
 
     def note(self, msg: str):
         if msg not in self.notes:
@@ -774,8 +778,8 @@ def _heat_exchanger(ctx: _Ctx, u: Unit) -> UnitPlan:
     cold = 1 - hot
     co = ctx.s(u, "FlowDir", "CounterCurrent") == "CoCurrent"
     p = UnitPlan(u.key, u.tag, u.kind, idaes="HeatExchanger (0D, LMTD)")
-    hot_props = ctx.props([s_in[hot], s_out[hot]], package_id=s_in[hot].package_id or u.package_id)
-    cold_props = ctx.props([s_in[cold], s_out[cold]], package_id=s_in[cold].package_id or u.package_id)
+    hot_props = ctx.props([s_in[hot], s_out[hot]], package_id=s_in[hot].package_id or u.package_id, pure=True)
+    cold_props = ctx.props([s_in[cold], s_out[cold]], package_id=s_in[cold].package_id or u.package_id, pure=True)
     p.build.append(
         f"m.fs.{u.key} = HeatExchanger(\n"
         f"        hot_side={{\"property_package\": {hot_props}, \"has_pressure_change\": True}},\n"

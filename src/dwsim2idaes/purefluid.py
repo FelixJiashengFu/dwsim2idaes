@@ -39,6 +39,7 @@ from pyomo.network import Port
 from scipy.optimize import brentq
 
 from idaes.core.base.property_base import StateBlock
+from idaes.core.util.exceptions import InitializationError
 
 from . import correlations as corr
 from .thermo import CUBIC_MODELS, build_property_config
@@ -486,6 +487,10 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
     for c in feeds:                    # all inlet temperatures are held while the unit is solved
         c.deactivate()
     try:
+        if hasattr(unit, "hold_products"):
+            # a column with a boiling pure feed: it starts from its own stage profile
+            unit.initialize(outlvl=outlvl)
+            return True
         _init_other_states(unit, states, outlvl)
         if hasattr(unit, "hot_side"):
             _seed_heat_exchanger(unit, t)
@@ -496,6 +501,9 @@ def initialize_unit(unit, outlvl=logging.WARNING) -> bool:
                 _seed(sb)
             rt._seed_energy_terms(unit, t)
         return _solve_square(unit)
+    except InitializationError as err:
+        _log.debug("%s not initialised: %s", unit.name, str(err)[:200])
+        return False
     finally:
         for c in feeds:
             c.activate()
@@ -661,18 +669,20 @@ def changes_phase(ctx, streams, model: str = "") -> bool:
     return not (dense and model in CUBIC_MODELS)
 
 
-def package_for(ctx, streams, pkg_key: str, saturated: bool) -> Optional[str]:
+def package_for(ctx, streams, pkg_key: str, saturated: bool, pure: bool) -> Optional[str]:
     """Attribute of the pure-fluid package for these streams, or None if they need none.
 
     ``saturated``: the unit specifies or computes a phase split, so even streams that
-    DWSIM found in a single phase need a state with a defined split.
+    DWSIM found in a single phase need a state with a defined split. ``pure``: the unit
+    can work with a package of one compound; steam tables are used either way, and
+    :func:`steam.adapt_unit` refuses the units that cannot.
     """
     from . import steam
     model = ctx.pure.thermo.get(pkg_key or "default", {}).get("model", "")
     if model == steam.MODEL:
         return steam.package_for(ctx, streams)
     name = single_compound(ctx, streams)
-    if name is None or not (saturated or changes_phase(ctx, streams, model)):
+    if not pure or name is None or not (saturated or changes_phase(ctx, streams, model)):
         return None
     key = ctx.key_of[name]
     attr = f"m.fs.props_{pkg_key}_pure_{key}" if pkg_key else f"m.fs.props_pure_{key}"

@@ -119,6 +119,16 @@ def test_traces_below_the_composition_floor(tmp_path, trace, pure):
     assert any("5e-12 mol/mol of other compounds" in n for n in c.notes) == pure
 
 
+def test_one_compound_package_is_only_for_units_that_ask_for_it(tmp_path):
+    """A column asks for the package of each feed alone; wet steam must not lose the others there."""
+    from dwsim2idaes.codegen import _Ctx
+    fs = read_flowsheet(one_unit(tmp_path / "v.dwxmz", "Valve", [("A", 300.0, 1.2e6, 1.0, PROPANE, 0.0)],
+                                 [("B", 242.777, P_LOW, 1.0, PROPANE, 0.4)], compounds=("Methane", "Propane")))
+    ctx, wet = _Ctx(fs), fs.streams["MAT-B"]
+    assert ctx.props([wet]) == "m.fs.props"
+    assert ctx.props([wet], pure=True) == "m.fs.props_pure_Propane"
+
+
 def test_temperature_of_a_boiling_outlet_is_no_specification(tmp_path):
     path = one_unit(tmp_path / "b.dwxmz", "Heater", [("A", 230.0, P_LOW, 1.0, PROPANE, 0.0)],
                     [("B", 242.777, P_LOW, 1.0, PROPANE, 0.4)], CalcMode="OutletTemperature",
