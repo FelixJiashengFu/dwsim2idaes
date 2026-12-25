@@ -110,6 +110,7 @@ class Stream:
     flow_mol: float = float("nan")              # mol/s
     flow_mass: float = float("nan")             # kg/s
     enth_mass: float = float("nan")             # J/kg (DWSIM reference state)
+    density: float = float("nan")               # kg/m3, of the whole stream
     vapor_fraction: float = float("nan")        # molar
     z: Dict[str, float] = field(default_factory=dict)
     vapor: PhaseState = field(default_factory=PhaseState)

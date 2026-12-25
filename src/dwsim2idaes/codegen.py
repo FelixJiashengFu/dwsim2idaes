@@ -372,18 +372,18 @@ def _pump(ctx: _Ctx, u: Unit) -> UnitPlan:
 
 
 def _pump_volume(ctx: _Ctx, u: Unit, p: UnitPlan, eff: float) -> None:
-    """Let the pump use the liquid density DWSIM used for its power.
+    """Let the pump use the density DWSIM used for its power.
 
-    DWSIM: power = dP * mass flow / (rho * efficiency), where rho is the density
-    saved for the liquid phase of the inlet stream. Depending on the package
-    options that is a cubic-EoS, Rackett, COSTALD or correlation value, so no
-    single formula reproduces it, while the file holds the number itself. The
+    DWSIM: power = dP * mass flow / (rho * efficiency), where rho is a density saved
+    with the inlet stream: that of its liquid phase, in files up to DWSIM 6 that of
+    the whole stream (a trace of vapour already lowers it by some percent). Depending
+    on the package options it is a cubic-EoS, Rackett, COSTALD or correlation value,
+    so no single formula reproduces it, while the file holds the number itself. The
     model's own volume is scaled by the ratio at the DWSIM state, which keeps its
     dependence on temperature, pressure and composition for other operating points.
     """
     inl, out = ctx.in_stream(u), ctx.out_stream(u)
     spec = ctx.unit_thermo(u)
-    rho = inl.liquid_density
     mw = sum(x * ctx.fs.compounds[n].mw for n, x in inl.z.items() if n in ctx.fs.compounds) / 1000.0
     if spec is None or not ctx.label(inl) or not mw > 0.0:
         return
@@ -394,22 +394,23 @@ def _pump_volume(ctx: _Ctx, u: Unit, p: UnitPlan, eff: float) -> None:
         ctx.note(f"pump '{u.tag}': the liquid volume of the {spec['model']} model could not be compared with the "
                  "density DWSIM saved, so the power can differ from DWSIM")
         return
-    if not (math.isfinite(rho) and rho > 0.0):
+    saved = [d for d in (inl.liquid_density, inl.density) if math.isfinite(d) and d > 0.0]
+    if not saved:
         ctx.note(f"pump '{u.tag}': the file holds no liquid density for its inlet; the power follows the "
                  f"{spec['model']} liquid volume ({mw / v:.4g} kg/m3) and can differ from DWSIM")
         return
     power = ctx.f(u, "DeltaQ") * 1000.0 * eff
-    implied = (out.pressure - inl.pressure) * inl.flow_mass / power if power > 0.0 else rho
+    implied = (out.pressure - inl.pressure) * inl.flow_mass / power if power > 0.0 else saved[0]
+    rho = min(saved, key=lambda d: abs(d - implied))
     if abs(implied / rho - 1.0) > PUMP_DENSITY_TOL:
-        # seen in files of older versions, mostly with some vapour in the inlet
         ctx.note(f"pump '{u.tag}': the saved power belongs to a density of {implied:.4g} kg/m3, not to the "
-                 f"{rho:.4g} kg/m3 saved for the liquid of its inlet; the converted model follows the saved "
-                 "density, so its power deviates from the saved one")
+                 f"{rho:.4g} kg/m3 saved with its inlet; the converted model follows the saved density, so its "
+                 "power deviates from the saved one")
     ratio = (mw / rho) / v
     if abs(ratio - 1.0) <= PUMP_DENSITY_TOL:
         return
     p.specs.append(f"rt.scale_pump_volume(u, {_num(ratio)})  # DWSIM: {rho:.6g} kg/m3")
-    ctx.note(f"pump '{u.tag}': DWSIM takes the liquid density of the inlet for the power, {rho:.4g} kg/m3; the "
+    ctx.note(f"pump '{u.tag}': DWSIM takes the density saved with the inlet for the power, {rho:.4g} kg/m3; the "
              f"{spec['model']} model gives {mw / v:.4g} kg/m3; the pump's liquid volume is scaled by "
              f"{ratio:.4f} (calibrated on the DWSIM result), so its power check does not test the density")
 

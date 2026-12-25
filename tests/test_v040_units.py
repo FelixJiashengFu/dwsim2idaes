@@ -574,6 +574,17 @@ def test_pump_power_that_contradicts_the_saved_density_is_reported(tmp_path):
     assert not any("saved power belongs" in n for n in conv.notes)
 
 
+def test_pump_power_of_older_files_follows_the_density_of_the_whole_inlet(tmp_path):
+    # a trace of vapour (here 0.005 %) makes the two saved densities differ; DWSIM 5 and 6 divided by the first
+    path = _pump(tmp_path / "p.dwxml", 480.0, power_density=470.0)
+    tree = ET.parse(path)
+    set_phase_property("IN", "0", "density", 470.0)(tree.getroot())
+    tree.write(path)
+    conv = convert_file(path)
+    assert "# DWSIM: 470 kg/m3" in conv.code
+    assert not any("saved power belongs" in n for n in conv.notes)
+
+
 # ---------------------------------------------------------------------------
 # DWB-19: heat exchanger that runs backwards in the saved result
 # ---------------------------------------------------------------------------

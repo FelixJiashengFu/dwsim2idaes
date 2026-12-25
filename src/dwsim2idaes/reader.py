@@ -325,6 +325,7 @@ def _read_stream(obj: ET.Element, sid: str) -> Stream:
     s.flow_mass = mix.get("massflow", float("nan"))
     h = mix.get("enthalpy", float("nan"))           # kJ/kg
     s.enth_mass = h * 1000.0
+    s.density = mix.get("density", float("nan"))    # kg/m3
     s.z = _phase_x(_phase(obj, _PH_MIX))
     s.vapor = PhaseState(fraction=frac(vap), x=_phase_x(vap_ph))
     s.liquid = PhaseState(fraction=frac(liq), x=_phase_x(liq_ph))
