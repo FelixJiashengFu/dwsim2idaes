@@ -12,6 +12,7 @@ from typing import Callable, Dict, List, Optional, Tuple, Union
 from . import __version__
 from .density import liquid_molar_volume
 from .ir import Flowsheet, Reaction, Stream, Unit, sanitize
+from .packages import with_used_packages
 from .reactors_eq import equilibrium_reactor
 from .shortcut import shortcut_column
 from .thermo import SUPPORTED_PACKAGES, ThermoError, thermo_spec
@@ -1443,6 +1444,7 @@ def _blocker(fs: Flowsheet, u: Unit) -> Optional[str]:
 
 def analyze(fs: Flowsheet) -> dict:
     """Classify a flowsheet without converting it (used by ``inspect``)."""
+    fs = with_used_packages(fs, HANDLERS)
     kinds: Dict[str, int] = {}
     for u in fs.units.values():
         kinds[u.kind] = kinds.get(u.kind, 0) + 1
@@ -1582,6 +1584,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     """
     if phases not in ("auto", "vle"):
         raise ValueError("phases must be 'auto' or 'vle'")
+    fs = with_used_packages(fs, HANDLERS)
     problems: List[str] = []
 
     no_column = {uid: r for uid, r in ((uid, _column_blocker(fs, u)) for uid, u in fs.units.items()) if r}
