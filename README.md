@@ -25,6 +25,7 @@
 <p>
   <a href="#what-this-is">What This Is</a> ·
   <a href="#quick-start--usage">Quick Start</a> ·
+  <a href="docs/OPENFOAM.md">OpenFOAM pipe studies</a> ·
   <a href="#equation-oriented-analysis--optimization">EO Optimization</a> ·
   <a href="#validation-175-dwsim-samples">Validation (175)</a> ·
   <a href="#mathematical--physical-foundations">Math &amp; Physics</a> ·
@@ -68,6 +69,7 @@
 | What you want to do | Entry point | What it gives you |
 |---|---|---|
 | **Convert &amp; validate a DWSIM flowsheet** | `dwsim2idaes validate plant.dwxmz --html report.html` | IPOPT solve + stream/duty parity + standalone HTML report |
+| **Study pressure loss as throughput changes** | [`dwsim2idaes cfd`](docs/OPENFOAM.md) | Check OpenFOAM fields and supply a bounded pressure law to IDAES |
 | **Convert partial plants around unsupported units** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | Cuts unsupported blocks cleanly; their outlets become fixed feeds at DWSIM states |
 | **Run EO sweeps, sensitivities &amp; optimization** | `parametric_sweep`, `sensitivity_analysis`, `optimize_flowsheet` | Warm-started continuations, physical/elasticity Jacobians &amp; IPOPT NLP optimization |
 | **Inspect, diff, or diagram any flowsheet** | `dwsim2idaes inspect` / `graph` / `ir` / `diff` / `survey` | Mermaid &amp; Graphviz DOT PFDs, SI JSON IR, stream diffs, batch folder surveys |
@@ -114,6 +116,21 @@ PASS temperature · 1.1369e-13 at VAP (limit 1 K)
 ```
 
 ---
+
+## OpenFOAM pipe studies
+
+**Available from this checkout.** A pipe can now respond to changes in feed flow during a sweep or optimization. Keep the original fixed pressure change by default, or opt into a checked CFD pressure curve. Use `--openfoam` on an existing Pipe or `--feed-pipe` to add a line on a liquid feed. The source file stays unchanged.
+
+[![OpenFOAM pipe loss, five flow points and a radial velocity profile](docs/assets/water-pipe.png)](docs/OPENFOAM.md)
+
+The included OpenCFD v2512 fields let you try the report without installing OpenFOAM. The optimizer also needs IPOPT.
+
+```bash
+dwsim2idaes cfd report examples/water_pipe_openfoam.zip --html pipe.html
+python examples/optimize_water_pipe.py
+```
+
+The [worked example](docs/OPENFOAM.md) checks two proposed flow rates against fresh CFD solutions. One misses a 1,700 Pa pressure limit by 2.65 Pa. The model covers fully developed, single-liquid flow in a smooth horizontal straight pipe at fixed inlet properties.
 
 ## Operating maps and batch validation
 

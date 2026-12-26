@@ -1315,6 +1315,8 @@ def compare(m, streams: Dict[str, dict], flow_floor: float = 1e-6) -> List[dict]
     rows = []
     for tag, ida in res.items():
         ref = streams[tag]
+        if ref.get("design_only"):
+            continue  # new pipe outlet: no DWSIM reference exists
         negligible = abs(ref["flow_mol"]) <= flow_floor * fmax
         dx = 0.0
         if not negligible:

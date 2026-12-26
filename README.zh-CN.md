@@ -25,6 +25,7 @@
 <p>
   <a href="#项目简介">项目简介</a> ·
   <a href="#快速安装与使用">快速开始</a> ·
+  <a href="docs/OPENFOAM.zh-CN.md">OpenFOAM 管流分析</a> ·
   <a href="#方程导向灵敏度与联立优化">EO 优化</a> ·
   <a href="#验证全景175-组-dwsim-官方样例">验证全景 (175)</a> ·
   <a href="#数学与物理原理精要">数理推导</a> ·
@@ -68,6 +69,7 @@
 | 使用场景 | 入口路径 | 核心能力 |
 |---|---|---|
 | **一键转换、求解并生成可视化报告** | `dwsim2idaes validate plant.dwxmz --html report.html` | IPOPT 求解 + 流股/热负荷对拍 + 离线 HTML 报告 |
+| **分析流量变化对管道压降的影响** | [`dwsim2idaes cfd`](docs/OPENFOAM.zh-CN.md) | 复核 OpenFOAM 速度场与压降，向 IDAES 提供有适用范围的压降曲线 |
 | **绕开未支持的单元转换外围流程** | `dwsim2idaes convert plant.dwxmz --cut-unsupported` | 干净切掉未支持单元，其出口物流自动固定为 DWSIM 收敛进料 |
 | **开展参数扫描、灵敏度与联立优化** | `parametric_sweep`、`sensitivity_analysis`、`optimize_flowsheet` | 热启动延续扫描、物理/无量纲弹性雅可比与 IPOPT 约束优化 |
 | **查看、对比或导出流程图与 IR** | `dwsim2idaes inspect` / `graph` / `ir` / `diff` / `survey` | Mermaid / Graphviz DOT 工艺图、SI JSON IR、双流程对比、批量扫描 |
@@ -114,6 +116,21 @@ PASS temperature · 1.1369e-13 at VAP (limit 1 K)
 ```
 
 ---
+
+## OpenFOAM 管流分析
+
+**从当前源码安装即可使用。** 默认转换保留 DWSIM 保存的固定压差。想让压降随流量变化时，可以用 `--openfoam` 替换指定管道的压差设定，也可以用 `--feed-pipe` 在液体进料上加一段直管。原流程文件保持不变。
+
+[![五个流量点的 OpenFOAM 压降曲线和速度剖面](docs/assets/water-pipe.zh.png)](docs/OPENFOAM.zh-CN.md)
+
+仓库自带 OpenCFD v2512 的求解记录，无需安装 OpenFOAM 即可生成报告。运行优化示例还需要 IPOPT。
+
+```bash
+dwsim2idaes cfd report examples/water_pipe_openfoam.zip --html pipe.html
+python examples/optimize_water_pipe.py
+```
+
+[中文算例](docs/OPENFOAM.zh-CN.md)演示如何用独立 CFD 计算复核两个候选流量，其中一个超过 1,700 Pa 的示例压降上限 2.65 Pa。当前模型仅适用于单一液相在水平光滑直管内的充分发展流动，物性取入口值并保持不变。
 
 ## 扫描工况与批量验收
 

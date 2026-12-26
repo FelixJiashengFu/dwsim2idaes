@@ -27,6 +27,13 @@ dwsim2idaes audit cooler_flash.dwxmz      # compare the file with the property m
 
 The last command checks temperature within 1 K and flow deviations within 1% of the largest reference flow. Without limits, success means solver convergence. Review conversion notes before interpreting a model with cut units.
 
+## Optional pipe pressure studies
+
+Use `dwsim2idaes cfd list plant.dwxmz` to find liquid streams and straight pipes. The
+[OpenFOAM guide](https://github.com/FelixJiashengFu/dwsim2idaes/blob/main/docs/OPENFOAM.md)
+includes solver records, a bilingual offline report and an optimization with a separate CFD check.
+New flow simulations require an external OpenCFD `simpleFoam` installation.
+
 ## Study operating conditions
 
 Use the [sample grid](https://raw.githubusercontent.com/FelixJiashengFu/dwsim2idaes/v0.4.0/examples/cooler_grid.json) to explore feed pressure and cooler outlet temperature.

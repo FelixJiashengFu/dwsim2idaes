@@ -57,7 +57,7 @@ jobs:
           python - <<'PY'
           import pathlib, zipfile
           with zipfile.ZipFile(next(pathlib.Path("dist").glob("*.whl"))) as wheel:
-              for asset in ("dashboard.html", "grid.html"):
+              for asset in ("dashboard.html", "grid.html", "openfoam/report.html"):
                   assert f"dwsim2idaes/{asset}" in wheel.namelist()
           PY
 
@@ -101,4 +101,4 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Validate TeX formulas, widths & relative links across all docs
-        run: node scripts/check_math.mjs docs/STUDIES.md README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md
+        run: node scripts/check_math.mjs docs/STUDIES.md docs/OPENFOAM.md docs/OPENFOAM.zh-CN.md README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md

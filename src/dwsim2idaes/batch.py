@@ -29,6 +29,7 @@ def case_record(path, conversion, validation, limits):
         "summary": v.summary,
         "streams": v.streams,
         "duties": v.duties,
+        **({"hydraulics": v.hydraulics} if v.hydraulics else {}),
         "equilibrium_checked": v.equilibrium.get("checked", 0),
         "false_equilibrium": v.false_equilibrium,
         "equilibrium_unknown": v.equilibrium.get("unknown", []),

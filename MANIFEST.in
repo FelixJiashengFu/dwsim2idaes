@@ -1,5 +1,7 @@
 include README.md README.zh-CN.md
 include docs/PYPI.md docs/STUDIES.md docs/validation-v0.3.jsonl
-recursive-include examples *.py *.dwxmz *.json *.csv
+include docs/OPENFOAM.md docs/OPENFOAM.zh-CN.md
+recursive-include examples *.py *.dwxmz *.dwxml *.json *.csv
+include examples/water_pipe_openfoam.zip examples/water_pipe_recheck.zip
 recursive-include tests *.py
 global-exclude ._* .DS_Store
