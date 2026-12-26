@@ -4,7 +4,7 @@
 
 <h1>dwsim2idaes</h1>
 
-<b>v0.4.0</b> · Distillation columns · UNIFAC · Kinetic and equilibrium reactors · Boiling pure fluids and steam · Flash check after every solve
+<b>v0.5.0</b> · OpenFOAM pipe studies · Flow-dependent pressure loss · Bilingual offline reports · IPOPT design checks
 
 <p><b>Convert DWSIM flowsheets (<code>.dwxmz</code> / <code>.dwxml</code>) into equation-oriented IDAES / Pyomo models</b><br>
 23 DWSIM unit types · 10 property packages · Multi-package flowsheets · Tear-free IPOPT warm-start · Simultaneous EO sensitivity &amp; optimization</p>
@@ -119,7 +119,7 @@ PASS temperature · 1.1369e-13 at VAP (limit 1 K)
 
 ## OpenFOAM pipe studies
 
-**Available from this checkout.** A pipe can now respond to changes in feed flow during a sweep or optimization. Keep the original fixed pressure change by default, or opt into a checked CFD pressure curve. Use `--openfoam` on an existing Pipe or `--feed-pipe` to add a line on a liquid feed. The source file stays unchanged.
+**New in v0.5.0.** A pipe can now respond to changes in feed flow during a sweep or optimization. Keep the original fixed pressure change by default, or opt into a checked CFD pressure curve. Use `--openfoam` on an existing Pipe or `--feed-pipe` to add a line on a liquid feed. The source file stays unchanged.
 
 [![OpenFOAM pipe loss, five flow points and a radial velocity profile](docs/assets/water-pipe.png)](docs/OPENFOAM.md)
 

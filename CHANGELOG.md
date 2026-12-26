@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 · 2026-12-26
 
 - Added optional [OpenFOAM pipe studies](docs/OPENFOAM.md) for single-liquid, smooth horizontal pipes.
   Read saved viscosity and native tube geometry, run serial OpenCFD `simpleFoam` cases and inspect the

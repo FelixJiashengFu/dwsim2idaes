@@ -9,14 +9,14 @@ Convert a DWSIM `.dwxmz` or `.dwxml` flowsheet into an editable, equation-orient
 Requires Python 3.10 or newer. Install IPOPT and IDAES compiled libraries on a supported platform for model solves.
 
 ```bash
-python -m pip install dwsim2idaes
+python -m pip install --upgrade dwsim2idaes
 dwsim2idaes --version
 idaes get-extensions
 ```
 
 ## Convert and validate
 
-Start with your own solved DWSIM file or download the [cooler and flash example](https://raw.githubusercontent.com/FelixJiashengFu/dwsim2idaes/v0.4.0/examples/cooler_flash.dwxmz).
+Start with your own solved DWSIM file or download the [cooler and flash example](https://raw.githubusercontent.com/FelixJiashengFu/dwsim2idaes/v0.5.0/examples/cooler_flash.dwxmz).
 
 ```bash
 dwsim2idaes inspect cooler_flash.dwxmz
@@ -25,18 +25,27 @@ dwsim2idaes validate cooler_flash.dwxmz --limit temperature=1 --limit flow=0.01 
 dwsim2idaes audit cooler_flash.dwxmz      # compare the file with the property model, no solver needed
 ```
 
-The last command checks temperature within 1 K and flow deviations within 1% of the largest reference flow. Without limits, success means solver convergence. Review conversion notes before interpreting a model with cut units.
+The validation command checks temperature within 1 K and flow deviations within 1% of the largest reference flow. Without limits, success means solver convergence. Review conversion notes before interpreting a model with cut units.
 
-## Optional pipe pressure studies
+## New in 0.5.0 · OpenFOAM pipe studies
 
 Use `dwsim2idaes cfd list plant.dwxmz` to find liquid streams and straight pipes. The
 [OpenFOAM guide](https://github.com/FelixJiashengFu/dwsim2idaes/blob/main/docs/OPENFOAM.md)
 includes solver records, a bilingual offline report and an optimization with a separate CFD check.
-New flow simulations require an external OpenCFD `simpleFoam` installation.
+Use `--openfoam` to apply a checked pressure curve to a Pipe, or `--feed-pipe` to add an adiabatic line to a liquid feed. Default conversions retain the saved pressure change.
+
+Download the [five-point study](https://raw.githubusercontent.com/FelixJiashengFu/dwsim2idaes/v0.5.0/examples/water_pipe_openfoam.zip) and [water pipe input](https://raw.githubusercontent.com/FelixJiashengFu/dwsim2idaes/v0.5.0/examples/water_pipe.dwxml) into the same folder. Run these commands there without installing OpenFOAM.
+
+```bash
+dwsim2idaes cfd report water_pipe_openfoam.zip --html pipe.html
+dwsim2idaes convert water_pipe.dwxml --openfoam water_pipe_openfoam.zip -o pipe.py
+```
+
+New flow simulations require an external OpenCFD `simpleFoam` installation. The model covers fully developed single-liquid flow in smooth horizontal straight pipes at constant properties.
 
 ## Study operating conditions
 
-Use the [sample grid](https://raw.githubusercontent.com/FelixJiashengFu/dwsim2idaes/v0.4.0/examples/cooler_grid.json) to explore feed pressure and cooler outlet temperature.
+Use the [sample grid](https://raw.githubusercontent.com/FelixJiashengFu/dwsim2idaes/v0.5.0/examples/cooler_grid.json) to explore feed pressure and cooler outlet temperature.
 
 ```bash
 dwsim2idaes sweep cooler_flash.dwxmz cooler_grid.json --html map.html --csv points.csv

@@ -4,7 +4,7 @@
 
 <h1>dwsim2idaes</h1>
 
-<b>v0.4.0</b> · 精馏塔 · UNIFAC · 动力学与平衡反应器 · 纯流体相变与水蒸气表 · 求解后独立闪蒸核对
+<b>v0.5.0</b> · OpenFOAM 管流分析 · 随流量变化的压降 · 双语离线报告 · IPOPT 优化与复算
 
 <p><b>将 DWSIM 化工流程文件（<code>.dwxmz</code> / <code>.dwxml</code>）自动编译为方程导向的 IDAES / Pyomo 模型</b><br>
 23 类 DWSIM 单元 · 10 种物性包 · 多物性包联立流程 · 免撕裂 IPOPT 热启动 · 方程导向灵敏度与非线性优化</p>
@@ -119,7 +119,7 @@ PASS temperature · 1.1369e-13 at VAP (limit 1 K)
 
 ## OpenFOAM 管流分析
 
-**从当前源码安装即可使用。** 默认转换保留 DWSIM 保存的固定压差。想让压降随流量变化时，可以用 `--openfoam` 替换指定管道的压差设定，也可以用 `--feed-pipe` 在液体进料上加一段直管。原流程文件保持不变。
+**v0.5.0 新增。** 默认转换保留 DWSIM 保存的固定压差。想让压降随流量变化时，可以用 `--openfoam` 替换指定管道的压差设定，也可以用 `--feed-pipe` 在液体进料上加一段直管。原流程文件保持不变。
 
 [![五个流量点的 OpenFOAM 压降曲线和速度剖面](docs/assets/water-pipe.zh.png)](docs/OPENFOAM.zh-CN.md)
 
