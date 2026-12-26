@@ -1,5 +1,8 @@
 # Operating studies and acceptance checks
 
+For a flow-dependent pipe loss, see [OpenFOAM pipe studies](OPENFOAM.md) and the
+[water pipe sweep](../examples/water_pipe_sweep.json). The CFD curve is optional.
+
 [English overview](../README.md) · [中文概览](../README.zh-CN.md) · [Study JSON](../examples/cooler_grid.json) · [Results CSV](../examples/cooler_grid.csv)
 
 ## Reproduce the methane–propane flash study

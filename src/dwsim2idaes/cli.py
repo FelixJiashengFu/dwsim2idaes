@@ -1,4 +1,4 @@
-"""Command line interface: ``dwsim2idaes inspect|convert|validate|audit|batch|sweep|survey|graph|ir|diff``."""
+"""Command line interface for flowsheet conversion, studies, CFD and validation."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ from typing import List, Optional
 
 from . import __version__
 from .codegen import ConversionError, SUPPORTED_UNITS, analyze
+from .openfoam import CFDError
 from .reader import DwsimReadError, read_flowsheet
 from .thermo import SUPPORTED_PACKAGES
 
@@ -76,7 +77,7 @@ def _cmd_inspect(a) -> int:
 def _cmd_convert(a) -> int:
     from .api import convert_file
     c = convert_file(a.file, cut_unsupported=a.cut_unsupported, phases=a.phases,
-                     translate_controllers=a.translate_controllers)
+                     translate_controllers=a.translate_controllers, openfoam_cases=a.openfoam, feed_pipes=a.feed_pipe)
     out = a.output or os.path.splitext(os.path.basename(a.file))[0].replace(" ", "_") + "_idaes.py"
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(c.code)
@@ -121,7 +122,7 @@ def _cmd_validate(a) -> int:
     from .batch import case_record
     from .quality import describe_checks
     c = convert_file(a.file, cut_unsupported=a.cut_unsupported, phases=a.phases,
-                     translate_controllers=a.translate_controllers)
+                     translate_controllers=a.translate_controllers, openfoam_cases=a.openfoam, feed_pipes=a.feed_pipe)
     if not a.json:
         print(c.summary(), end="\n\n")
     with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
@@ -233,7 +234,7 @@ def _cmd_sweep(a):
         print(f"invalid sweep configuration: {err}", file=sys.stderr)
         return 2
     c = convert_file(a.file, cut_unsupported=a.cut_unsupported, phases=a.phases,
-                     translate_controllers=a.translate_controllers)
+                     translate_controllers=a.translate_controllers, openfoam_cases=a.openfoam, feed_pipes=a.feed_pipe)
     with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
         base = validate(c, keep_model=True)
         if not base.optimal:
@@ -349,12 +350,21 @@ def _cmd_diff(a) -> int:
     return 0
 
 
+def _cfd_arg(p):
+    p.add_argument("--openfoam", action="append", default=[], metavar="STUDY",
+                   help="use a checked OpenFOAM pressure curve for a Pipe (repeatable)")
+    p.add_argument("--feed-pipe", action="append", default=[], metavar="STUDY",
+                   help="insert an adiabatic pipe on an external feed from a --stream study (repeatable)")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    from .openfoam.cli import add_parser
     ap = argparse.ArgumentParser(
         prog="dwsim2idaes",
         description="Convert DWSIM flowsheets (.dwxmz/.dwxml) into equation-oriented IDAES/Pyomo models.")
     ap.add_argument("--version", action="version", version=f"dwsim2idaes {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    add_parser(sub)
 
     p = sub.add_parser("inspect", help="list what a file contains and whether it can be converted")
     p.add_argument("file")
@@ -365,12 +375,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("file")
     p.add_argument("-o", "--output", help="output .py file (default: <name>_idaes.py)")
     _conversion_args(p)
+    _cfd_arg(p)
     p.set_defaults(func=_cmd_convert)
 
     p = sub.add_parser("validate", help="convert, solve with IPOPT and compare with the DWSIM results")
     p.add_argument("file")
     p.add_argument("--tee", action="store_true", help="show the IPOPT log")
     _report_args(p)
+    _cfd_arg(p)
     p.set_defaults(func=_cmd_validate)
 
     p = sub.add_parser(
@@ -410,6 +422,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--csv", help="save all points as a CSV")
     p.add_argument("--html", help="write an interactive offline operating map")
     _conversion_args(p)
+    _cfd_arg(p)
     p.set_defaults(func=_cmd_sweep)
 
     p = sub.add_parser("survey", help="check which files in a folder can be converted")
@@ -437,6 +450,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     try:
         return a.func(a)
+    except CFDError as e:
+        print(f"CFD: {e}", file=sys.stderr)
+        return 2
     except ConversionError as e:
         print("cannot convert this flowsheet:", file=sys.stderr)
         for prob in e.problems:

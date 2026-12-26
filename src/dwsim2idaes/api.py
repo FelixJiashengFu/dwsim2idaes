@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 import types
 from dataclasses import dataclass, field
@@ -12,14 +13,29 @@ from .reader import read_flowsheet
 
 
 def convert_file(path: str, cut_unsupported: bool = False, phases: str = "auto",
-                 translate_controllers: bool = False, columns: bool = True) -> Conversion:
-    """Read a ``.dwxmz``/``.dwxml`` file and convert it (see :func:`codegen.convert`)."""
+                 translate_controllers: bool = False, columns: bool = True, *,
+                 openfoam_cases=(), feed_pipes=()) -> Conversion:
+    """Convert a flowsheet. Optional CFD inputs are solved directories or study ZIPs.
+
+    ``openfoam_cases`` updates existing pipes. ``feed_pipes`` inserts new adiabatic
+    pipes on external feeds. Each accepts a path or an iterable of paths.
+    """
+    def studies(paths):
+        if not paths:
+            return ()
+        from .openfoam import read_results
+        if isinstance(paths, (str, os.PathLike)):
+            paths = [paths]
+        return [read_results(folder) for folder in paths]
+
     return convert(
         read_flowsheet(path),
         cut_unsupported=cut_unsupported,
         phases=phases,
         translate_controllers=translate_controllers,
         columns=columns,
+        openfoam_results=studies(openfoam_cases),
+        feed_pipes=studies(feed_pipes),
     )
 
 
@@ -48,6 +64,7 @@ class Validation:
     # stored K-values against the converted property model, see runtime.reference_vle()
     reference_vle: List[dict] = field(default_factory=list)
     columns: List[dict] = field(default_factory=list)       # stage profiles against the stored ones
+    hydraulics: List[dict] = field(default_factory=list)    # solved CFD pressure relations, no invented references
 
     @property
     def false_equilibrium(self) -> List[dict]:
@@ -71,6 +88,11 @@ class Validation:
         lines += ["", rt.format_comparison(self.streams)]
         if self.duties:
             lines += ["", rt.format_duties(self.duties)]
+        if self.hydraulics:
+            lines += ["", "OpenFOAM pipe curves (constant properties)"]
+            for row in self.hydraulics:
+                lines.append(f"  {row['unit']}: {row['mass_flow_kg_s']:.7g} kg/s, "
+                             f"loss {row['drop_pa']:.7g} Pa, hydraulic power {row['hydraulic_power_w']:.7g} W")
         check = rt.format_equilibrium(self.equilibrium)
         if check:
             lines += [""] + check
@@ -125,7 +147,19 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
     # a split with a second liquid or a solid is no vapour-liquid equilibrium
     other = {s.tag for s in conversion.flowsheet.streams.values()
              if s.liquid2_fraction > 1e-6 or s.solid_fraction > 1e-6}
-    reference = {tag: ref for tag, ref in mod.STREAMS.items() if tag.rstrip("'") not in other}
+    reference = {tag: ref for tag, ref in mod.STREAMS.items()
+                 if tag.rstrip("'") not in other and not ref.get("design_only")}
+    hydraulics = []
+    if optimal:
+        for plan in conversion.units:
+            if plan.kind != "Pipe":
+                continue
+            u = getattr(m.fs, plan.key)
+            if hasattr(u, "cfd_ratio"):
+                hydraulics.append(dict(unit=plan.tag, key=plan.key, factor=u.cfd_ratio.value,
+                                       mass_flow_kg_s=u.cfd_mass_flow(), drop_pa=-u.deltaP[0].value,
+                                       hydraulic_power_w=u.cfd_hydraulic_power(),
+                                       outlet_pa=u.outlet.pressure[0].value))
     if columns and optimal:
         rows = mod.mark_held_streams(rows, m, columns, mod.STREAMS)
     return Validation(
@@ -141,4 +175,5 @@ def validate(conversion: Conversion, tee: bool = False, keep_model: bool = False
         equilibrium=rt.name_streams(check, m, mod.STREAMS) if optimal and check else {},
         reference_vle=rt.reference_vle(m, reference) if optimal else [],
         columns=mod.profile_deviations(m, columns) if columns and optimal else [],
+        hydraulics=hydraulics,
     )

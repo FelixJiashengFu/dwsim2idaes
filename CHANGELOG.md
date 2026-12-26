@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Added optional [OpenFOAM pipe studies](docs/OPENFOAM.md) for single-liquid, smooth horizontal pipes.
+  Read saved viscosity and native tube geometry, run serial OpenCFD `simpleFoam` cases and inspect the
+  velocity fields, pressure losses and numerical checks in an offline bilingual report.
+- Convert, validate and sweep with an opt-in, bounded pressure curve on a Pipe or a new adiabatic feed
+  line. Existing conversions keep their fixed pressure specifications. The worked example includes
+  solver records for fitting and for an independent check of the proposed flows.
+
 ## 0.4.0 · 2026-12-25
 
 Distillation columns, UNIFAC, kinetic and equilibrium reactors, boiling pure fluids and steam tables are converted

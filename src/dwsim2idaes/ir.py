@@ -136,6 +136,9 @@ class Stream:
     source_port: int = -1
     sink: Optional[str] = None                  # unit id consuming this stream
     sink_port: int = -1
+    liquid_viscosity: float = float("nan")     # Pa s, dynamic, overall liquid (phase 1)
+    liquid3_fraction: float = 0.0
+    aqueous_fraction: float = 0.0
 
 
 @dataclass

@@ -26,6 +26,7 @@ from .kinetics import read_kinetics
 
 # DWSIM phase indices inside a material stream
 _PH_MIX, _PH_LIQ, _PH_VAP, _PH_LIQ1, _PH_LIQ2, _PH_SOLID = "0", "1", "2", "3", "4", "7"
+_PH_LIQ3, _PH_AQUEOUS = "5", "6"
 
 _PACKAGE_KINDS = {
     "PengRobinsonPropertyPackage": "PengRobinson",
@@ -364,7 +365,10 @@ def _read_stream(obj: ET.Element, sid: str) -> Stream:
     s.liquid = PhaseState(fraction=frac(liq), x=_phase_x(liq_ph))
     s.vapor_fraction = s.vapor.fraction
     s.liquid_density = liq.get("density", float("nan"))      # kg/m3
+    s.liquid_viscosity = liq.get("viscosity", float("nan"))  # Pa s, not kinematic_viscosity
     s.liquid2_fraction = frac(liq2)
+    s.liquid3_fraction = frac(_phase_props(_phase(obj, _PH_LIQ3)))
+    s.aqueous_fraction = frac(_phase_props(_phase(obj, _PH_AQUEOUS)))
     s.solid_fraction = frac(sol)
     s.spec_type = (obj.findtext("SpecType") or "Temperature_and_Pressure").strip()
     s.package_id = (obj.findtext("PropertyPackage") or "").strip()
@@ -412,6 +416,21 @@ def _unit_params(obj: ET.Element) -> dict:
     for old, new in _LEGACY_PARAM_TAGS.items():
         if old in params:
             params[new] = params[old]
+    if (obj.findtext("Type") or "").endswith(".Pipe"):
+        # DWSIM.UnitOperations/UnitOperations/Pipe.vb, Calculate: DI in inches,
+        # Comprimento and Elevacao in m. For fittings DI can mean something else.
+        # Keep the native type for the hydraulics eligibility check. Never import
+        # the large, potentially stale, per-increment simulation results.
+        params["PipeSections"] = [
+            dict(kind=(sec.findtext("TipoSegmento") or "").strip(),
+                 count=_f(sec.findtext("Quantidade")),
+                 diameter_m=_f(sec.findtext("DI")) * 0.0254,
+                 length_m=_f(sec.findtext("Comprimento")),
+                 rise_m=_f(sec.findtext("Elevacao")),
+                 material=(sec.findtext("Material") or "").strip(),
+                 roughness_m=_f(sec.findtext("PipeWallRugosity")))
+            for sec in obj.findall("Profile/Sections/Section")
+        ]
     return params
 
 

@@ -1,0 +1,32 @@
+{
+  "axes": {
+    "inlet_Pa": {
+      "path": "u_P_101.inlet.pressure",
+      "values": [
+        300000,
+        350000,
+        400000
+      ]
+    },
+    "feed_mol_s": {
+      "path": "u_P_101.inlet.flow_mol",
+      "values": [
+        8.3262652593,
+        9.7139761358,
+        11.1016870124,
+        12.4893978889,
+        13.8771087654,
+        15.264819642,
+        16.6525305185,
+        18.0402413951,
+        19.4279522716
+      ]
+    }
+  },
+  "outputs": {
+    "flow_kg_s": "u_P_101.cfd_mass_flow",
+    "outlet_Pa": "u_P_101.outlet.pressure",
+    "loss_Pa": "u_P_101.cfd_pressure_loss",
+    "hydraulic_W": "u_P_101.cfd_hydraulic_power"
+  }
+}

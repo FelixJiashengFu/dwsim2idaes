@@ -51,4 +51,4 @@ testpaths = ["tests"]
 markers = ["solve: tests that build and solve an IDAES model (need ipopt)"]
 
 [tool.setuptools.package-data]
-dwsim2idaes = ["dashboard.html", "grid.html", "data/*.tsv", "data/LICENSE-*.txt"]
+dwsim2idaes = ["dashboard.html", "grid.html", "openfoam/report.html", "data/*.tsv", "data/LICENSE-*.txt"]

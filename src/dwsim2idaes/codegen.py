@@ -124,6 +124,7 @@ class _Ctx:
         self.fs = fs
         self.notes: List[str] = []
         self.kinetics: Dict[str, dict] = {}     # kinetic reactors: unit key -> rate laws, mesh, start profile
+        self.pipe_curves = {}                   # Pipe id -> checked, bounded OpenFOAM pressure curve
         self.imports: set = set()
         self.phase_mode = phase_mode
         self.pkg_key_of = pkg_key_of or {}
@@ -694,8 +695,19 @@ def _pipe(ctx: _Ctx, u: Unit) -> UnitPlan:
     p = UnitPlan(u.key, u.tag, u.kind, idaes="Heater (pipe ΔP + thermal duty)")
     p.build.append(f"m.fs.{u.key} = Heater(property_package={ctx.unit_props(u)}, has_pressure_change=True)")
     p.in_ports, p.out_ports, p.init = {0: f"{u.key}.inlet"}, {0: f"{u.key}.outlet"}, [u.key]
-    dp_actual = out.pressure - inl.pressure
-    p.specs.append(f"u.deltaP.fix({_num(dp_actual)})  # Pa (from converged DWSIM pipe hydraulics)")
+    curve = ctx.pipe_curves.get(u.id)
+    if curve is None:
+        dp_actual = out.pressure - inl.pressure
+        p.specs.append(f"u.deltaP.fix({_num(dp_actual)})  # Pa (from converged DWSIM pipe hydraulics)")
+        ctx.note(f"pipe '{u.tag}': hydraulic pressure drop and thermal profile are mapped to fixed ΔP and duty/Tout")
+    else:
+        p.idaes = "Heater (OpenFOAM pressure curve)"
+        p.build.extend(curve.model_lines(u.key, inl.flow_mol))
+        ctx.note(f"pipe '{u.tag}': OpenFOAM smooth-pipe drop {curve.drop_pa:.7g} Pa × "
+                 f"(F/F0)^{curve.exponent:.6g} on [{curve.lower:g}, {curve.upper:g}], "
+                 f"maximum fit error {100 * curve.max_error:.4g}%. D={curve.diameter_m:g} m, "
+                 f"L={curve.length_m:g} m. Frozen inlet composition, density {curve.density_kg_m3:g} kg/m3, "
+                 f"viscosity {curve.viscosity_pa_s:g} Pa s.")
     calc_hb = ctx.s(u, "CalculateHeatBalance", "false").lower() == "true"
     dq = ctx.f(u, "DeltaQ")
     if calc_hb and math.isfinite(dq):
@@ -705,7 +717,6 @@ def _pipe(ctx: _Ctx, u: Unit) -> UnitPlan:
         p.specs.append(f"u.outlet.temperature.fix({_num(out.temperature)})  # K (from DWSIM pipe result)")
     else:
         p.specs.append("u.heat_duty.fix(0.0)  # adiabatic pipe")
-    ctx.note(f"pipe '{u.tag}': hydraulic pressure drop and thermal profile are mapped to fixed ΔP and duty/Tout")
     return p
 
 
@@ -1545,8 +1556,10 @@ def _cut_columns_on_failure(convert_fn):
     problem there must cost the column, not the rest of the flowsheet.
     """
     @functools.wraps(convert_fn)
-    def wrapper(fs, cut_unsupported=False, phases="auto", translate_controllers=False, columns=True):
-        kw = dict(cut_unsupported=cut_unsupported, phases=phases, translate_controllers=translate_controllers)
+    def wrapper(fs, cut_unsupported=False, phases="auto", translate_controllers=False, columns=True,
+                *, openfoam_results=(), feed_pipes=()):
+        kw = dict(cut_unsupported=cut_unsupported, phases=phases, translate_controllers=translate_controllers,
+                  openfoam_results=tuple(openfoam_results), feed_pipes=tuple(feed_pipes))
         try:
             return convert_fn(fs, columns=columns, **kw)
         except ConversionError as err:
@@ -1563,7 +1576,8 @@ def _cut_columns_on_failure(convert_fn):
 
 @_cut_columns_on_failure
 def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
-            translate_controllers: bool = False, columns: Union[bool, str] = True) -> Conversion:
+            translate_controllers: bool = False, columns: Union[bool, str] = True,
+            *, openfoam_results=(), feed_pipes=()) -> Conversion:
     """Convert ``fs``; raise :class:`ConversionError` if that is not possible.
 
     With ``cut_unsupported=True`` unit operations that have no IDAES mapping
@@ -1581,9 +1595,20 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
 
     ``columns=False`` treats every distillation and absorption column as unsupported; a string
     does the same and is given as the reason.
+
+    ``openfoam_results`` is an iterable of checked pipe studies from
+    ``openfoam.read_results``. Only those pipes replace their fixed pressure drop.
+    ``feed_pipes`` explicitly adds a new adiabatic line on each selected liquid feed.
     """
     if phases not in ("auto", "vle"):
         raise ValueError("phases must be 'auto' or 'vle'")
+    curves, design_outlets = {}, set()
+    if openfoam_results or feed_pipes:
+        from .openfoam.coupling import add_feed_pipes, pipe_curves
+        curves = pipe_curves(fs, openfoam_results)
+        if feed_pipes:
+            fs, added, design_outlets = add_feed_pipes(fs, feed_pipes)
+            curves.update(added)
     fs = with_used_packages(fs, HANDLERS)
     problems: List[str] = []
 
@@ -1723,6 +1748,7 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
     key_of = {n: fs.compounds[n].key for n in present}
     ctx = _Ctx(fs, phases, pkg_key_of=pkg_key_of, default_pkg_key=default_pkg_key, key_of=key_of)
     ctx.thermo_packages = thermo_packages
+    ctx.pipe_curves = curves
     for n in early_notes:
         ctx.note(n)
 
@@ -1750,6 +1776,10 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
         raise ConversionError(problems)
     if not converted:
         raise ConversionError(["no unit operation is left to convert"])
+    if ctx.pipe_curves.keys() - plans.keys():
+        raise ConversionError(["a Pipe selected for OpenFOAM feedback was cut out of the model"])
+    if any(fs.streams[sid].sink not in plans for sid in design_outlets):
+        raise ConversionError(["a new feed pipe would lead to an unconverted unit"])
 
     def connected_source(s: Stream) -> Optional[Tuple[Unit, int]]:
         """Like resolve_source, but None for an empty outlet the converted unit does not have."""
@@ -1822,6 +1852,8 @@ def convert(fs: Flowsheet, cut_unsupported: bool = False, phases: str = "auto",
             "vapor_fraction": s.vapor_fraction,
             "x": {key_of[n]: v for n, v in s.z.items() if n in key_of},
         }
+        if sid in design_outlets:
+            entry["design_only"] = True
         if ctx.supercritical(s):
             entry["supercritical"] = True
         if PHASE_TOL < s.vapor_fraction < 1 - PHASE_TOL:
