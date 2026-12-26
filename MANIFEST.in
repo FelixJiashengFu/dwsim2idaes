@@ -6,4 +6,5 @@ recursive-include examples *.py *.dwxmz *.dwxml *.json *.csv
 include examples/water_pipe_openfoam.zip examples/water_pipe_recheck.zip
 recursive-include tests *.py
 include tests/column_profiles.json
+include validation/run_samples.py
 global-exclude ._* .DS_Store
