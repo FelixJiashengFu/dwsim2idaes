@@ -20,6 +20,8 @@
   <a href="LICENSE"><img alt="BSD-3-Clause 许可证" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-BSD--3--Clause-3c7a1e?style=flat-square"></a>
 </p>
 
+<p align="center"><a href="https://github.com/FelixJiashengFu/dwsim2idaes#start-of-content" title="打开仓库后，点击右上角的 Star"><img src=".github/star-zh.svg" width="182" height="36" alt="在 GitHub 点星 · dwsim2idaes"></a></p>
+
 <p><a href="README.md">English</a> · <b>简体中文</b></p>
 
 <p>
